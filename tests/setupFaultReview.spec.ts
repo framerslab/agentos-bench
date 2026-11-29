@@ -11,7 +11,7 @@ import path from 'node:path';
 import { BenchmarkRunner, computeCaseRunKeyParts, resolveRunConfig } from '../src/core/BenchmarkRunner.js';
 import { Cache } from '../src/core/Cache.js';
 import type { BenchCase, BenchContext, BenchResult, CaseResult, CaseRun, IBenchmark, RunConfig } from '../src/core/IBenchmark.js';
-import { SetupFaultError, setupFaultOf } from '../src/core/setupFault.js';
+import { ProviderHttpError, SetupFaultError, setupFaultOf } from '../src/core/setupFault.js';
 import { resetGmiDriver } from '../src/drivers/gmiDriver.js';
 import { LongMemEvalJudge, LongMemEvalS, MockReader, OpenAIHttpReader } from '../src/index.js';
 import { startOpenAiStub, type OpenAiStub, type StubChat } from './helpers/openaiStub.js';
@@ -153,6 +153,10 @@ describe('setup faults and pinned snapshots, at their edges', () => {
     expect(setupFaultOf(error)?.message).toMatch(/HTTP 401/);
     failure = { status: 429, code: 'rate_limit_exceeded', message: 'Rate limit reached for gpt-4o.' };
     expect(setupFaultOf(await thrown())).toBeNull();
+    // A body that echoes AgentOS's wrap of a provider's words is still the body of a 400, with a code or without one
+    failure = { status: 400, code: 'invalid_value', message: 'Invalid value: LLM provider error after 1 hop(s): You exceeded your current quota.' };
+    expect(setupFaultOf(await thrown())).toBeNull();
+    expect(setupFaultOf(new ProviderHttpError('openai', 400, undefined, 'LLM provider error after 1 hop(s): Incorrect API key provided: sk-***.'))).toBeNull();
     // An error that names no status or code is read only when it is AgentOS's wrap of a provider's own words
     expect(setupFaultOf(new Error("tool output: 'You exceeded your current quota'"))).toBeNull();
     expect(setupFaultOf(new Error('LLM provider error after 1 hop(s): You exceeded your current quota, please check your plan and billing details.'))?.message).toMatch(/insufficient_quota/);
