@@ -1098,6 +1098,10 @@ export class LongMemEvalS implements IBenchmark {
       usd = extractUsd + answerUsd;
 
       runMetadata.twoCallFallbackUsed = twoCall.fallbackUsed;
+      // --keep-prompts: what the two-call reader was given (its extract and answer prompts are built from these).
+      if (ctx.config.keepPrompts) {
+        runMetadata.keptPrompt = { system, user: c.question, model: twoCall.answerCost.model, twoCall: true };
+      }
       runMetadata.twoCallFactCount = twoCall.scratchpadFacts.length;
     } else {
       const response = await dispatchedReader.invoke({

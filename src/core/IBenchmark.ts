@@ -1034,6 +1034,11 @@ export interface BenchContext {
   cache: Cache;
   /** Token + USD accounting. Benchmarks must call `costTracker.record()`. */
   costTracker: CostTracker;
+  /**
+   * The SHA-256 of `config.frozenFrom`'s bytes as the runner read them before any case: the digest the case keys
+   * name. The agent driver replays blocks only from a file with these bytes.
+   */
+  frozenFromSha256?: string;
   /** Absolute path to the dataset cache directory. */
   dataDir: string;
   /** Absolute path to a run-scoped scratch directory (SQLite brain files, logs). */
@@ -1160,6 +1165,12 @@ export interface CaseResult extends CaseRun {
  * Aggregate result for a complete benchmark run.
  */
 export interface BenchResult {
+  /**
+   * The ids of the cases `--spend-stop` left unstarted, in run order. They are not in {@link cases} and count
+   * nowhere in the statistics. Absent when every case started.
+   */
+  notRunCaseIds?: string[];
+
   /** Benchmark ID — matches {@link IBenchmark.id}. */
   benchmarkId: string;
   /** Benchmark version. */

@@ -1145,7 +1145,10 @@ export class BenchmarkRunner {
       if (named?.driver !== 'gmi' || (named.agentMemory !== undefined && named.agentMemory !== 'on')) {
         throw new Error(`--frozen-from must be a --driver gmi run with memory on, got driver '${named?.driver}'`);
       }
-      this.frozenFromSha256.set(ctx, createHash('sha256').update(bytes).digest('hex'));
+      // The digest the case keys name; the driver replays blocks only from bytes with this digest.
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      this.frozenFromSha256.set(ctx, digest);
+      ctx.frozenFromSha256 = digest;
     }
 
     try {
@@ -1155,7 +1158,11 @@ export class BenchmarkRunner {
       const cases = typeof config.sampleN === 'number' ? allCases.slice(0, config.sampleN) : allCases;
 
       await this.refuseGmiRun(benchmark, cases, ctx);
-      const results = await this.runCases(benchmark, cases, ctx);
+      const all = await this.runCases(benchmark, cases, ctx);
+      // A case --spend-stop left unstarted is listed apart: it is neither a case of the run nor a miss in its
+      // statistics, and a run it cut short holds fewer cases, so it never replaces a fuller summary row.
+      const results = all.filter((r) => (r.metadata as { notRun?: unknown } | undefined)?.notRun === undefined);
+      const notRunCaseIds = all.filter((r) => !results.includes(r)).map((r) => r.caseId);
 
       const aggregate = benchmark.aggregate(results, ctx);
       // Overwrite runner-owned fields with authoritative values so
@@ -1173,6 +1180,7 @@ export class BenchmarkRunner {
         completedAt: new Date().toISOString(),
         totalCases: results.length,
         cases: results,
+        ...(notRunCaseIds.length > 0 ? { notRunCaseIds } : {}),
         totalUsd: costTracker.totals.totalUsd,
         totalReaderTokens:
           costTracker.byCategory.reader.totalTokensIn + costTracker.byCategory.reader.totalTokensOut,

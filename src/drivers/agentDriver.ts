@@ -12,6 +12,7 @@
  * The haystack is filed through the agent's own session as under `--driver gmi` (filing.ts); `frozen` and `gold` file
  * it too, so every row's reader is asked the same way, though their providers keep nothing of it.
  */
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { agent } from '@framers/agentos/api/agent';
 import type { BenchCase, BenchContext, CaseRun } from '../core/IBenchmark.js';
@@ -62,18 +63,24 @@ export function gmiMemoryBlockOf(request: unknown): string | null {
   return null;
 }
 
-/** Frozen blocks by run file, read once a run. */
+/** Frozen blocks by run file and the digest the run expects, read once a run. */
 const frozenRuns = new Map<string, Promise<Map<string, string | null>>>();
 
 /**
  * The block each case of a `--driver gmi` run file delivered at its question, by case id: the last kept request's
  * memory block. A case kept no request (it errored, or the run was made without `--keep-prompts`) maps to nothing.
+ * With `sha256`, the file's bytes must have that digest (the one the run's cache keys name), else it is refused.
  */
-export function frozenBlocks(file: string): Promise<Map<string, string | null>> {
-  let read = frozenRuns.get(file);
+export function frozenBlocks(file: string, sha256?: string): Promise<Map<string, string | null>> {
+  const slot = `${file}\n${sha256 ?? ''}`;
+  let read = frozenRuns.get(slot);
   if (!read) {
     read = (async () => {
-      const run = JSON.parse(await fs.readFile(file, 'utf8')) as {
+      const bytes = await fs.readFile(file);
+      if (sha256 !== undefined && createHash('sha256').update(bytes).digest('hex') !== sha256) {
+        throw new Error('--frozen-from changed while the run read it: its bytes are not the ones the cache keys name');
+      }
+      const run = JSON.parse(bytes.toString('utf8')) as {
         config?: { driver?: string; agentMemory?: string };
         cases?: Array<{ caseId: string; error?: string; metadata?: { keptRequests?: Array<{ request: unknown }> } }>;
       };
@@ -88,9 +95,9 @@ export function frozenBlocks(file: string): Promise<Map<string, string | null>> 
       }
       return blocks;
     })();
-    frozenRuns.set(file, read);
+    frozenRuns.set(slot, read);
     read.catch(() => {
-      if (frozenRuns.get(file) === read) frozenRuns.delete(file);
+      if (frozenRuns.get(slot) === read) frozenRuns.delete(slot);
     });
   }
   return read;
@@ -109,7 +116,7 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
   let frozen: string | undefined;
   if (mode === 'frozen') {
     if (!ctx.config.frozenFrom) throw new Error('--agent-memory frozen needs --frozen-from <a --driver gmi run file>');
-    const block = (await frozenBlocks(ctx.config.frozenFrom)).get(c.id);
+    const block = (await frozenBlocks(ctx.config.frozenFrom, ctx.frozenFromSha256)).get(c.id);
     if (block === undefined) throw new Error(`--agent-memory frozen: the --frozen-from run kept no request for case ${c.id}`);
     frozen = block ?? '';
   }
