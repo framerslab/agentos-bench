@@ -374,6 +374,7 @@ export class LongMemEvalS implements IBenchmark {
         ctx.costTracker.record({
           category: 'reader',
           model: classifierModel,
+          priceAs: classifierModelName,
           tokensIn: classifierTokensIn,
           tokensOut: classifierTokensOut,
           tag: `${c.id}:policy-router-classifier`,
@@ -1010,6 +1011,7 @@ export class LongMemEvalS implements IBenchmark {
             ctx.costTracker.record({
               category: 'reader',
               model: result.model,
+              priceAs: classifierModelName,
               tokensIn: result.tokensIn,
               tokensOut: result.tokensOut,
               tag: `${c.id}:reader-router-classifier`,

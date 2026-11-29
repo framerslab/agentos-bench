@@ -30,7 +30,7 @@
  */
 
 import type { ReaderModel } from '../core/IBenchmark.js';
-import { UNREPORTED_MODEL, checkReturnedSnapshot, pinnedSnapshot } from '../core/snapshots.js';
+import { checkReturnedSnapshot, pinnedSnapshot, unreportedModel } from '../core/snapshots.js';
 import { ProviderHttpError } from '../core/setupFault.js';
 import type { IReader, ReaderRequest, ReaderResponse } from './IReader.js';
 
@@ -143,8 +143,8 @@ export interface OpenAIHttpReaderOptions {
  * Minimal OpenAI chat-completions client. Uses global `fetch`
  * (Node 18+). Non-streaming; benchmarks don't need token streaming.
  *
- * The model a response names is the one recorded (`unreported` when it names
- * none), never the requested id in its place. A reader of a dated snapshot
+ * The model a response names is the one recorded (`unreported:<requested id>`
+ * when it names none), never the requested id in its place. A reader of a dated snapshot
  * refuses a response that names none or another one with a
  * {@link SetupFaultError}: the run stops before that answer is graded.
  */
@@ -227,7 +227,7 @@ export class OpenAIHttpReader implements IReader {
       text: (responseBody.choices[0]?.message.content ?? '').trimEnd(),
       tokensIn: responseBody.usage?.prompt_tokens ?? 0,
       tokensOut: responseBody.usage?.completion_tokens ?? 0,
-      model: returned ?? UNREPORTED_MODEL,
+      model: returned ?? unreportedModel(this.model),
       latencyMs: Date.now() - start,
     };
   }

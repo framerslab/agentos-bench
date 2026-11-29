@@ -99,7 +99,7 @@ describe('pinned snapshots and setup faults', () => {
     const reader = new OpenAIHttpReader('gpt-4o', 'stub-key', { baseUrl: s.url });
     expect((await reader.invoke({ user: 'one' })).model).toBe(JUDGE);
     named = null;
-    expect((await reader.invoke({ user: 'two' })).model).toBe('unreported');
+    expect((await reader.invoke({ user: 'two' })).model).toBe('unreported:gpt-4o');
   });
 
   it('refuses a response that names no snapshot, or another one, when the request pinned one', async () => {
