@@ -1241,7 +1241,7 @@ export function buildCli(): Command {
         opts.frozenFrom !== undefined
       ) {
         console.error(
-          '[cli] --budget, --gmi-store, --recall, --reader-snapshot, --agent-memory and --frozen-from take effect only with --driver.'
+          '[cli] --budget, --gmi-store, --recall, --reader-snapshot, --agent-memory and --frozen-from take effect only with --driver gmi or --driver agent.'
         );
         process.exitCode = 2;
         return;

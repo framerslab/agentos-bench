@@ -57,7 +57,7 @@ const estimateTokens = (text: string): number => Math.ceil(text.length / CHARS_P
 /** A trace's text on one line, as the souled provider writes it. */
 function onOneLine(text: string): string {
   return text
-    .split(/[\n\r\v\f\u0085  ]/)
+    .split(/[\n\r\v\f\u0085\u2028\u2029]/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
     .join(' ');
