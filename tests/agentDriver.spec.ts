@@ -358,15 +358,55 @@ describe('the agent driver and the kinds rows', () => {
 
   it('--spend-stop leaves a case unstarted when its reserve would reach the limit, and starts it when it would not', async () => {
     const stopped = await during(() => row('K1d', '--driver', 'agent', '--agent-memory', 'default', '--spend-stop', '0.01'));
-    // Before any case has booked a cost, a case holds $0.02 in reserve: $0.01 starts none
+    // Before any case has booked a cost, a case holds $0.02 in reserve: $0.01 starts none. An unstarted case is
+    // listed, and is neither a case of the run nor a miss in its statistics
     expect(stopped.chat).toEqual([]);
-    for (const c of stopped.value.run.cases) {
-      expect(c.error).toMatch(/^not run \(spend stop/);
-      expect(c.metadata.notRun).toBe('spend stop');
-    }
+    expect(stopped.value.run.notRunCaseIds).toEqual(['kind-1', 'kind-2']);
+    expect(stopped.value.run.cases).toEqual([]);
+    expect(stopped.value.run.totalCases).toBe(0);
     const ran = await during(() => row('K1d-2', '--driver', 'agent', '--agent-memory', 'default', '--spend-stop', '0.05'));
     expect(ran.chat).toHaveLength(2);
     expect(ran.value.run.cases.map((c: { error?: string }) => c.error)).toEqual([undefined, undefined]);
+    expect(ran.value.run.notRunCaseIds ?? []).toEqual([]);
+  }, TIMEOUT);
+
+  it('keeps a run that --spend-stop cut short from replacing a fuller summary row', async () => {
+    const dir = path.join(resultsDir, 'shared');
+    await cli('--results-dir', dir, '--driver', 'agent', '--agent-memory', 'default');
+    const full = JSON.parse(await fs.readFile(path.join(dir, 'summary.json'), 'utf8'));
+    const [key] = Object.keys(full.latest);
+    expect(full.latest[key!].totalCases).toBe(2);
+    // The same row again, from a fresh cache, with too little money for any case
+    await fs.rm(path.join(dataDir, 'cache'), { recursive: true, force: true });
+    await cli('--results-dir', dir, '--driver', 'agent', '--agent-memory', 'default', '--spend-stop', '0.01');
+    const after = JSON.parse(await fs.readFile(path.join(dir, 'summary.json'), 'utf8'));
+    expect(after.latest[key!]).toEqual(full.latest[key!]);
+  }, TIMEOUT);
+
+  it("refuses to replay a --frozen-from file whose bytes are not the ones the run's cache keys name", async () => {
+    const { runAgentCase } = await import('../src/drivers/agentDriver.js');
+    const file = path.join(tmp, 'k2m.json');
+    await fs.writeFile(file, JSON.stringify({ config: { driver: 'gmi', agentMemory: 'on' }, cases: [{ caseId: 'kind-1', metadata: { keptRequests: [{ request: { messages: [] } }] } }] }));
+    const ctx = {
+      config: resolveRunConfig({ reader: 'gpt-4o-mini', memoryMode: 'full-cognitive', replayMode: 'observe', driver: 'agent', agentMemory: 'frozen', frozenFrom: file } as RunConfig),
+      costTracker: new CostTracker(),
+      cache: new Cache(path.join(dataDir, 'cache')),
+      dataDir,
+      scratchDir: tmp,
+      frozenFromSha256: 'f'.repeat(64),
+    } as unknown as BenchContext;
+    const c = { id: 'kind-1', type: 'single-session-user', question: 'q', expected: 'x', haystack: [] } as unknown as Parameters<typeof runAgentCase>[0];
+    await expect(runAgentCase(c, ctx)).rejects.toThrow(/--frozen-from changed/);
+    expect(stub.chat).toEqual([]);
+  }, TIMEOUT);
+
+  it('keeps the two-call reader\'s prompt on the bench\'s own path with --keep-prompts', async () => {
+    const { run } = await row('two-call', '--memory', 'full-cognitive', '--replay', 'ingest', '--two-call-reader', '--keep-prompts');
+    for (const c of run.cases) {
+      if (c.metadata?.twoCallFallbackUsed === undefined) continue;
+      expect(c.metadata.keptPrompt).toEqual(expect.objectContaining({ twoCall: true, user: expect.any(String) }));
+    }
+    expect(run.cases.some((c: { metadata?: { twoCallFallbackUsed?: unknown } }) => c.metadata?.twoCallFallbackUsed !== undefined)).toBe(true);
   }, TIMEOUT);
 
   it('books the embedding share a case filed when it fails partway through filing', async () => {
