@@ -241,6 +241,8 @@ export class Locomo implements IBenchmark {
       tokensOut: response.tokensOut,
       tag: c.id,
     });
+    // --keep-prompts: what the reader saw, and the model that answered.
+    if (ctx.config.keepPrompts) runMeta.keptPrompt = { system, user: c.question, model: response.model };
 
     return {
       caseId: c.id,
