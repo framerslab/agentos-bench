@@ -74,7 +74,8 @@ interface ErrorLike {
 /**
  * The setup fault `error` is or carries, or null. Reads the error, then what it nests (`cause`, `error`, `details`
  * and the like, a few levels deep): an HTTP status of 401 or 403, or a code of `invalid_api_key` or
- * `insufficient_quota`. Free text is read only inside AgentOS's wrap of a provider's own message.
+ * `insufficient_quota`. Free text is read only inside AgentOS's wrap of a provider's own message, and never from a
+ * bench reader's `ProviderHttpError`, which says what it is by its status and code.
  */
 export function setupFaultOf(error: unknown): SetupFaultError | null {
   const seen = new Set<unknown>();
@@ -96,12 +97,13 @@ export function setupFaultOf(error: unknown): SetupFaultError | null {
     if (codes.includes('insufficient_quota')) return quotaFault(error);
     if (statuses.some((s) => s === 401 || s === 403)) return authFault(statuses.find((s) => s === 401 || s === 403)!, error);
     if (codes.includes('invalid_api_key')) return authFault(401, error);
+    // A bench reader's provider error says what it is by its status and code: its body's words are never read, so a
+    // 400 whose body echoes AgentOS's wrap of a quota or key message is no setup fault.
+    if (value instanceof ProviderHttpError) continue;
     if (typeof e.message === 'string') {
       const fault = faultOfText(e.message, error);
       if (fault) return fault;
     }
-    // A provider error that names its status and code says what it is: its body's words are not read.
-    if (statuses.length > 0 && codes.length > 0 && value instanceof ProviderHttpError) continue;
     for (const key of NESTED) {
       if (key in e) queue.push({ value: e[key], depth: depth + 1 });
     }
