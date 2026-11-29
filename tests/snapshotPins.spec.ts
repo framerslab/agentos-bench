@@ -182,9 +182,10 @@ describe('pinned snapshots and setup faults', () => {
       });
       const result = await driverRun(s, { readerSnapshot: SUBJECT });
       const [c] = result.cases;
-      // Retried and answered: only the answered response's snapshot is recorded and checked
-      if (!c!.error) expect(c!.metadata?.returnedModels).toEqual([SUBJECT]);
-      expect(questions).toBeGreaterThanOrEqual(1);
+      // The agent retried the 500 and was answered: only the answered response's snapshot is recorded and checked
+      expect(questions).toBe(2);
+      expect(c!.error).toBeUndefined();
+      expect(c!.metadata?.returnedModels).toEqual([SUBJECT]);
     },
     120_000,
   );
