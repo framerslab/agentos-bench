@@ -11,6 +11,12 @@ import { SetupFaultError } from './setupFault.js';
 /** An id that ends in its release date, as OpenAI names a snapshot (`gpt-4o-2024-08-06`). */
 const DATED_SNAPSHOT = /^[a-z][a-z0-9.-]*-\d{4}-\d{2}-\d{2}$/;
 
+/**
+ * The tag a dated judge's grades are cached under, in the case-result key and each benchmark's judgment memo: a grade
+ * kept before the judge's returned snapshot was checked never serves a run that pins it.
+ */
+export const JUDGE_SNAPSHOT_CHECKED_TAG = 'judge-snapshot-checked/1';
+
 /** What a run records for a response that named no model. Never the requested id. */
 export const UNREPORTED_MODEL = 'unreported';
 

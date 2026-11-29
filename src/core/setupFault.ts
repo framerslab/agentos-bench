@@ -20,10 +20,44 @@ export class SetupFaultError extends Error {
   }
 }
 
-/** OpenAI's words for an organisation out of quota or credit. */
-const QUOTA_TEXT = /insufficient_quota|exceeded your current quota|credit balance is too low/i;
-/** An HTTP 401 or 403 as the bench's own clients and the provider's errors write it, or OpenAI's key error. */
-const AUTH_TEXT = /\b(?:API error|status(?: code)?|HTTP)\s*:?\s*40[13]\b|\binvalid_api_key\b|Incorrect API key provided/i;
+/** OpenAI's own words for an organisation out of quota, and for a key it does not accept. */
+const QUOTA_TEXT = /^You exceeded your current quota\b/;
+const AUTH_TEXT = /^Incorrect API key provided\b/;
+/**
+ * AgentOS's wrap of a provider's error in a GMI turn, which keeps the provider's message and drops its status and
+ * code (`GMI.js`, 0.21.5): `LLM provider error after <n> hop(s): <the provider's message>`. Text is read only here,
+ * and only from the start of the provider's message, so words a response body echoes never make a setup fault.
+ */
+const AGENTOS_PROVIDER_WRAP = /LLM provider error(?: after \d+ hop\(s\))?: (.*)$/s;
+
+/**
+ * An HTTP error a bench reader got from its provider: the status and the provider's error code, so a setup fault is
+ * read from them and not from the body's words. The message keeps the body, as the readers always wrote it.
+ */
+export class ProviderHttpError extends Error {
+  constructor(
+    readonly provider: string,
+    readonly status: number,
+    readonly code: string | undefined,
+    body: string,
+  ) {
+    super(`${provider} API error ${status}: ${body}`);
+    this.name = 'ProviderHttpError';
+  }
+
+  /** The error for a provider's non-2xx response; its code read from `{ error: { code | type } }` when present. */
+  static async of(provider: string, resp: Response): Promise<ProviderHttpError> {
+    const body = await resp.text();
+    let code: string | undefined;
+    try {
+      const error = (JSON.parse(body) as { error?: { code?: unknown; type?: unknown } } | null)?.error;
+      code = typeof error?.code === 'string' ? error.code : typeof error?.type === 'string' ? error.type : undefined;
+    } catch {
+      code = undefined;
+    }
+    return new ProviderHttpError(provider, resp.status, code, body);
+  }
+}
 /** The fields an error object nests another error or a response body under. */
 const NESTED = ['cause', 'error', 'details', 'originalError', 'response', 'body'] as const;
 
@@ -39,8 +73,8 @@ interface ErrorLike {
 
 /**
  * The setup fault `error` is or carries, or null. Reads the error, then what it nests (`cause`, `error`, `details`
- * and the like, a few levels deep): an HTTP status of 401 or 403, a code of `invalid_api_key` or
- * `insufficient_quota`, or the text OpenAI and the bench's clients write for them.
+ * and the like, a few levels deep): an HTTP status of 401 or 403, or a code of `invalid_api_key` or
+ * `insufficient_quota`. Free text is read only inside AgentOS's wrap of a provider's own message.
  */
 export function setupFaultOf(error: unknown): SetupFaultError | null {
   const seen = new Set<unknown>();
@@ -66,6 +100,8 @@ export function setupFaultOf(error: unknown): SetupFaultError | null {
       const fault = faultOfText(e.message, error);
       if (fault) return fault;
     }
+    // A provider error that names its status and code says what it is: its body's words are not read.
+    if (statuses.length > 0 && codes.length > 0 && value instanceof ProviderHttpError) continue;
     for (const key of NESTED) {
       if (key in e) queue.push({ value: e[key], depth: depth + 1 });
     }
@@ -74,9 +110,10 @@ export function setupFaultOf(error: unknown): SetupFaultError | null {
 }
 
 function faultOfText(text: string, error: unknown): SetupFaultError | null {
-  if (QUOTA_TEXT.test(text)) return quotaFault(error);
-  const auth = AUTH_TEXT.exec(text);
-  if (auth) return authFault(/403/.test(auth[0]) ? 403 : 401, error);
+  const provider = AGENTOS_PROVIDER_WRAP.exec(text)?.[1]?.trim();
+  if (provider === undefined) return null;
+  if (QUOTA_TEXT.test(provider)) return quotaFault(error);
+  if (AUTH_TEXT.test(provider)) return authFault(401, error);
   return null;
 }
 
