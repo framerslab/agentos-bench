@@ -11,8 +11,6 @@
  * - {@link goldProvider}: a case's gold sessions, whole, one record each.
  */
 import type { AgentMemoryProvider } from '@framers/agentos';
-import { formatMemoryAge } from '@framers/agentos/cognition/memory/core/prompt/MemoryFormatters';
-import { parseTraceMetadata } from '@framers/agentos/cognition/memory/retrieval/store/tracePersistence';
 import type { BenchCase } from '../core/IBenchmark.js';
 
 /** How many traces a recall reads: the souled provider's `RECALL_LIMIT`. */
@@ -53,6 +51,42 @@ export interface StoreRecall {
 }
 
 const estimateTokens = (text: string): number => Math.ceil(text.length / CHARS_PER_TOKEN);
+
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+
+/**
+ * A trace's age with its UTC calendar date beside it (`26 days ago, 2026-10-13`), as the library's memory block dates a
+ * recalled trace (`formatMemoryAge` in `cognition/memory/core/prompt/MemoryFormatters.js`, 0.21.5). Written out here:
+ * that module is reachable only through the package's wildcard export, which the test runner's resolver does not
+ * serve.
+ */
+export function formatMemoryAge(timestampMs: number, now: number): string {
+  const elapsed = now - timestampMs;
+  const minutes = Math.floor(elapsed / MINUTE_MS);
+  let age: string;
+  if (minutes < 1) age = 'just now';
+  else if (minutes < 60) age = `${minutes}m ago`;
+  else if (Math.floor(minutes / 60) < 24) age = `${Math.floor(minutes / 60)}h ago`;
+  else {
+    const days = Math.floor(now / DAY_MS) - Math.floor(timestampMs / DAY_MS);
+    age = days < 7 ? `${days}d ago` : `${days} days ago`;
+  }
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return age;
+  const date = new Date(timestampMs);
+  return Number.isNaN(date.getTime()) ? age : `${age}, ${date.toISOString().slice(0, 10)}`;
+}
+
+/** A trace's stored metadata, parsed: an object, or `{}` for none or anything else (`parseTraceMetadata`). */
+function parseTraceMetadata(raw: string): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
 
 /** A trace's text on one line, as the souled provider writes it. */
 function onOneLine(text: string): string {
