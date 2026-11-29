@@ -144,4 +144,37 @@ describe('LOCOMO integration (synthetic fixture)', () => {
       ['adversarial', 'single-hop', 'temporal'].sort(),
     );
   });
+
+  it('keeps what the reader saw, and the model that answered, only with keepPrompts', async () => {
+    const run = async (keepPrompts: boolean, resultsAt: string) => {
+      const readerMock = new MockReader('claude-sonnet-4-6').on(
+        () => true,
+        () => ({ text: 'Seattle.', tokensIn: 20, tokensOut: 2, model: 'claude-sonnet-4-6', latencyMs: 0 }),
+      );
+      const judgeMock = new MockReader('gpt-4o').on(
+        () => true,
+        () => ({ text: 'yes', tokensIn: 20, tokensOut: 1, model: 'gpt-4o', latencyMs: 0 }),
+      );
+      const runner = new BenchmarkRunner({ dataDir, resultsDir: path.join(resultsDir, resultsAt), judge: new LongMemEvalJudge({ reader: judgeMock }) });
+      return runner.run(new Locomo({ reader: readerMock }), {
+        reader: 'claude-sonnet-4-6',
+        memoryMode: 'base-memory',
+        replayMode: 'ingest',
+        ...(keepPrompts ? { keepPrompts: true } : {}),
+      });
+    };
+
+    const plain = await run(false, 'plain');
+    expect(plain.cases.map((c) => c.metadata?.keptPrompt)).toEqual([undefined, undefined, undefined]);
+
+    const kept = await run(true, 'kept');
+    expect(kept.cases).toHaveLength(3);
+    for (const c of kept.cases) {
+      const prompt = c.metadata?.keptPrompt as { system?: unknown; user?: unknown; model?: unknown } | undefined;
+      expect(prompt, c.caseId).toBeDefined();
+      expect(typeof prompt?.system).toBe('string');
+      expect(FIXTURE_SAMPLE.qa.map((q) => q.question)).toContain(prompt?.user);
+      expect(prompt?.model).toBe('claude-sonnet-4-6');
+    }
+  });
 });
