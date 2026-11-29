@@ -25,6 +25,7 @@
 
 import path from 'node:path';
 import { JUDGE_SNAPSHOT_CHECKED_TAG, isDatedSnapshot } from '../../core/snapshots.js';
+import { setupFaultOf } from '../../core/setupFault.js';
 import { promises as fs } from 'node:fs';
 import { Memory } from '@framers/agentos';
 import type { MemoryRetrievalPolicy } from '@framers/agentos';
@@ -364,7 +365,9 @@ export class LongMemEvalS implements IBenchmark {
         classifierTokensIn = result.tokensIn;
         classifierTokensOut = result.tokensOut;
         classifierModel = result.model;
-      } catch {
+      } catch (err) {
+        // A refused key, an exhausted quota or another snapshot stops the run; any other classifier error falls back.
+        if (setupFaultOf(err)) throw err;
         // Classifier errored: fall back to multi-session (routes to an OM
         // backend under every shipping preset, preserving OM's cross-
         // session signal). Same fallback posture as the v10 dynamic router.
@@ -421,7 +424,9 @@ export class LongMemEvalS implements IBenchmark {
         classifierTokensIn = result.tokensIn;
         classifierTokensOut = result.tokensOut;
         classifierModel = result.model;
-      } catch {
+      } catch (err) {
+        // A refused key, an exhausted quota or another snapshot stops the run; any other classifier error falls back.
+        if (setupFaultOf(err)) throw err;
         // Classifier errored: fall back to the static DEFAULT_ROUTE
         // (multi-session / runOM=true) so behavior degrades to v5 OM-only
         // semantics rather than to the canonical retriever (which would
@@ -516,7 +521,9 @@ export class LongMemEvalS implements IBenchmark {
           cTokensIn = result.tokensIn;
           cTokensOut = result.tokensOut;
           cModel = result.model;
-        } catch {
+        } catch (err) {
+          // A refused key, an exhausted quota or another snapshot stops the run; any other classifier error falls back.
+          if (setupFaultOf(err)) throw err;
           // Classifier errored: fall back to multi-session — every
           // shipped preset's MS dispatch is the most-coverage retrieval
           // config (HyDE on s-best-cat-hyde-ms-2026-04-28; combined on
@@ -1017,7 +1024,9 @@ export class LongMemEvalS implements IBenchmark {
               tag: `${c.id}:reader-router-classifier`,
             });
           }
-        } catch {
+        } catch (err) {
+          // A refused key, an exhausted quota or another snapshot stops the run; any other classifier error falls back.
+          if (setupFaultOf(err)) throw err;
           // Classifier errored: leave dispatchCategory null so the
           // dispatch is bypassed and `this.opts.reader` answers the case.
           // Same fallback posture as policy router on classifier error.
