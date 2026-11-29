@@ -146,7 +146,9 @@ function speakerIn(metadata: unknown): 'user' | 'assistant' | undefined {
 /**
  * A memory provider over `memory`, under one conversation scope (`scopeId`). Each `observe` remembers one side of a
  * turn and resolves `{ role, outcome: 'written', traceId }`; each `getContext` recalls at most 8 traces and records
- * its candidates in `recalls`. `now` dates each line's age (the case's question date keeps a run reproducible).
+ * its candidates in `recalls`. `now` dates each line's age. It defaults to the wall clock at recall, as a souled agent's
+ * own provider dates its lines (`Date.now()` before `formatMemoryAge` in `dist/api/souledAgent.js`, 0.21.5); the agent
+ * driver keeps the default, so a store row's lines read as a souled agent's do.
  */
 export function storeProvider(
   memory: StoreMemory,
