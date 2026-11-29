@@ -25,8 +25,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@framers/agentos':
-        specifier: ^0.19.3
-        version: 0.19.3(better-sqlite3@12.11.1)(express@5.3.0)(react@19.3.1)(typescript@5.9.3)
+        specifier: 0.21.5
+        version: 0.21.5(better-sqlite3@12.11.1)(express@5.3.0)(react@19.3.1)(typescript@5.9.3)
       '@types/node':
         specifier: ^20.12.12
         version: 20.19.43
@@ -193,8 +193,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@framers/agentos@0.19.3':
-    resolution: {integrity: sha512-UnTXVbBvo7kfx8960w0vPl50rYnBa3HKfsJIX2tv4i8cdQDH+mQHfVY2Hzi73rSvdHHWbvmO2tN9NBhv+gaFNw==}
+  '@framers/agentos@0.21.5':
+    resolution: {integrity: sha512-6KzinjrhUNeYA0tT5aG41oOzkH2WA3Pj+LVU9DA0xpUSYntNRMYte4DSUoip/fPhZOzG9iXMH2YBJ1h9gwmeQQ==}
     engines: {node: '>=22'}
     peerDependencies:
       '@jitl/quickjs-wasmfile-release-sync': 0.32.0
@@ -239,8 +239,8 @@ packages:
       tesseract.js:
         optional: true
 
-  '@framers/sql-storage-adapter@0.9.6':
-    resolution: {integrity: sha512-BhyUgUPNJCnG9eBMtZsHUbDEpboT4jW0102Z7ZsXN8BRHBTkEvmm47wPyM5dxWNijLV9ScFMOnuSjyWruKwZyA==}
+  '@framers/sql-storage-adapter@0.9.9':
+    resolution: {integrity: sha512-FbW9wnK74Sqr1Lcf8lX0CCxXD3sndL70LrxLCneRJ9hgXh2/Y38Rl8LcZCTvH3QqEAR7S0Nr4LZl/KXCI59jUQ==}
     peerDependencies:
       '@aws-sdk/client-s3': ^3.0.0
       '@capacitor-community/sqlite': ^6.0.0 || ^7.0.0 || ^8.0.0
@@ -2254,9 +2254,9 @@ snapshots:
   '@esbuild/win32-x64@0.21.5':
     optional: true
 
-  '@framers/agentos@0.19.3(better-sqlite3@12.11.1)(express@5.3.0)(react@19.3.1)(typescript@5.9.3)':
+  '@framers/agentos@0.21.5(better-sqlite3@12.11.1)(express@5.3.0)(react@19.3.1)(typescript@5.9.3)':
     dependencies:
-      '@framers/sql-storage-adapter': 0.9.6(better-sqlite3@12.11.1)
+      '@framers/sql-storage-adapter': 0.9.9(better-sqlite3@12.11.1)
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/api-logs': 0.201.1
       ajv: 8.20.0
@@ -2303,7 +2303,7 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@framers/sql-storage-adapter@0.9.6(better-sqlite3@12.11.1)':
+  '@framers/sql-storage-adapter@0.9.9(better-sqlite3@12.11.1)':
     dependencies:
       '@types/sql.js': 1.4.11
       pg: 8.23.1
