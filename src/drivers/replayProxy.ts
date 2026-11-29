@@ -24,6 +24,11 @@ export interface ReplayScript {
    * or null for a response that named none (an error's body names none).
    */
   models(): Array<string | null>;
+  /**
+   * The forwarded requests the provider refused in a way every later request would meet too: a 401 or 403, or
+   * `insufficient_quota` (an organisation out of quota or credit). Status and error code only, never a body.
+   */
+  refusals(): Array<{ status: number; code: string | null }>;
   /** Releases the key. */
   done(): void;
 }
@@ -44,6 +49,24 @@ interface State {
   forwarded: number;
   modelReads: number;
   models: Array<string | null>;
+  refusals: Array<{ status: number; code: string | null }>;
+}
+
+/** The error code of a provider's error body (`{ error: { code } }`), or null. */
+function errorCode(body: Buffer): string | null {
+  try {
+    const code = (JSON.parse(body.toString('utf8')) as { error?: { code?: unknown } } | null)?.error?.code;
+    return typeof code === 'string' ? code : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Records a forwarded response the provider refused for the key or the organisation, not for the request. */
+function noteRefusal(state: State, status: number, body: Buffer): void {
+  if (status < 400) return;
+  const code = errorCode(body);
+  if (status === 401 || status === 403 || code === 'insufficient_quota') state.refusals.push({ status, code });
 }
 
 /**
@@ -104,8 +127,10 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
             redirect: 'error',
             headers: { authorization: `Bearer ${o.upstreamApiKey}` },
           });
+          const listed = Buffer.from(await upstream.arrayBuffer());
+          noteRefusal(state, upstream.status, listed);
           res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/json' });
-          res.end(Buffer.from(await upstream.arrayBuffer()));
+          res.end(listed);
           return;
         }
         if (req.method !== 'POST' || !route.endsWith('/chat/completions')) {
@@ -122,6 +147,7 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
           const contentType = upstream.headers.get('content-type');
           const forwardedBody = Buffer.from(await upstream.arrayBuffer());
           state.models.push(responseModel(forwardedBody, contentType));
+          noteRefusal(state, upstream.status, forwardedBody);
           res.writeHead(upstream.status, { 'content-type': contentType ?? 'application/json' });
           res.end(forwardedBody);
           return;
@@ -163,7 +189,7 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
     script(key) {
       if (scripts.has(key)) throw new Error(`replay proxy: key ${key} is already scripted`);
-      const state: State = { mode: 'replay', text: 'Noted.', sinceReply: 0, replayed: 0, extra: 0, forwarded: 0, modelReads: 0, models: [] };
+      const state: State = { mode: 'replay', text: 'Noted.', sinceReply: 0, replayed: 0, extra: 0, forwarded: 0, modelReads: 0, models: [], refusals: [] };
       scripts.set(key, state);
       return {
         reply: (text) => {
@@ -175,6 +201,7 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
         },
         counts: () => ({ replayed: state.replayed, extra: state.extra, forwarded: state.forwarded, modelReads: state.modelReads }),
         models: () => [...state.models],
+        refusals: () => state.refusals.map((r) => ({ ...r })),
         done: () => {
           scripts.delete(key);
         },

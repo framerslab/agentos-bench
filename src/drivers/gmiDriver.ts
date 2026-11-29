@@ -11,6 +11,7 @@ import path from 'node:path';
 import { agent } from '@framers/agentos/api/agent';
 import type { BenchCase, BenchContext, CaseRun, RunConfig } from '../core/IBenchmark.js';
 import { checkReturnedSnapshot, pinnedSnapshot } from '../core/snapshots.js';
+import { SetupFaultError } from '../core/setupFault.js';
 import { AGENTOS_VERSION, GMI_DRIVER_INSTRUCTIONS, GMI_DRIVER_VERSION } from './constants.js';
 import { startReplayProxy, type ReplayProxy } from './replayProxy.js';
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamMismatch, gmiUpstreamProblem } from './upstream.js';
@@ -85,6 +86,19 @@ function embedderModelOf(config: Pick<RunConfig, 'embedderModel'>): string {
 }
 
 const safe = (id: string): string => id.replace(/[^A-Za-z0-9_-]/g, '_');
+
+/**
+ * The setup fault the provider's answers to a case's forwarded requests show, or null. The agent's error carries the
+ * provider's message alone (a 403 reads only "Project does not have access to model."), so the proxy, which sees each
+ * status and error code, is where a refused key, a forbidden project or an exhausted quota is told from a case's own
+ * failure.
+ */
+export function replayRefusalFault(refusals: ReadonlyArray<{ status: number; code: string | null }>): SetupFaultError | null {
+  const quota = refusals.find((r) => r.code === 'insufficient_quota');
+  if (quota) return new SetupFaultError('the provider reports the organisation out of quota or credit (insufficient_quota)');
+  const auth = refusals.find((r) => r.status === 401 || r.status === 403);
+  return auth ? new SetupFaultError(`the provider refused the key (HTTP ${auth.status})`) : null;
+}
 
 /**
  * A case's proxy key. Its random part (128 bits) is what no other local process can guess: the key is what lets a
@@ -175,6 +189,8 @@ export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseR
     const usd = ctx.costTracker.record({ category: 'reader', model: ctx.config.reader, tokensIn, tokensOut, tag: c.id });
     // The snapshot each forwarded response named. A run that pins one (--reader-snapshot, or a dated --reader) stops
     // here, before the answer is graded, when a response names none or another.
+    const refused = replayRefusalFault(script.refusals());
+    if (refused) throw refused;
     const returnedModels = script.models();
     const pinned = pinnedSnapshot(ctx.config.reader, ctx.config.readerSnapshot);
     for (const returned of returnedModels) checkReturnedSnapshot(pinned, returned, 'subject');
@@ -212,6 +228,9 @@ export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseR
         upstream,
       },
     };
+  } catch (err: unknown) {
+    // A failed case whose forwarded requests the provider refused for the key or the organisation is a setup fault.
+    throw replayRefusalFault(script.refusals()) ?? err;
   } finally {
     try {
       await a?.close();

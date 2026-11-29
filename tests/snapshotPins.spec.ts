@@ -188,7 +188,8 @@ describe('pinned snapshots and setup faults', () => {
   it(
     'takes --reader-snapshot under the driver and refuses an id that is not a dated snapshot',
     async () => {
-      const s = await startStub();
+      // OpenAI answers an alias with the snapshot it resolved to.
+      const s = await startStub({ model: (chat) => (isJudge(chat) ? undefined : SUBJECT) });
       const errors: string[] = [];
       const original = console.error;
       console.error = (...a: unknown[]) => {
