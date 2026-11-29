@@ -370,6 +370,37 @@ describe('the agent driver and the kinds rows', () => {
     expect(ran.value.run.notRunCaseIds ?? []).toEqual([]);
   }, TIMEOUT);
 
+  it('--spend-stop waits for a running case to finish before it gives up on the next one', async () => {
+    // Two workers: the second case cannot start beside the first ($0.02 reserve twice reaches $0.03), but fits once
+    // the first has finished and booked its real cost
+    const both = await during(() =>
+      row('K1d', '--driver', 'agent', '--agent-memory', 'default', '--concurrency', '2', '--spend-stop', '0.03'),
+    );
+    expect(both.value.run.notRunCaseIds ?? []).toEqual([]);
+    expect(both.chat).toHaveLength(2);
+  }, TIMEOUT);
+
+  it('refuses a programmatic run whose memory mode its driver has no use for, and leaves no scratch folder for a bad --frozen-from', async () => {
+    const scratchRoot = path.join(tmp, 'scratch');
+    const runner = new BenchmarkRunner({
+      dataDir,
+      resultsDir,
+      judge: new LongMemEvalJudge({ reader: new MockReader('gpt-4o') }),
+      scratchRoot,
+    });
+    const bench = new LongMemEvalS({ reader: new MockReader('gpt-4o-mini'), variant: 's' });
+    const base = { reader: 'gpt-4o-mini', memoryMode: 'full-cognitive', replayMode: 'observe', concurrency: 1 } as RunConfig;
+    await expect(runner.run(bench, { ...base, driver: 'gmi', agentMemory: 'gold' })).rejects.toThrow(/not a mode of --driver gmi/);
+    await expect(runner.run(bench, { ...base, driver: 'agent', agentMemory: 'frozen' })).rejects.toThrow(/--frozen-from/);
+    const notJson = path.join(tmp, 'not-a-run.json');
+    await fs.writeFile(notJson, 'not json');
+    await expect(runner.run(bench, { ...base, driver: 'agent', agentMemory: 'frozen', frozenFrom: notJson })).rejects.toThrow();
+    await expect(runner.run(bench, { ...base, driver: 'agent', agentMemory: 'frozen', frozenFrom: path.join(tmp, 'missing.json') })).rejects.toThrow();
+    const left = await fs.readdir(path.join(scratchRoot, 'agentos-bench')).catch(() => [] as string[]);
+    expect(left).toEqual([]);
+    expect(stub.chat).toEqual([]);
+  }, TIMEOUT);
+
   it('keeps a run that --spend-stop cut short from replacing a fuller summary row', async () => {
     const dir = path.join(resultsDir, 'shared');
     await cli('--results-dir', dir, '--driver', 'agent', '--agent-memory', 'default');
