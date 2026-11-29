@@ -133,13 +133,15 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
     build: async ({ key, baseUrl, storePath }) => {
       if (mode === 'on') {
         // The souled agent's own store options (souledAgent.js in 0.21.5): graph and self-improvement on.
-        const { Memory } = await import('@framers/agentos/memory');
+        const { Memory, conversationScopeKey } = await import('@framers/agentos/memory');
         const store = await Memory.createSqlite(storePath!, { graph: true, selfImprove: true });
         memory = store;
         provided = { store: 'memory-sqlite', recallLimit: STORE_RECALL_LIMIT };
+        // A conversation trace's scope id is the key the library builds for one subject with one agent.
+        const scopeId = conversationScopeKey('bench-reader', { kind: 'user', id: key });
         return agent({
           ...base(key, baseUrl),
-          memoryProvider: storeProvider(store as unknown as StoreMemory, { scopeId: key, recalls }),
+          memoryProvider: storeProvider(store as unknown as StoreMemory, { scopeId, recalls }),
         }) as unknown as DriverAgent;
       }
       if (mode === 'frozen') {

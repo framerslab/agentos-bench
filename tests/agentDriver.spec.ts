@@ -75,8 +75,10 @@ const requestText = (body: { messages: Array<{ content: unknown }> }): string =>
  * JSON in a user-role message, each item's text with `^` in place of each run of whitespace). `raw` is the text as
  * sent; `text` has the marks read back as spaces.
  */
-function recallItems(body: { messages: Array<{ content: unknown }> }): Array<{ speaker?: string; when?: string; raw: string; text: string }> {
-  const match = /<memory_recall>([\s\S]*?)<\/memory_recall>/.exec(requestText(body));
+function recallItems(body: { messages: Array<{ role?: string; content: unknown }> }): Array<{ speaker?: string; when?: string; raw: string; text: string }> {
+  // The system prompt names the tag in its explaining line; the block itself is a user-role message's JSON.
+  const user = body.messages.filter((m) => m.role === 'user').map((m) => textOf(m.content)).join('\n');
+  const match = /<memory_recall>(\{[\s\S]*?\})<\/memory_recall>/.exec(user);
   if (!match) return [];
   const block = JSON.parse(match[1]!) as { items: Array<{ speaker?: string; when?: string; text: string }> };
   return block.items.map((item) => ({ ...item, raw: item.text, text: item.text.replace(/\^/g, ' ') }));

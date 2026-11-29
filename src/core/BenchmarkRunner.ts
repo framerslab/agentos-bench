@@ -428,6 +428,11 @@ export function computeCaseRunKeyParts(
     runKeyParts.push(agentosTag);
     resultKeyParts.push(agentosTag);
   }
+  // A cached answer made without --keep-prompts has no kept request to give: a run that keeps them asks again.
+  if (config.keepPrompts) {
+    runKeyParts.push('keep-prompts');
+    resultKeyParts.push('keep-prompts');
+  }
 
   // Reader-router fingerprint (2026-04-28) — load-bearing because the
   // active preset selects the per-case answer reader, which directly
@@ -1130,7 +1135,12 @@ export class BenchmarkRunner {
       scratchDir,
     };
     if (config.frozenFrom) {
+      // Checked once, before any case: a run whose blocks come from another kind replays nothing a table can use.
       const bytes = await fs.readFile(config.frozenFrom);
+      const named = (JSON.parse(bytes.toString('utf8')) as { config?: { driver?: string; agentMemory?: string } }).config;
+      if (named?.driver !== 'gmi' || (named.agentMemory !== undefined && named.agentMemory !== 'on')) {
+        throw new Error(`--frozen-from must be a --driver gmi run with memory on, got driver '${named?.driver}'`);
+      }
       this.frozenFromSha256.set(ctx, createHash('sha256').update(bytes).digest('hex'));
     }
 
