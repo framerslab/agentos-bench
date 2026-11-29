@@ -1,0 +1,161 @@
+/**
+ * @file setupFaultReview.spec.ts
+ * @description Edges of the setup-fault and snapshot rules: a grade cached before a judge's snapshot was checked
+ * never serves a pinned run; a setup fault wins over another worker's error, and the runner waits for every running
+ * case before it throws; a provider error is a setup fault by its status and code, not by words its body echoes.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { existsSync, promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { BenchmarkRunner, computeCaseRunKeyParts, resolveRunConfig } from '../src/core/BenchmarkRunner.js';
+import { Cache } from '../src/core/Cache.js';
+import type { BenchCase, BenchContext, BenchResult, CaseResult, CaseRun, IBenchmark, RunConfig } from '../src/core/IBenchmark.js';
+import { SetupFaultError, setupFaultOf } from '../src/core/setupFault.js';
+import { resetGmiDriver } from '../src/drivers/gmiDriver.js';
+import { LongMemEvalJudge, LongMemEvalS, MockReader, OpenAIHttpReader } from '../src/index.js';
+import { startOpenAiStub, type OpenAiStub, type StubChat } from './helpers/openaiStub.js';
+
+const JUDGE = 'gpt-4o-2024-08-06';
+const CASES = [
+  {
+    question_id: 'edge-1',
+    question_type: 'single-session-user',
+    question: 'What is my coffee order?',
+    answer: 'oat flat white',
+    question_date: '2026-04-18',
+    haystack_sessions: [
+      [
+        { role: 'user', content: 'My coffee order is an oat flat white.' },
+        { role: 'assistant', content: 'Noted, an oat flat white.' },
+      ],
+    ],
+    haystack_dates: ['2026-04-01'],
+    haystack_session_ids: ['s0'],
+  },
+];
+const isJudge = (chat: StubChat): boolean => chat.body.model.startsWith('gpt-4o-2024');
+
+describe('setup faults and pinned snapshots, at their edges', () => {
+  let tmp: string;
+  let dataDir: string;
+  let resultsDir: string;
+  let stub: OpenAiStub | undefined;
+  const saved: Record<string, string | undefined> = {};
+
+  beforeEach(async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-bench-edges-'));
+    dataDir = path.join(tmp, 'data');
+    resultsDir = path.join(tmp, 'results');
+    await fs.mkdir(path.join(dataDir, 'longmemeval'), { recursive: true });
+    await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify(CASES));
+    for (const name of ['OPENAI_API_KEY', 'OPENAI_BASE_URL']) saved[name] = process.env[name];
+    process.env.OPENAI_API_KEY = 'stub-upstream-key';
+  });
+  afterEach(async () => {
+    await resetGmiDriver();
+    await stub?.close();
+    stub = undefined;
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  it('keys a dated judge apart from grades no snapshot check made', () => {
+    const config = resolveRunConfig({ reader: 'gpt-4o-mini', memoryMode: 'full-cognitive', replayMode: 'observe' } as RunConfig);
+    const keys = (judgeModel: string) =>
+      computeCaseRunKeyParts(config, { benchmarkId: 'longmemeval-s', benchmarkVersion: '1.0.0', caseId: 'edge-1', judgeModel, judgeRubricVersion: 'r' });
+    expect(keys(JUDGE).resultKeyParts).toContain('judge-snapshot-checked/1');
+    expect(keys('gpt-4o').resultKeyParts).not.toContain('judge-snapshot-checked/1');
+    // The answer does not depend on the judge: its key is the same either way
+    expect(keys(JUDGE).runKeyParts).toEqual(keys('gpt-4o').runKeyParts.map((p) => (p === 'gpt-4o' ? JUDGE : p)));
+  });
+
+  it(
+    'never serves a pinned run a judgment memoized before the judge\'s snapshot was checked',
+    async () => {
+      stub = await startOpenAiStub((chat) => (isJudge(chat) ? 'yes' : 'An oat flat white.'), {
+        model: (chat) => (isJudge(chat) ? 'gpt-4o-2024-11-20' : undefined),
+      });
+      process.env.OPENAI_BASE_URL = stub.url;
+      const bench = new LongMemEvalS({ reader: new MockReader('gpt-4o-mini'), variant: 's' });
+      // The judgment an earlier release memoized for this answer, under the key it used then
+      await new Cache(path.join(dataDir, 'cache')).set(
+        'judge',
+        { score: 1, correct: true, reasoning: 'yes', judgeModel: JUDGE, tokensIn: 0, tokensOut: 1, rubricVersion: new LongMemEvalJudge({ reader: new MockReader(JUDGE) }).rubricVersion },
+        bench.id, bench.version, 'edge-1', 'gpt-4o-mini', 'full-cognitive', 'observe', JUDGE,
+        new LongMemEvalJudge({ reader: new MockReader(JUDGE) }).rubricVersion, 'An oat flat white.',
+      );
+      const run = new BenchmarkRunner({
+        dataDir,
+        resultsDir,
+        judge: new LongMemEvalJudge({ reader: new OpenAIHttpReader(JUDGE, 'stub-key', { baseUrl: stub.url }) }),
+        scratchRoot: path.join(tmp, 'scratch'),
+      }).run(bench, { reader: 'gpt-4o-mini', memoryMode: 'full-cognitive', replayMode: 'observe', concurrency: 1, driver: 'gmi', embedderModel: 'text-embedding-3-small' } as RunConfig);
+      // The judge is asked, names another snapshot, and the run stops
+      await expect(run).rejects.toBeInstanceOf(SetupFaultError);
+      expect(stub.chat.filter(isJudge)).toHaveLength(1);
+      expect(existsSync(resultsDir)).toBe(false);
+    },
+    120_000,
+  );
+
+  it('lets a setup fault win over another worker\'s error, and waits for the running cases before it throws', async () => {
+    let faultedAt = 0;
+    let erroredAt = 0;
+    const cases: BenchCase[] = ['a', 'b'].map((id) => ({ id, type: 't', question: 'q', expected: 'x', haystack: [] }) as unknown as BenchCase);
+    const bench: IBenchmark = {
+      id: 'edges',
+      version: '1',
+      family: 'external',
+      setup: async () => undefined,
+      loadTestCases: async () => cases,
+      runCase: async (c): Promise<CaseRun> => {
+        if (c.id === 'a') {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          faultedAt = Date.now();
+          throw new SetupFaultError('the provider refused the key (HTTP 401)');
+        }
+        erroredAt = Date.now();
+        // A value the case cache cannot write: the worker's own error, outside the case's
+        return { caseId: c.id, actualOutput: 'x', latencyMs: 0, tokensIn: 0, tokensOut: 0, usd: 0, metadata: { big: BigInt(1) } };
+      },
+      scoreCase: async (_c, run): Promise<CaseResult> => ({ ...run, score: 1, passed: true }),
+      aggregate: (results) => ({ accuracy: 1, passedCases: results.length, byType: {}, cases: results }) as unknown as BenchResult,
+    } as unknown as IBenchmark;
+    const run = new BenchmarkRunner({
+      dataDir,
+      resultsDir,
+      judge: new LongMemEvalJudge({ reader: new MockReader('gpt-4o') }),
+      scratchRoot: path.join(tmp, 'scratch'),
+    }).run(bench, { reader: 'gpt-4o-mini', memoryMode: 'none', replayMode: 'ingest', concurrency: 2 } as RunConfig);
+    await expect(run).rejects.toBeInstanceOf(SetupFaultError);
+    expect(erroredAt).toBeGreaterThan(0);
+    expect(faultedAt).toBeGreaterThan(erroredAt);
+  });
+
+  it('reads a provider error as a setup fault by its status and code, never by words its body echoes', async () => {
+    let failure: { status: number; code: string; message: string } | undefined;
+    stub = await startOpenAiStub(() => 'yes', { error: () => failure });
+    const reader = new OpenAIHttpReader(JUDGE, 'stub-key', { baseUrl: stub.url });
+    const thrown = async () => reader.invoke({ user: 'x' }).then(() => undefined, (error: unknown) => error);
+    failure = { status: 400, code: 'invalid_value', message: "Invalid value for 'user': 'insufficient_quota, Incorrect API key provided'." };
+    let error = await thrown();
+    expect(error).toBeInstanceOf(Error);
+    expect(setupFaultOf(error)).toBeNull();
+    failure = { status: 429, code: 'insufficient_quota', message: 'You exceeded your current quota, please check your plan and billing details.' };
+    error = await thrown();
+    expect(setupFaultOf(error)?.message).toMatch(/insufficient_quota/);
+    failure = { status: 401, code: 'invalid_api_key', message: 'Incorrect API key provided: stub-***.' };
+    error = await thrown();
+    expect(setupFaultOf(error)?.message).toMatch(/HTTP 401/);
+    failure = { status: 429, code: 'rate_limit_exceeded', message: 'Rate limit reached for gpt-4o.' };
+    expect(setupFaultOf(await thrown())).toBeNull();
+    // An error that names no status or code is read only when it is AgentOS's wrap of a provider's own words
+    expect(setupFaultOf(new Error("tool output: 'You exceeded your current quota'"))).toBeNull();
+    expect(setupFaultOf(new Error('LLM provider error after 1 hop(s): You exceeded your current quota, please check your plan and billing details.'))?.message).toMatch(/insufficient_quota/);
+    expect(setupFaultOf(new Error('LLM provider error after 1 hop(s): Incorrect API key provided: sk-***.'))?.message).toMatch(/HTTP 401/);
+  });
+});
