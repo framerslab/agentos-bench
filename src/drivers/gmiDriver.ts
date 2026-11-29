@@ -10,6 +10,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { agent } from '@framers/agentos/api/agent';
 import type { BenchCase, BenchContext, CaseRun, RunConfig } from '../core/IBenchmark.js';
+import { checkReturnedSnapshot, pinnedSnapshot } from '../core/snapshots.js';
 import { AGENTOS_VERSION, GMI_DRIVER_INSTRUCTIONS, GMI_DRIVER_VERSION } from './constants.js';
 import { startReplayProxy, type ReplayProxy } from './replayProxy.js';
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamMismatch, gmiUpstreamProblem } from './upstream.js';
@@ -172,6 +173,11 @@ export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseR
     const tokensIn = result.usage.promptTokens;
     const tokensOut = result.usage.completionTokens;
     const usd = ctx.costTracker.record({ category: 'reader', model: ctx.config.reader, tokensIn, tokensOut, tag: c.id });
+    // The snapshot each forwarded response named. A run that pins one (--reader-snapshot, or a dated --reader) stops
+    // here, before the answer is graded, when a response names none or another.
+    const returnedModels = script.models();
+    const pinned = pinnedSnapshot(ctx.config.reader, ctx.config.readerSnapshot);
+    for (const returned of returnedModels) checkReturnedSnapshot(pinned, returned, 'subject');
     // Every filed line is embedded once and every send embeds its query once: about four characters a token.
     ctx.costTracker.record({
       category: 'embedding',
@@ -202,6 +208,7 @@ export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseR
         questionMs: Date.now() - asked,
         forwardedRequests: script.counts().forwarded,
         modelListReads: script.counts().modelReads,
+        returnedModels,
         upstream,
       },
     };

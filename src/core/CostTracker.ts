@@ -70,6 +70,11 @@ export interface CostEntry {
   usd: number;
   /** Optional caller-supplied tag (case ID, benchmark ID). */
   tag?: string;
+  /**
+   * The model to price by when `model` is `unreported` (a response that named no model): the id the request asked
+   * for. The entry keeps `model` as the response gave it.
+   */
+  priceAs?: string;
 }
 
 /**
@@ -111,7 +116,7 @@ export class CostTracker {
    * propagate it into {@link CaseRun.usd}.
    */
   record(entry: Omit<CostEntry, 'usd'>): number {
-    const price = resolvePrice(entry.model);
+    const price = resolvePrice(entry.model === 'unreported' && entry.priceAs ? entry.priceAs : entry.model);
     let usd = 0;
     if (!price) {
       if (!this.warnedModels.has(entry.model)) {

@@ -294,6 +294,17 @@ export interface RunConfig {
   caseIdsFile?: string;
 
   /**
+   * `driver` runs only: the dated snapshot every answer must come from
+   * (`gpt-4o-mini-2024-07-18`), checked against the `model` each forwarded
+   * response names. A response that names none, or another snapshot, stops
+   * the run as a setup fault before its case is graded. Unset: the reader id
+   * when it is itself a dated snapshot, else no check (an alias's answers
+   * are recorded as returned). Set by `--reader-snapshot <id>`; part of the
+   * case-run cache key when set.
+   */
+  readerSnapshot?: string;
+
+  /**
    * Model id used to generate session-level contextual-retrieval
    * summaries (Anthropic Sep 2024 variant). The CLI constructs a
    * {@link SessionSummarizer} around this model and passes it to
@@ -971,6 +982,7 @@ export const OPTIONAL_RUN_CONFIG_KEYS = [
   'gmiRecall',
   'gmiUpstream',
   'caseIdsFile',
+  'readerSnapshot',
 ] as const;
 /**
  * Compile-time guard: ensure every entry in {@link OPTIONAL_RUN_CONFIG_KEYS}

@@ -31,6 +31,7 @@ import { Cache } from './Cache.js';
 import { CostTracker } from './CostTracker.js';
 import { DEFAULT_SMALL_MODEL, UNTAGGED_CACHE_MODEL } from './defaultModels.js';
 import { AGENTOS_VERSION, GMI_DRIVER_VERSION } from '../drivers/constants.js';
+import { SetupFaultError, setupFaultOf } from './setupFault.js';
 import { gmiNamedUpstreamProblem, gmiRunRefusal, gmiUpstreamEndpoint } from '../drivers/upstream.js';
 import { PRESET_TABLES } from './policyRouter.js';
 import { LONGMEMEVAL_ABS_ID_CACHE_TAG, takesAbsIdCacheTag } from '../benchmarks/longmemeval/abstention.js';
@@ -217,6 +218,8 @@ export function resolveRunConfig(cfg: RunConfig): BenchContext['config'] {
           ? gmiUpstreamEndpoint()
           : undefined,
     caseIdsFile: cfg.caseIdsFile,
+    // The snapshot a driver run's answers must come from (snapshots.ts).
+    readerSnapshot: cfg.readerSnapshot,
     // Per-category reader-tier router preset. Loadbearing for cache
     // fingerprint partitioning - different reader presets dispatch
     // different reader models per case, so cached case-runs MUST
@@ -396,6 +399,11 @@ export function computeCaseRunKeyParts(
     const driverTag = `driver:${config.driver}:${GMI_DRIVER_VERSION}:agentos@${AGENTOS_VERSION}:${config.gmiUpstream ?? ''}:${JSON.stringify(config.gmiRecall ?? {})}`;
     runKeyParts.push(driverTag);
     resultKeyParts.push(driverTag);
+    // Conditional, so the keys of a run that pins no snapshot stay as they were.
+    if (config.readerSnapshot) {
+      runKeyParts.push(`snapshot:${config.readerSnapshot}`);
+      resultKeyParts.push(`snapshot:${config.readerSnapshot}`);
+    }
   } else {
     const agentosTag = `agentos@${AGENTOS_VERSION}`;
     runKeyParts.push(agentosTag);
@@ -1181,17 +1189,27 @@ export class BenchmarkRunner {
     const results: CaseResult[] = new Array(cases.length);
     const limit = ctx.config.concurrency;
     let cursor = 0;
+    // The first setup fault (setupFault.ts) any case meets: no case starts after it, the cases already running
+    // finish, and then the run stops with it, before anything is aggregated or saved.
+    const halt: { fault?: SetupFaultError } = {};
 
     const worker = async (workerId: number): Promise<void> => {
       void workerId;
-      while (true) {
+      while (!halt.fault) {
         const i = cursor++;
         if (i >= cases.length) return;
-        results[i] = await this.runOneCase(benchmark, cases[i], ctx);
+        try {
+          results[i] = await this.runOneCase(benchmark, cases[i], ctx);
+        } catch (err: unknown) {
+          const setup = setupFaultOf(err);
+          if (!setup) throw err;
+          halt.fault ??= setup;
+        }
       }
     };
 
     await Promise.all(Array.from({ length: Math.max(1, limit) }, (_, i) => worker(i)));
+    if (halt.fault) throw halt.fault;
     return results;
   }
 
@@ -1250,6 +1268,9 @@ export class BenchmarkRunner {
       try {
         run = await benchmark.runCase(c, ctx);
       } catch (err: unknown) {
+        // A refused key, an exhausted quota or another snapshot stops the run: every case would meet it.
+        const setup = setupFaultOf(err);
+        if (setup) throw setup;
         errored = true;
         // Preserve the case's ground-truth type in metadata even when the
         // run errored. Without this, the aggregator's `caseType` lookup
@@ -1299,6 +1320,9 @@ export class BenchmarkRunner {
         try {
           result = await benchmark.scoreCase(c, run, ctx);
         } catch (err: unknown) {
+          // The judge's own setup faults stop the run too: the case is not graded at all.
+          const setup = setupFaultOf(err);
+          if (setup) throw setup;
           result = {
             ...run,
             score: 0,

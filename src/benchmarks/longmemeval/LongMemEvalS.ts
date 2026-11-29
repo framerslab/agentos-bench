@@ -1101,6 +1101,7 @@ export class LongMemEvalS implements IBenchmark {
       usd = ctx.costTracker.record({
         category: 'reader',
         model: response.model,
+        priceAs: dispatchedReader.model,
         tokensIn: response.tokensIn,
         tokensOut: response.tokensOut,
         tag: c.id,
@@ -1163,6 +1164,7 @@ export class LongMemEvalS implements IBenchmark {
     ctx.costTracker.record({
       category: 'judge',
       model: judgment.judgeModel,
+      priceAs: ctx.judge.model,
       tokensIn: judgment.tokensIn,
       tokensOut: judgment.tokensOut,
       tag: c.id,

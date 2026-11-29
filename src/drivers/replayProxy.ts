@@ -19,6 +19,11 @@ export interface ReplayScript {
    * `modelReads`: `GET /models` reads, which go upstream in either mode and carry nothing of a case.
    */
   counts(): { replayed: number; extra: number; forwarded: number; modelReads: number };
+  /**
+   * The `model` each forwarded chat response named, in order: the snapshot that answered, as the provider gave it,
+   * or null for a response that named none (an error's body names none).
+   */
+  models(): Array<string | null>;
   /** Releases the key. */
   done(): void;
 }
@@ -38,6 +43,37 @@ interface State {
   extra: number;
   forwarded: number;
   modelReads: number;
+  models: Array<string | null>;
+}
+
+/**
+ * The `model` a chat completion names: the JSON body's, or the first an event stream's chunks carry. Null when it
+ * names none or does not parse.
+ */
+export function responseModel(body: Buffer, contentType: string | null): string | null {
+  const text = body.toString('utf8');
+  const named = (value: unknown): string | null => {
+    const model = (value as { model?: unknown } | null)?.model;
+    return typeof model === 'string' && model ? model : null;
+  };
+  if ((contentType ?? '').includes('text/event-stream')) {
+    for (const line of text.split('\n')) {
+      const data = /^data:\s*(.+)$/.exec(line.trim())?.[1];
+      if (!data || data === '[DONE]') continue;
+      try {
+        const model = named(JSON.parse(data));
+        if (model) return model;
+      } catch {
+        // A chunk that is not JSON names no model.
+      }
+    }
+    return null;
+  }
+  try {
+    return named(JSON.parse(text));
+  } catch {
+    return null;
+  }
 }
 
 export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApiKey: string }): Promise<ReplayProxy> {
@@ -83,8 +119,11 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
             headers: { 'content-type': 'application/json', authorization: `Bearer ${o.upstreamApiKey}` },
             body: raw.toString('utf8'),
           });
-          res.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') ?? 'application/json' });
-          res.end(Buffer.from(await upstream.arrayBuffer()));
+          const contentType = upstream.headers.get('content-type');
+          const forwardedBody = Buffer.from(await upstream.arrayBuffer());
+          state.models.push(responseModel(forwardedBody, contentType));
+          res.writeHead(upstream.status, { 'content-type': contentType ?? 'application/json' });
+          res.end(forwardedBody);
           return;
         }
         state.sinceReply += 1;
@@ -124,7 +163,7 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
     script(key) {
       if (scripts.has(key)) throw new Error(`replay proxy: key ${key} is already scripted`);
-      const state: State = { mode: 'replay', text: 'Noted.', sinceReply: 0, replayed: 0, extra: 0, forwarded: 0, modelReads: 0 };
+      const state: State = { mode: 'replay', text: 'Noted.', sinceReply: 0, replayed: 0, extra: 0, forwarded: 0, modelReads: 0, models: [] };
       scripts.set(key, state);
       return {
         reply: (text) => {
@@ -135,6 +174,7 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
           state.mode = 'forward';
         },
         counts: () => ({ replayed: state.replayed, extra: state.extra, forwarded: state.forwarded, modelReads: state.modelReads }),
+        models: () => [...state.models],
         done: () => {
           scripts.delete(key);
         },
