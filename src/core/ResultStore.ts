@@ -16,6 +16,7 @@
  * @module agentos-bench/core/ResultStore
  */
 
+import { driverLabel } from '../drivers/agentMemory.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { BenchResult, BenchmarkFamily, RunConfig } from './IBenchmark.js';
@@ -178,7 +179,7 @@ export class ResultStore {
       r.config.replayMode,
       // A driver run records the same modes as a bench-path run: its file
       // name ends in the driver, so the two never share a file.
-      ...(r.config.driver ? [r.config.driver] : []),
+      ...(r.config.driver ? [driverLabel(r.config)!] : []),
     ];
     return `${parts.join('--')}.json`;
   }
@@ -190,7 +191,7 @@ export class ResultStore {
       reader: r.config.reader,
       memoryMode: r.config.memoryMode,
       replayMode: r.config.replayMode,
-      driver: r.config.driver,
+      driver: driverLabel(r.config),
     });
 
     // N-regression guard: never clobber a larger-N canonical entry with
@@ -217,7 +218,7 @@ export class ResultStore {
       reader: r.config.reader,
       memoryMode: r.config.memoryMode,
       replayMode: r.config.replayMode,
-      ...(r.config.driver ? { driver: r.config.driver } : {}),
+      ...(r.config.driver ? { driver: driverLabel(r.config) } : {}),
       totalCases: r.totalCases,
       accuracy: r.accuracy,
       avgScore: r.avgScore,

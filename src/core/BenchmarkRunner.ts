@@ -30,7 +30,8 @@ import { OM_PROMPT_HASH } from '../observational-memory/prompts.js';
 import { Cache } from './Cache.js';
 import { CostTracker } from './CostTracker.js';
 import { DEFAULT_SMALL_MODEL, UNTAGGED_CACHE_MODEL } from './defaultModels.js';
-import { AGENTOS_VERSION, GMI_DRIVER_VERSION } from '../drivers/constants.js';
+import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION } from '../drivers/constants.js';
+import { agentMemoryOf } from '../drivers/agentMemory.js';
 import { SetupFaultError, setupFaultOf } from './setupFault.js';
 import { gmiNamedUpstreamProblem, gmiRunRefusal, gmiUpstreamEndpoint } from '../drivers/upstream.js';
 import { PRESET_TABLES } from './policyRouter.js';
@@ -214,12 +215,17 @@ export function resolveRunConfig(cfg: RunConfig): BenchContext['config'] {
     gmiUpstream:
       cfg.gmiUpstream !== undefined
         ? gmiUpstreamEndpoint({ OPENAI_BASE_URL: cfg.gmiUpstream })
-        : cfg.driver === 'gmi'
+        : cfg.driver
           ? gmiUpstreamEndpoint()
           : undefined,
     caseIdsFile: cfg.caseIdsFile,
     // The snapshot a driver run's answers must come from (snapshots.ts).
     readerSnapshot: cfg.readerSnapshot,
+    // What a driver's agent remembers, the run whose blocks it replays, kept prompts and the spend stop.
+    agentMemory: cfg.agentMemory,
+    frozenFrom: cfg.frozenFrom,
+    keepPrompts: cfg.keepPrompts,
+    spendStop: cfg.spendStop,
     // Per-category reader-tier router preset. Loadbearing for cache
     // fingerprint partitioning - different reader presets dispatch
     // different reader models per case, so cached case-runs MUST
@@ -296,6 +302,8 @@ export interface CaseKeyContext {
   caseId: string;
   judgeModel: string;
   judgeRubricVersion: string;
+  /** The SHA-256 of `config.frozenFrom`'s bytes, so a replayed block keys by what the file held. */
+  frozenFromSha256?: string;
 }
 
 /**
@@ -396,9 +404,20 @@ export function computeCaseRunKeyParts(
   // AgentOS defaults can change between releases on either path.
   // Driver keys also partition by driver version, upstream, and recall.
   if (config.driver) {
-    const driverTag = `driver:${config.driver}:${GMI_DRIVER_VERSION}:agentos@${AGENTOS_VERSION}:${config.gmiUpstream ?? ''}:${JSON.stringify(config.gmiRecall ?? {})}`;
+    const version = config.driver === 'agent' ? AGENT_DRIVER_VERSION : GMI_DRIVER_VERSION;
+    const driverTag = `driver:${config.driver}:${version}:agentos@${AGENTOS_VERSION}:${config.gmiUpstream ?? ''}:${JSON.stringify(config.gmiRecall ?? {})}`;
     runKeyParts.push(driverTag);
     resultKeyParts.push(driverTag);
+    // Conditional, so a --driver gmi run with memory on keeps the keys it always had.
+    const mode = agentMemoryOf(config);
+    if (mode !== agentMemoryOf({ driver: config.driver })) {
+      runKeyParts.push(`agent-memory:${mode}`);
+      resultKeyParts.push(`agent-memory:${mode}`);
+    }
+    if (mode === 'frozen') {
+      runKeyParts.push(`frozen-from:${keyCtx.frozenFromSha256 ?? config.frozenFrom ?? ''}`);
+      resultKeyParts.push(`frozen-from:${keyCtx.frozenFromSha256 ?? config.frozenFrom ?? ''}`);
+    }
     // Conditional, so the keys of a run that pins no snapshot stay as they were.
     if (config.readerSnapshot) {
       runKeyParts.push(`snapshot:${config.readerSnapshot}`);
@@ -1052,7 +1071,40 @@ export async function runAdversarialProbeIfEnabled(
  *   sampleN: 20,
  * });
  */
+/** The reserve a case in flight holds under --spend-stop before any case of the run has booked a cost. */
+export const SPEND_STOP_FIRST_RESERVE_USD = 0.02;
+
+/** USD a case booked in this run: every cost event tagged with its id, or `<id>:<part>`. */
+function caseUsd(ctx: BenchContext, caseId: string): number {
+  let usd = 0;
+  for (const e of ctx.costTracker.events) {
+    if (e.tag === caseId || e.tag?.startsWith(`${caseId}:`)) usd += e.usd;
+  }
+  return usd;
+}
+
+/** A case --spend-stop left unstarted: listed, scored nothing, never cached. */
+function notRunForSpend(c: BenchCase, limit: number): CaseResult {
+  return {
+    caseId: c.id,
+    actualOutput: '',
+    latencyMs: 0,
+    tokensIn: 0,
+    tokensOut: 0,
+    usd: 0,
+    error: `not run (spend stop at ${limit.toFixed(4)} USD)`,
+    score: 0,
+    passed: false,
+    answerFrom: 'fresh',
+    gradeFrom: 'fresh',
+    metadata: { caseType: c.type, type: c.type, errored: true, notRun: 'spend stop' },
+  };
+}
+
 export class BenchmarkRunner {
+  /** Each run's `frozenFrom` digest, for its case keys. */
+  private readonly frozenFromSha256 = new WeakMap<BenchContext, string>();
+
   constructor(private readonly opts: BenchmarkRunnerOptions) {}
 
   /** Run the benchmark end-to-end and persist the result. */
@@ -1077,6 +1129,10 @@ export class BenchmarkRunner {
       dataDir: this.opts.dataDir,
       scratchDir,
     };
+    if (config.frozenFrom) {
+      const bytes = await fs.readFile(config.frozenFrom);
+      this.frozenFromSha256.set(ctx, createHash('sha256').update(bytes).digest('hex'));
+    }
 
     try {
       await benchmark.setup(ctx);
@@ -1097,7 +1153,7 @@ export class BenchmarkRunner {
         // A driver run records its endpoint as the cache keyed it, in the form the CLI writes: the one it
         // names, or else the one OPENAI_BASE_URL gave when it started.
         config: redactSecretsFromConfig(
-          ctx.config.driver === 'gmi' ? { ...config, gmiUpstream: ctx.config.gmiUpstream } : config,
+          ctx.config.driver ? { ...config, gmiUpstream: ctx.config.gmiUpstream } : config,
         ),
         startedAt,
         completedAt: new Date().toISOString(),
@@ -1192,18 +1248,35 @@ export class BenchmarkRunner {
     // The first setup fault (setupFault.ts) any case meets: no case starts after it, the cases already running
     // finish, and then the run stops with it, before anything is aggregated or saved.
     const halt: { fault?: SetupFaultError } = {};
+    // --spend-stop: a case starts only while the run's booked spend plus a reserve for every case in flight, and for
+    // this one, stays under the limit. The reserve is the largest cost a finished case has booked (failed cases
+    // included), SPEND_STOP_FIRST_RESERVE_USD before any has; a case past the limit is listed, not run.
+    const spendLimit = ctx.config.spendStop;
+    const spend = { inFlight: 0, largest: 0 };
 
     const worker = async (workerId: number): Promise<void> => {
       void workerId;
       while (!halt.fault) {
         const i = cursor++;
         if (i >= cases.length) return;
+        const c = cases[i]!;
+        if (spendLimit !== undefined) {
+          const reserve = spend.largest > 0 ? spend.largest : SPEND_STOP_FIRST_RESERVE_USD;
+          if (ctx.costTracker.totals.totalUsd + reserve * (spend.inFlight + 1) >= spendLimit) {
+            results[i] = notRunForSpend(c, spendLimit);
+            continue;
+          }
+        }
+        spend.inFlight += 1;
         try {
-          results[i] = await this.runOneCase(benchmark, cases[i], ctx);
+          results[i] = await this.runOneCase(benchmark, c, ctx);
         } catch (err: unknown) {
           const setup = setupFaultOf(err);
           if (!setup) throw err;
           halt.fault ??= setup;
+        } finally {
+          spend.inFlight -= 1;
+          spend.largest = Math.max(spend.largest, caseUsd(ctx, c.id));
         }
       }
     };
@@ -1222,7 +1295,7 @@ export class BenchmarkRunner {
    * goes ahead, as each of its cases would.
    */
   private async refuseGmiRun(benchmark: IBenchmark, cases: BenchCase[], ctx: BenchContext): Promise<void> {
-    if (ctx.config.driver !== 'gmi') return;
+    if (!ctx.config.driver) return;
     const refusal = gmiRunRefusal(ctx.config);
     if (!refusal) return;
     for (const c of cases) {
@@ -1247,6 +1320,7 @@ export class BenchmarkRunner {
       caseId: c.id,
       judgeModel: ctx.judge.model,
       judgeRubricVersion: ctx.judge.rubricVersion,
+      frozenFromSha256: this.frozenFromSha256.get(ctx),
     });
   }
 
@@ -1263,6 +1337,7 @@ export class BenchmarkRunner {
     // (rate limit, network blip) or may be fixed in a later code change
     // (e.g. embedder chunk-splitting). Force a rerun for cached errors.
     if (run?.error) run = undefined;
+    const answerFrom: 'fresh' | 'cache' = run ? 'cache' : 'fresh';
     if (!run) {
       let errored = false;
       try {
@@ -1313,6 +1388,9 @@ export class BenchmarkRunner {
     // (and a refused case, such as a driver run whose named upstream the
     // environment does not give, would leave one under a key it never ran).
     if (result?.error) result = undefined;
+    // A grade the judge could not give (its request failed) is no grade: the case is judged again from its answer.
+    if ((result?.scoreMetadata as { scoringError?: unknown } | undefined)?.scoringError !== undefined) result = undefined;
+    const gradeFrom: 'fresh' | 'cache' = result ? 'cache' : 'fresh';
     if (!result) {
       if (run.error) {
         result = { ...run, score: 0, passed: false };
@@ -1336,7 +1414,8 @@ export class BenchmarkRunner {
       if (!run.error) await ctx.cache.set('case-result', result, ...resultKeyParts);
     }
 
-    return result;
+    // Where this run's answer and grade came from: a table can tell the cases that ran fresh.
+    return { ...result, answerFrom, gradeFrom };
   }
 
   /**

@@ -255,7 +255,35 @@ export interface RunConfig {
    *
    * Cache fingerprint: `driver:<driver>:<driver version>:agentos@<installed version>:<gmiUpstream>:<gmiRecall>`.
    */
-  driver?: 'gmi';
+  driver?: 'gmi' | 'agent';
+
+  /**
+   * Driver runs only: what the agent remembers at the question (`--agent-memory`; drivers/agentMemory.ts).
+   * `default`: no memory option; `on`: a `Memory` store (`agent`) or cognitive memory (`gmi`, the default under
+   * that driver); `frozen` (`agent`): the block a `--driver gmi` run delivered on the same case (`frozenFrom`);
+   * `gold` (`agent`): the case's gold sessions, whole. Part of the case-run cache key when not the driver's default.
+   */
+  agentMemory?: 'default' | 'on' | 'frozen' | 'gold';
+
+  /**
+   * `agentMemory: 'frozen'` only: the run file of a `--driver gmi` run made with `--keep-prompts`, whose kept question
+   * requests give each case's block. Set by `--frozen-from <file>`; the file's SHA-256 keys the case-run cache.
+   */
+  frozenFrom?: string;
+
+  /**
+   * Keep what the model saw: under a driver, each forwarded request's body and the model its response named
+   * (`metadata.keptRequests`); on the bench's own path, the reader's system and user text (`metadata.keptPrompt`).
+   * Set by `--keep-prompts`. A kept request holds the question and the memory block, so run files grow.
+   */
+  keepPrompts?: boolean;
+
+  /**
+   * Stop starting cases once the run's booked spend, plus a reserve for each case in flight and for the one about to
+   * start, would reach this many USD. The reserve is the largest cost a case of the run has booked, $0.02 before any
+   * has. A case left unstarted is listed `not run (spend stop)`. Set by `--spend-stop <usd>`.
+   */
+  spendStop?: number;
 
   /**
    * `driver: 'gmi'` only: the agent's recall settings. A field left unset
@@ -983,6 +1011,10 @@ export const OPTIONAL_RUN_CONFIG_KEYS = [
   'gmiUpstream',
   'caseIdsFile',
   'readerSnapshot',
+  'agentMemory',
+  'frozenFrom',
+  'keepPrompts',
+  'spendStop',
 ] as const;
 /**
  * Compile-time guard: ensure every entry in {@link OPTIONAL_RUN_CONFIG_KEYS}
@@ -1046,6 +1078,14 @@ export interface CaseResult extends CaseRun {
   passed: boolean;
   /** Judge reasoning or assertion detail. */
   scoreMetadata?: Record<string, unknown>;
+
+  /**
+   * Where this run's answer came from: produced in this run (`fresh`) or read from the case-run cache (`cache`). Set
+   * by the runner on every case.
+   */
+  answerFrom?: 'fresh' | 'cache';
+  /** Where this run's grade came from: `fresh` or the case-result cache. A cached judge failure is graded again. */
+  gradeFrom?: 'fresh' | 'cache';
 
   /**
    * Session-level retrieval-quality metrics for this case. `null` when

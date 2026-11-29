@@ -291,6 +291,10 @@ export class LongMemEvalS implements IBenchmark {
   async runCase(c: BenchCase, ctx: BenchContext): Promise<CaseRun> {
     // `--driver gmi` answers through an AgentOS agent; the agent runtime
     // loads only for a run that asks for it.
+    if (ctx.config.driver === 'agent') {
+      const { runAgentCase } = await import('../../drivers/agentDriver.js');
+      return runAgentCase(c, ctx);
+    }
     if (ctx.config.driver === 'gmi') {
       const { runGmiCase } = await import('../../drivers/gmiDriver.js');
       return runGmiCase(c, ctx);
@@ -1106,6 +1110,8 @@ export class LongMemEvalS implements IBenchmark {
         tokensOut: response.tokensOut,
         tag: c.id,
       });
+      // --keep-prompts: what the reader saw, and the model that answered.
+      if (ctx.config.keepPrompts) runMetadata.keptPrompt = { system, user: c.question, model: response.model };
 
       actualOutput = response.text;
       tokensIn = response.tokensIn;
@@ -1213,7 +1219,7 @@ export class LongMemEvalS implements IBenchmark {
     // retrieved sessions: an empty evidence list there would score as a
     // retrieval miss, so a driver case gets no retrieval score at all.
     const retrievalMetrics =
-      md.driver === 'gmi'
+      md.driver === 'gmi' || md.driver === 'agent'
         ? null
         : computeRetrievalMetrics({
             goldSessionIds,

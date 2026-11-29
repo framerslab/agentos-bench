@@ -13,7 +13,9 @@ import type { BenchCase, BenchContext, CaseRun, RunConfig } from '../core/IBench
 import { checkReturnedSnapshot, pinnedSnapshot } from '../core/snapshots.js';
 import { SetupFaultError } from '../core/setupFault.js';
 import { AGENTOS_VERSION, GMI_DRIVER_INSTRUCTIONS, GMI_DRIVER_VERSION } from './constants.js';
-import { startReplayProxy, type ReplayProxy } from './replayProxy.js';
+import { agentMemoryOf } from './agentMemory.js';
+import { emptyFiling, fileHaystack, type FilingCounts, type FilingSession } from './filing.js';
+import { startReplayProxy, type ReplayProxy, type ReplayScript } from './replayProxy.js';
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamMismatch, gmiUpstreamProblem } from './upstream.js';
 
 export { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamProblem };
@@ -21,7 +23,6 @@ export { parseGmiRecallMode, parseGmiRerank, type GmiRecallMode, type GmiRerank 
 
 type AgentOptions = Parameters<typeof agent>[0];
 type MemoryOption = Exclude<NonNullable<AgentOptions['memory']>, boolean>;
-type Agent = ReturnType<typeof agent>;
 
 /**
  * One replay proxy per upstream and key. A proxy forwards to the upstream and key it started with, so a case takes the
@@ -31,14 +32,14 @@ type Agent = ReturnType<typeof agent>;
  */
 const proxies = new Map<string, Promise<ReplayProxy>>();
 
-function replayProxy(): { proxy: Promise<ReplayProxy>; upstream: string } {
+function replayProxy(driver = 'gmi'): { proxy: Promise<ReplayProxy>; upstream: string } {
   const upstreamApiKey = process.env.OPENAI_API_KEY?.trim();
-  if (!upstreamApiKey) throw new Error('--driver gmi: OPENAI_API_KEY is not set');
+  if (!upstreamApiKey) throw new Error(`--driver ${driver}: OPENAI_API_KEY is not set`);
   const upstreamBaseUrl = gmiUpstreamBaseUrl();
   // Checked here too, for a caller that reaches the driver without the CLI's check (a live run's rule: the provider
   // or a stub).
   const problem = gmiUpstreamProblem(upstreamBaseUrl, false);
-  if (problem) throw new Error(`--driver gmi: ${problem}`);
+  if (problem) throw new Error(`--driver ${driver}: ${problem}`);
   const identity = `${upstreamBaseUrl}\n${upstreamApiKey}`;
   let proxy = proxies.get(identity);
   if (!proxy) {
@@ -78,14 +79,14 @@ export function gmiMemoryOption(config: Pick<RunConfig, 'gmiRecall' | 'embedderM
   };
 }
 
-function embedderModelOf(config: Pick<RunConfig, 'embedderModel'>): string {
+function embedderModelOf(config: Pick<RunConfig, 'embedderModel'>, label = '--driver gmi'): string {
   // Checked here too, for a caller that reaches the driver without the CLI's check.
   const problem = gmiEmbedderProblem(config.embedderModel);
-  if (problem) throw new Error(`--driver gmi: ${problem}`);
+  if (problem) throw new Error(`${label}: ${problem}`);
   return (config.embedderModel ?? 'text-embedding-3-small').replace(/^openai:/, '');
 }
 
-const safe = (id: string): string => id.replace(/[^A-Za-z0-9_-]/g, '_');
+export const safe = (id: string): string => id.replace(/[^A-Za-z0-9_-]/g, '_');
 
 /**
  * The setup fault the provider's answers to a case's forwarded requests show, or null. The agent's error carries the
@@ -119,70 +120,64 @@ async function removeStore(storePath: string): Promise<void> {
   );
 }
 
-export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseRun> {
+/** A driver's agent for one case, as {@link runDriverCase} drives it. */
+export interface DriverAgent {
+  session(id: string, options: { userId: string }): FilingSession;
+  close(): Promise<void>;
+}
+
+/** What a driver builds for one case and adds to its metadata. */
+export interface DriverCaseSpec {
+  /** `gmi` or `agent`: the driver's name in messages and in each case's metadata. */
+  driver: 'gmi' | 'agent';
+  driverVersion: string;
+  /** Builds the case's agent against the replay proxy under the case's own key. */
+  build(o: { key: string; baseUrl: string; storePath?: string }): Promise<DriverAgent>;
+  /** Whether the agent embeds what it files (an estimate of that cost is booked, a failed case's too). */
+  embeds: boolean;
+  /** A SQLite file of the case's own under the run's scratch directory, removed when the case ends. */
+  usesStore: boolean;
+  /** Metadata the driver adds once the question is answered. */
+  metadata?: () => Record<string, unknown>;
+  /** Called once the agent is closed, whatever happened. */
+  done?: () => Promise<void>;
+}
+
+/** The forwarded requests a case keeps with --keep-prompts: each request's body and the model its response named. */
+export type KeptRequest = { request: unknown; model: string | null };
+
+/**
+ * Answers one case through a driver's agent: the haystack filed through the agent's own session (filing.ts), the
+ * question asked last with the replay proxy forwarding, the subject's snapshots checked, the cost booked. A case that
+ * fails partway books what it filed: the embedding estimate is booked in a `finally`.
+ */
+export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: DriverCaseSpec): Promise<CaseRun> {
   const start = Date.now();
+  const label = `--driver ${spec.driver}`;
   // Before the case takes a key, so a refused embedder leaves nothing scripted behind.
-  const embedderModel = embedderModelOf(ctx.config);
+  const embedderModel = spec.embeds ? embedderModelOf(ctx.config, label) : undefined;
   // The run file and the cache key name the run's upstream: a case that would send elsewhere is refused before it
   // starts a proxy or sends anything.
   const mismatch = gmiUpstreamMismatch(ctx.config.gmiUpstream);
-  if (mismatch) throw new Error(`--driver gmi: ${mismatch}`);
-  const { proxy: proxyStarting, upstream } = replayProxy();
+  if (mismatch) throw new Error(`${label}: ${mismatch}`);
+  const { proxy: proxyStarting, upstream } = replayProxy(spec.driver);
   const proxy = await proxyStarting;
   const key = caseKey(c.id);
-  const script = proxy.script(key);
-  const storePath =
-    ctx.config.gmiRecall?.store === 'sqlite' ? path.join(ctx.scratchDir, `gmi-${safe(key)}.sqlite`) : undefined;
-  const ingest = { sessions: 0, userTurns: 0, replayedAssistantTurns: 0, skippedTurns: 0, filedChars: 0, extraModelRequests: 0, ms: 0 };
-  let a: Agent | undefined;
+  const script: ReplayScript = proxy.script(key, { keep: Boolean(ctx.config.keepPrompts) });
+  const storePath = spec.usesStore ? path.join(ctx.scratchDir, `${spec.driver}-${safe(key)}.sqlite`) : undefined;
+  const ingest: FilingCounts = emptyFiling();
+  const filingMap: Record<string, string> = {};
+  let question = '';
+  let a: DriverAgent | undefined;
   try {
-    a = agent({
-      runtime: 'gmi',
-      name: 'bench-reader',
-      provider: 'openai',
-      model: ctx.config.reader,
-      apiKey: key,
-      baseUrl: proxy.url,
-      instructions: GMI_DRIVER_INSTRUCTIONS,
-      fallbackProviders: [],
-      memory: gmiMemoryOption(ctx.config, storePath),
-      ...(storePath ? { learning: { agentKey: `bench-${safe(c.id)}`, mode: 'off' as const } } : {}),
-    });
+    a = await spec.build({ key, baseUrl: proxy.url, storePath });
     // One session per case, under one user: every line it files stays in scope for the question.
     const session = a.session(key, { userId: key });
-    for (const haystackSession of c.haystack) {
-      let first = true;
-      const turns = haystackSession.turns;
-      for (let i = 0; i < turns.length; i += 1) {
-        const turn = turns[i]!;
-        if (turn.role !== 'user' || !turn.content.trim()) {
-          ingest.skippedTurns += 1;
-          continue;
-        }
-        const next = turns[i + 1];
-        const answered = next?.role === 'assistant' && next.content.trim().length > 0;
-        const replyText = answered ? next!.content : 'Noted.';
-        const text = first && haystackSession.date ? `(Conversation of ${haystackSession.date})\n${turn.content}` : turn.content;
-        first = false;
-        script.reply(replyText);
-        await session.send(text);
-        ingest.userTurns += 1;
-        if (answered) {
-          ingest.replayedAssistantTurns += 1;
-          i += 1;
-        }
-        ingest.filedChars += text.length + replyText.length;
-      }
-      // The reader's context at the question holds no haystack turn: what it knows of the haystack is what recall finds.
-      session.clear();
-      ingest.sessions += 1;
-    }
-    ingest.extraModelRequests = script.counts().extra;
-    ingest.ms = Date.now() - start;
+    await fileHaystack(c, session, script, ingest, filingMap);
 
     script.forward();
     const asked = Date.now();
-    const question = c.questionDate ? `(Today is ${c.questionDate}.)\n${c.question}` : c.question;
+    question = c.questionDate ? `(Today is ${c.questionDate}.)\n${c.question}` : c.question;
     const result = await session.send(question);
     const tokensIn = result.usage.promptTokens;
     const tokensOut = result.usage.completionTokens;
@@ -194,14 +189,6 @@ export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseR
     const returnedModels = script.models();
     const pinned = pinnedSnapshot(ctx.config.reader, ctx.config.readerSnapshot);
     for (const returned of returnedModels) checkReturnedSnapshot(pinned, returned, 'subject');
-    // Every filed line is embedded once and every send embeds its query once: about four characters a token.
-    ctx.costTracker.record({
-      category: 'embedding',
-      model: embedderModel,
-      tokensIn: Math.ceil((ingest.filedChars * 1.5 + question.length) / 4),
-      tokensOut: 0,
-      tag: `${c.id}:gmi-embedding-estimate`,
-    });
     return {
       caseId: c.id,
       actualOutput: result.text,
@@ -210,8 +197,9 @@ export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseR
       tokensOut,
       usd,
       metadata: {
-        driver: 'gmi',
-        driverVersion: GMI_DRIVER_VERSION,
+        driver: spec.driver,
+        driverVersion: spec.driverVersion,
+        agentMemory: agentMemoryOf(ctx.config),
         agentosVersion: AGENTOS_VERSION,
         memoryMode: ctx.config.memoryMode,
         replayMode: ctx.config.replayMode,
@@ -221,22 +209,61 @@ export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseR
         gmiRecall: ctx.config.gmiRecall ?? {},
         memoryRecall: result.memoryRecall ?? null,
         ingest,
+        filingMap,
         questionMs: Date.now() - asked,
         forwardedRequests: script.counts().forwarded,
         modelListReads: script.counts().modelReads,
         returnedModels,
         upstream,
+        ...(spec.metadata?.() ?? {}),
+        ...(ctx.config.keepPrompts ? { keptRequests: script.kept() } : {}),
       },
     };
   } catch (err: unknown) {
     // A failed case whose forwarded requests the provider refused for the key or the organisation is a setup fault.
     throw replayRefusalFault(script.refusals()) ?? err;
   } finally {
+    // Every filed line is embedded once and every send embeds its query once: about four characters a token. Booked
+    // whether or not the case got as far as its question, so a case that fails while filing still counts.
+    if (embedderModel !== undefined && (ingest.filedChars > 0 || question.length > 0)) {
+      ctx.costTracker.record({
+        category: 'embedding',
+        model: embedderModel,
+        tokensIn: Math.ceil((ingest.filedChars * 1.5 + question.length) / 4),
+        tokensOut: 0,
+        tag: `${c.id}:${spec.driver}-embedding-estimate`,
+      });
+    }
     try {
       await a?.close();
     } finally {
       script.done();
+      await spec.done?.();
       if (storePath) await removeStore(storePath);
     }
   }
+}
+
+export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseRun> {
+  // `--agent-memory default` is gmi() as the library builds it: no memory option, so the agent embeds nothing.
+  const memoryOn = agentMemoryOf(ctx.config) === 'on';
+  return runDriverCase(c, ctx, {
+    driver: 'gmi',
+    driverVersion: GMI_DRIVER_VERSION,
+    embeds: memoryOn,
+    usesStore: memoryOn && ctx.config.gmiRecall?.store === 'sqlite',
+    build: async ({ key, baseUrl, storePath }) =>
+      agent({
+        runtime: 'gmi',
+        name: 'bench-reader',
+        provider: 'openai',
+        model: ctx.config.reader,
+        apiKey: key,
+        baseUrl,
+        instructions: GMI_DRIVER_INSTRUCTIONS,
+        fallbackProviders: [],
+        ...(memoryOn ? { memory: gmiMemoryOption(ctx.config, storePath) } : {}),
+        ...(storePath ? { learning: { agentKey: `bench-${safe(c.id)}`, mode: 'off' as const } } : {}),
+      }) as unknown as DriverAgent,
+  });
 }

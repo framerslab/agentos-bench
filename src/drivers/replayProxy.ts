@@ -29,6 +29,11 @@ export interface ReplayScript {
    * `insufficient_quota` (an organisation out of quota or credit). Status and error code only, never a body.
    */
   refusals(): Array<{ status: number; code: string | null }>;
+  /**
+   * With `keep`: each forwarded chat request's body, parsed, and the model its response named, in order. Empty
+   * otherwise. A kept body holds what the model saw: the memory block and the question.
+   */
+  kept(): Array<{ request: unknown; model: string | null }>;
   /** Releases the key. */
   done(): void;
 }
@@ -36,7 +41,8 @@ export interface ReplayScript {
 export interface ReplayProxy {
   /** Base URL, ending in `/v1`. */
   url: string;
-  script(key: string): ReplayScript;
+  /** A case's script under `key`; `keep` keeps each forwarded request's body (`kept()`). */
+  script(key: string, options?: { keep?: boolean }): ReplayScript;
   close(): Promise<void>;
 }
 
@@ -50,6 +56,8 @@ interface State {
   modelReads: number;
   models: Array<string | null>;
   refusals: Array<{ status: number; code: string | null }>;
+  keep: boolean;
+  kept: Array<{ request: unknown; model: string | null }>;
 }
 
 /** The error code of a provider's error body (`{ error: { code } }`), or null. */
@@ -146,7 +154,17 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
           });
           const contentType = upstream.headers.get('content-type');
           const forwardedBody = Buffer.from(await upstream.arrayBuffer());
-          state.models.push(responseModel(forwardedBody, contentType));
+          const model = responseModel(forwardedBody, contentType);
+          state.models.push(model);
+          if (state.keep) {
+            let request: unknown;
+            try {
+              request = JSON.parse(raw.toString('utf8'));
+            } catch {
+              request = raw.toString('utf8');
+            }
+            state.kept.push({ request, model });
+          }
           noteRefusal(state, upstream.status, forwardedBody);
           res.writeHead(upstream.status, { 'content-type': contentType ?? 'application/json' });
           res.end(forwardedBody);
@@ -187,9 +205,12 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
   server.unref(); // a finished run exits without a teardown hook (IBenchmark has none)
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
-    script(key) {
+    script(key, options = {}) {
       if (scripts.has(key)) throw new Error(`replay proxy: key ${key} is already scripted`);
-      const state: State = { mode: 'replay', text: 'Noted.', sinceReply: 0, replayed: 0, extra: 0, forwarded: 0, modelReads: 0, models: [], refusals: [] };
+      const state: State = {
+        mode: 'replay', text: 'Noted.', sinceReply: 0, replayed: 0, extra: 0, forwarded: 0, modelReads: 0,
+        models: [], refusals: [], keep: Boolean(options.keep), kept: [],
+      };
       scripts.set(key, state);
       return {
         reply: (text) => {
@@ -202,6 +223,7 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
         counts: () => ({ replayed: state.replayed, extra: state.extra, forwarded: state.forwarded, modelReads: state.modelReads }),
         models: () => [...state.models],
         refusals: () => state.refusals.map((r) => ({ ...r })),
+        kept: () => [...state.kept],
         done: () => {
           scripts.delete(key);
         },
