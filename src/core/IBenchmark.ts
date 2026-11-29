@@ -61,7 +61,9 @@ export type ReaderModel =
   | 'gemini-2.5-flash'
   | 'gemini-2.5-pro'
   | 'gemini-1.5-flash'
-  | 'gemini-1.5-pro';
+  | 'gemini-1.5-pro'
+  /** A dated snapshot of an OpenAI model above, which a run pins (`gpt-4o-2024-08-06`, `gpt-4o-mini-2024-07-18`). */
+  | `${'gpt-4o' | 'gpt-4o-mini' | 'gpt-5' | 'gpt-5-mini' | 'gpt-5-nano'}-${number}-${number}-${number}`;
 
 /**
  * Memory mode under evaluation.

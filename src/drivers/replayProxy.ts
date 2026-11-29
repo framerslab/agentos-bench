@@ -20,8 +20,8 @@ export interface ReplayScript {
    */
   counts(): { replayed: number; extra: number; forwarded: number; modelReads: number };
   /**
-   * The `model` each forwarded chat response named, in order: the snapshot that answered, as the provider gave it,
-   * or null for a response that named none (an error's body names none).
+   * The `model` each answered forwarded chat request's response named (2xx only), in order: the snapshot that
+   * answered, as the provider gave it, or null for an answer that named none.
    */
   models(): Array<string | null>;
   /**
@@ -155,7 +155,8 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
           const contentType = upstream.headers.get('content-type');
           const forwardedBody = Buffer.from(await upstream.arrayBuffer());
           const model = responseModel(forwardedBody, contentType);
-          state.models.push(model);
+          // Only an answered request names the snapshot that answered: a failed one the agent retries is not checked.
+          if (upstream.ok) state.models.push(model);
           if (state.keep) {
             let request: unknown;
             try {

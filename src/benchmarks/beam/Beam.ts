@@ -186,6 +186,7 @@ export class Beam implements IBenchmark {
     const usd = ctx.costTracker.record({
       category: 'reader',
       model: response.model,
+      priceAs: this.opts.reader.model,
       tokensIn: response.tokensIn,
       tokensOut: response.tokensOut,
       tag: c.id,

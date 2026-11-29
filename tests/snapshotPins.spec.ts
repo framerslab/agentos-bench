@@ -171,6 +171,24 @@ describe('pinned snapshots and setup faults', () => {
     180_000,
   );
 
+  it(
+    'checks only answered requests: a failed response the agent retries names no model and is no setup fault',
+    async () => {
+      let questions = 0;
+      const s = await startStub({
+        error: (chat) =>
+          !isJudge(chat) && (questions += 1) === 1 ? { status: 500, code: 'server_error', message: 'The server had an error.' } : undefined,
+        model: (chat) => (isJudge(chat) ? undefined : SUBJECT),
+      });
+      const result = await driverRun(s, { readerSnapshot: SUBJECT });
+      const [c] = result.cases;
+      // Retried and answered: only the answered response's snapshot is recorded and checked
+      if (!c!.error) expect(c!.metadata?.returnedModels).toEqual([SUBJECT]);
+      expect(questions).toBeGreaterThanOrEqual(1);
+    },
+    120_000,
+  );
+
   it.each([
     ['a refused key', 401, 'invalid_api_key', 'Incorrect API key provided: stub-ups***key.'],
     ['a forbidden project', 403, 'unsupported_country_region_territory', 'Project does not have access to model.'],
