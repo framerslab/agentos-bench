@@ -31,6 +31,7 @@
 
 import type { ReaderModel } from '../core/IBenchmark.js';
 import { UNREPORTED_MODEL, checkReturnedSnapshot, pinnedSnapshot } from '../core/snapshots.js';
+import { ProviderHttpError } from '../core/setupFault.js';
 import type { IReader, ReaderRequest, ReaderResponse } from './IReader.js';
 
 /**
@@ -210,7 +211,7 @@ export class OpenAIHttpReader implements IReader {
     });
 
     if (!resp.ok) {
-      throw new Error(`OpenAI API error ${resp.status}: ${await resp.text()}`);
+      throw await ProviderHttpError.of('OpenAI', resp);
     }
 
     const responseBody = (await resp.json()) as {
@@ -270,7 +271,7 @@ export class AnthropicHttpReader implements IReader {
     });
 
     if (!resp.ok) {
-      throw new Error(`Anthropic API error ${resp.status}: ${await resp.text()}`);
+      throw await ProviderHttpError.of('Anthropic', resp);
     }
 
     const body = (await resp.json()) as {
@@ -356,7 +357,7 @@ export class GeminiHttpReader implements IReader {
     });
 
     if (!resp.ok) {
-      throw new Error(`Gemini API error ${resp.status}: ${await resp.text()}`);
+      throw await ProviderHttpError.of('Gemini', resp);
     }
 
     const responseBody = (await resp.json()) as {

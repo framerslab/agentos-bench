@@ -33,6 +33,7 @@ import { DEFAULT_SMALL_MODEL, UNTAGGED_CACHE_MODEL } from './defaultModels.js';
 import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION } from '../drivers/constants.js';
 import { agentMemoryOf } from '../drivers/agentMemory.js';
 import { SetupFaultError, setupFaultOf } from './setupFault.js';
+import { JUDGE_SNAPSHOT_CHECKED_TAG, isDatedSnapshot } from './snapshots.js';
 import { gmiNamedUpstreamProblem, gmiRunRefusal, gmiUpstreamEndpoint } from '../drivers/upstream.js';
 import { PRESET_TABLES } from './policyRouter.js';
 import { LONGMEMEVAL_ABS_ID_CACHE_TAG, takesAbsIdCacheTag } from '../benchmarks/longmemeval/abstention.js';
@@ -375,6 +376,9 @@ export function computeCaseRunKeyParts(
     contextSummaryFingerprint,
     keyCtx.judgeModel,
     keyCtx.judgeRubricVersion,
+    // A dated judge's grade is kept only once its response's snapshot was checked (snapshots.ts): conditional, so
+    // an alias judge's keys stay as they were.
+    ...(isDatedSnapshot(keyCtx.judgeModel) ? [JUDGE_SNAPSHOT_CHECKED_TAG] : []),
   ];
 
   // Conditional append (see spec §2): add the readerTopK fingerprint
@@ -1257,7 +1261,9 @@ export class BenchmarkRunner {
     let cursor = 0;
     // The first setup fault (setupFault.ts) any case meets: no case starts after it, the cases already running
     // finish, and then the run stops with it, before anything is aggregated or saved.
-    const halt: { fault?: SetupFaultError } = {};
+    // A worker's other error (a cache it cannot write) stops new cases the same way; once every running case has
+    // finished, a setup fault is thrown before it.
+    const halt: { fault?: SetupFaultError; error?: { thrown: unknown } } = {};
     // --spend-stop: a case starts only while the run's booked spend plus a reserve for every case in flight, and for
     // this one, stays under the limit. The reserve is the largest cost a finished case has booked (failed cases
     // included), SPEND_STOP_FIRST_RESERVE_USD before any has; a case past the limit is listed, not run.
@@ -1266,7 +1272,7 @@ export class BenchmarkRunner {
 
     const worker = async (workerId: number): Promise<void> => {
       void workerId;
-      while (!halt.fault) {
+      while (!halt.fault && !halt.error) {
         const i = cursor++;
         if (i >= cases.length) return;
         const c = cases[i]!;
@@ -1282,8 +1288,8 @@ export class BenchmarkRunner {
           results[i] = await this.runOneCase(benchmark, c, ctx);
         } catch (err: unknown) {
           const setup = setupFaultOf(err);
-          if (!setup) throw err;
-          halt.fault ??= setup;
+          if (setup) halt.fault ??= setup;
+          else halt.error ??= { thrown: err };
         } finally {
           spend.inFlight -= 1;
           spend.largest = Math.max(spend.largest, caseUsd(ctx, c.id));
@@ -1293,6 +1299,7 @@ export class BenchmarkRunner {
 
     await Promise.all(Array.from({ length: Math.max(1, limit) }, (_, i) => worker(i)));
     if (halt.fault) throw halt.fault;
+    if (halt.error) throw halt.error.thrown;
     return results;
   }
 

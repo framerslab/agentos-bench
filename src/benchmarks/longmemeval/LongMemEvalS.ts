@@ -24,6 +24,7 @@
  */
 
 import path from 'node:path';
+import { JUDGE_SNAPSHOT_CHECKED_TAG, isDatedSnapshot } from '../../core/snapshots.js';
 import { promises as fs } from 'node:fs';
 import { Memory } from '@framers/agentos';
 import type { MemoryRetrievalPolicy } from '@framers/agentos';
@@ -1164,6 +1165,7 @@ export class LongMemEvalS implements IBenchmark {
       ctx.judge.model,
       ctx.judge.rubricVersion,
       run.actualOutput,
+      ...(isDatedSnapshot(ctx.judge.model) ? [JUDGE_SNAPSHOT_CHECKED_TAG] : []),
       // An `_abs` case was judged with its type's rubric before the loader
       // read the id: a judgment cached under the earlier key is not reused.
       ...(takesAbsIdCacheTag(this.id, c.id) ? [LONGMEMEVAL_ABS_ID_CACHE_TAG] : []),
