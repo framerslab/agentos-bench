@@ -1071,6 +1071,7 @@ export class LongMemEvalS implements IBenchmark {
       const extractUsd = ctx.costTracker.record({
         category: 'reader',
         model: twoCall.extractCost.model,
+        priceAs: dispatchedReader.model,
         tokensIn: twoCall.extractCost.tokensIn,
         tokensOut: twoCall.extractCost.tokensOut,
         tag: `${c.id}:extract`,
@@ -1078,6 +1079,7 @@ export class LongMemEvalS implements IBenchmark {
       const answerUsd = ctx.costTracker.record({
         category: 'reader',
         model: twoCall.answerCost.model,
+        priceAs: dispatchedReader.model,
         tokensIn: twoCall.answerCost.tokensIn,
         tokensOut: twoCall.answerCost.tokensOut,
         tag: `${c.id}:answer`,
