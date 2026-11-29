@@ -4,7 +4,7 @@
  * never serves a pinned run; a setup fault wins over another worker's error, and the runner waits for every running
  * case before it throws; a provider error is a setup fault by its status and code, not by words its body echoes.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -161,6 +161,41 @@ describe('setup faults and pinned snapshots, at their edges', () => {
     expect(setupFaultOf(new Error("tool output: 'You exceeded your current quota'"))).toBeNull();
     expect(setupFaultOf(new Error('LLM provider error after 1 hop(s): You exceeded your current quota, please check your plan and billing details.'))?.message).toMatch(/insufficient_quota/);
     expect(setupFaultOf(new Error('LLM provider error after 1 hop(s): Incorrect API key provided: sk-***.'))?.message).toMatch(/HTTP 401/);
+  });
+
+  it('stops the run when a router classifier is refused, instead of routing by its fallback', async () => {
+    const answer = () => ({ text: 'An oat flat white.', tokensIn: 20, tokensOut: 5, model: 'gpt-4o-mini', latencyMs: 0 });
+    const judge = new MockReader('gpt-4o').on(
+      () => true,
+      () => ({ text: 'yes', tokensIn: 20, tokensOut: 1, model: 'gpt-4o', latencyMs: 0 }),
+    );
+    const bench = new LongMemEvalS({
+      variant: 's',
+      reader: new MockReader('gpt-4o-mini').on(() => true, answer),
+      readerByTier: { 'gpt-4o': new MockReader('gpt-4o').on(() => true, answer), 'gpt-5-mini': new MockReader('gpt-5-mini').on(() => true, answer) },
+    });
+    // The classifier is the one OpenAI call of the case: its key is refused
+    const refused = vi.fn(async () =>
+      new Response(JSON.stringify({ error: { message: 'Incorrect API key provided: stub-***.', type: 'invalid_request_error', code: 'invalid_api_key' } }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', refused);
+    try {
+      const run = new BenchmarkRunner({ dataDir, resultsDir, judge: new LongMemEvalJudge({ reader: judge }), scratchRoot: path.join(tmp, 'scratch') }).run(bench, {
+        reader: 'gpt-4o-mini',
+        memoryMode: 'none',
+        replayMode: 'ingest',
+        readerRouter: 'min-cost-best-cat-2026-04-28',
+        concurrency: 1,
+      } as RunConfig);
+      await expect(run).rejects.toBeInstanceOf(SetupFaultError);
+      expect(refused).toHaveBeenCalled();
+      expect(existsSync(resultsDir)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
