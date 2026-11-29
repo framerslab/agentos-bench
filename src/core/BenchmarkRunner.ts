@@ -31,7 +31,7 @@ import { Cache } from './Cache.js';
 import { CostTracker } from './CostTracker.js';
 import { DEFAULT_SMALL_MODEL, UNTAGGED_CACHE_MODEL } from './defaultModels.js';
 import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION } from '../drivers/constants.js';
-import { agentMemoryOf } from '../drivers/agentMemory.js';
+import { AGENT_MEMORY_MODES, agentMemoryOf } from '../drivers/agentMemory.js';
 import { SetupFaultError, setupFaultOf } from './setupFault.js';
 import { JUDGE_SNAPSHOT_CHECKED_TAG, isDatedSnapshot } from './snapshots.js';
 import { gmiNamedUpstreamProblem, gmiRunRefusal, gmiUpstreamEndpoint } from '../drivers/upstream.js';
@@ -1123,6 +1123,27 @@ export class BenchmarkRunner {
     // that drops them.
     const namedProblem = gmiNamedUpstreamProblem(config.gmiUpstream);
     if (namedProblem) throw new Error(`--driver gmi: ${namedProblem}`);
+    // A memory mode the driver has no use for would run as another mode under this one's label and keys.
+    if (config.driver) {
+      const mode = agentMemoryOf(config);
+      if (!AGENT_MEMORY_MODES[config.driver].includes(mode)) {
+        throw new Error(`--agent-memory '${mode}' is not a mode of --driver ${config.driver} (${AGENT_MEMORY_MODES[config.driver].join(' | ')})`);
+      }
+      if ((mode === 'frozen') !== (config.frozenFrom !== undefined)) {
+        throw new Error('--agent-memory frozen and --frozen-from <a --driver gmi run file> go together');
+      }
+    }
+    // Checked once, before anything is created: a run whose blocks come from another kind replays nothing a table
+    // can use. The digest is the one the case keys name; the driver replays blocks only from bytes with it.
+    let frozenDigest: string | undefined;
+    if (config.frozenFrom) {
+      const bytes = await fs.readFile(config.frozenFrom);
+      const named = (JSON.parse(bytes.toString('utf8')) as { config?: { driver?: string; agentMemory?: string } }).config;
+      if (named?.driver !== 'gmi' || (named.agentMemory !== undefined && named.agentMemory !== 'on')) {
+        throw new Error(`--frozen-from must be a --driver gmi run with memory on, got driver '${named?.driver}'`);
+      }
+      frozenDigest = createHash('sha256').update(bytes).digest('hex');
+    }
 
     const startedAt = new Date().toISOString();
 
@@ -1138,17 +1159,9 @@ export class BenchmarkRunner {
       dataDir: this.opts.dataDir,
       scratchDir,
     };
-    if (config.frozenFrom) {
-      // Checked once, before any case: a run whose blocks come from another kind replays nothing a table can use.
-      const bytes = await fs.readFile(config.frozenFrom);
-      const named = (JSON.parse(bytes.toString('utf8')) as { config?: { driver?: string; agentMemory?: string } }).config;
-      if (named?.driver !== 'gmi' || (named.agentMemory !== undefined && named.agentMemory !== 'on')) {
-        throw new Error(`--frozen-from must be a --driver gmi run with memory on, got driver '${named?.driver}'`);
-      }
-      // The digest the case keys name; the driver replays blocks only from bytes with this digest.
-      const digest = createHash('sha256').update(bytes).digest('hex');
-      this.frozenFromSha256.set(ctx, digest);
-      ctx.frozenFromSha256 = digest;
+    if (frozenDigest !== undefined) {
+      this.frozenFromSha256.set(ctx, frozenDigest);
+      ctx.frozenFromSha256 = frozenDigest;
     }
 
     try {
@@ -1276,7 +1289,10 @@ export class BenchmarkRunner {
     // this one, stays under the limit. The reserve is the largest cost a finished case has booked (failed cases
     // included), SPEND_STOP_FIRST_RESERVE_USD before any has; a case past the limit is listed, not run.
     const spendLimit = ctx.config.spendStop;
-    const spend = { inFlight: 0, largest: 0 };
+    const spend = { inFlight: 0, largest: 0, waiters: [] as Array<() => void> };
+    // Resolves when the next running case finishes, so a case that does not fit beside the running ones waits for
+    // the reserve they hold to become their booked cost instead of being given up at once.
+    const nextFinish = (): Promise<void> => new Promise((resolve) => spend.waiters.push(resolve));
 
     const worker = async (workerId: number): Promise<void> => {
       void workerId;
@@ -1285,8 +1301,18 @@ export class BenchmarkRunner {
         if (i >= cases.length) return;
         const c = cases[i]!;
         if (spendLimit !== undefined) {
-          const reserve = spend.largest > 0 ? spend.largest : SPEND_STOP_FIRST_RESERVE_USD;
-          if (ctx.costTracker.totals.totalUsd + reserve * (spend.inFlight + 1) >= spendLimit) {
+          let fits = false;
+          while (!halt.fault && !halt.error) {
+            const reserve = spend.largest > 0 ? spend.largest : SPEND_STOP_FIRST_RESERVE_USD;
+            if (ctx.costTracker.totals.totalUsd + reserve * (spend.inFlight + 1) < spendLimit) {
+              fits = true;
+              break;
+            }
+            // Nothing running holds a reserve that could free up: this case is past the limit.
+            if (spend.inFlight === 0) break;
+            await nextFinish();
+          }
+          if (!fits) {
             results[i] = notRunForSpend(c, spendLimit);
             continue;
           }
@@ -1301,6 +1327,7 @@ export class BenchmarkRunner {
         } finally {
           spend.inFlight -= 1;
           spend.largest = Math.max(spend.largest, caseUsd(ctx, c.id));
+          for (const wake of spend.waiters.splice(0)) wake();
         }
       }
     };
