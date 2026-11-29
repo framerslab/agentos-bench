@@ -17,8 +17,21 @@ const DATED_SNAPSHOT = /^[a-z][a-z0-9.-]*-\d{4}-\d{2}-\d{2}$/;
  */
 export const JUDGE_SNAPSHOT_CHECKED_TAG = 'judge-snapshot-checked/1';
 
-/** What a run records for a response that named no model. Never the requested id. */
+/** What a run records for a response that named no model. Never the requested id alone. */
 export const UNREPORTED_MODEL = 'unreported';
+
+/**
+ * The model recorded for a response that named none: `unreported:<the requested id>`. It says the response named no
+ * model, and the cost tracker prices it as the requested id, at every place a response's model is booked.
+ */
+export function unreportedModel(requested: string): string {
+  return `${UNREPORTED_MODEL}:${requested}`;
+}
+
+/** Whether `model` is what a run records for a response that named none (`unreported`, `unreported:<id>`). */
+export function isUnreported(model: string | null | undefined): boolean {
+  return model === UNREPORTED_MODEL || (typeof model === 'string' && model.startsWith(`${UNREPORTED_MODEL}:`));
+}
 
 /** Whether `id` names one dated snapshot rather than an alias that can move. */
 export function isDatedSnapshot(id: string | undefined): id is string {
@@ -40,7 +53,7 @@ export function pinnedSnapshot(requested: string, explicit?: string): string | u
  */
 export function checkReturnedSnapshot(pinned: string | undefined, returned: string | null | undefined, role: string): void {
   if (pinned === undefined) return;
-  if (!returned || returned === UNREPORTED_MODEL) {
+  if (!returned || isUnreported(returned)) {
     throw new SetupFaultError(`the ${role} response names no model; the run pins ${pinned}`);
   }
   if (returned !== pinned) throw new SetupFaultError(`the ${role} response names ${returned}; the run pins ${pinned}`);

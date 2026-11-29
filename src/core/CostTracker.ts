@@ -71,8 +71,8 @@ export interface CostEntry {
   /** Optional caller-supplied tag (case ID, benchmark ID). */
   tag?: string;
   /**
-   * The model to price by when `model` is `unreported` (a response that named no model): the id the request asked
-   * for. The entry keeps `model` as the response gave it.
+   * The model to price by when `model` is `unreported` or `unreported:<id>` (a response that named no model): the id
+   * the request asked for. Unset, an `unreported:<id>` model is priced as `<id>`. The entry keeps `model` as recorded.
    */
   priceAs?: string;
 }
@@ -116,15 +116,19 @@ export class CostTracker {
    * propagate it into {@link CaseRun.usd}.
    */
   record(entry: Omit<CostEntry, 'usd'>): number {
-    const price = resolvePrice(entry.model === 'unreported' && entry.priceAs ? entry.priceAs : entry.model);
+    // The model priced: the one the response named, or the requested id when it named none (`unreported:<id>`).
+    const priced = entry.model === 'unreported' || entry.model.startsWith('unreported:')
+      ? entry.priceAs ?? (entry.model.slice('unreported:'.length) || entry.model)
+      : entry.model;
+    const price = resolvePrice(priced);
     let usd = 0;
     if (!price) {
-      if (!this.warnedModels.has(entry.model)) {
+      if (!this.warnedModels.has(priced)) {
          
         console.warn(
-          `[agentos-bench CostTracker] No price entry for model '${entry.model}', recording 0 USD. Add to MODEL_PRICES.`
+          `[agentos-bench CostTracker] No price entry for model '${priced}', recording 0 USD. Add to MODEL_PRICES.`
         );
-        this.warnedModels.add(entry.model);
+        this.warnedModels.add(priced);
       }
     } else {
       usd =

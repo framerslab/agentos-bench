@@ -159,3 +159,39 @@ describe('setup faults and pinned snapshots, at their edges', () => {
     expect(setupFaultOf(new Error('LLM provider error after 1 hop(s): Incorrect API key provided: sk-***.'))?.message).toMatch(/HTTP 401/);
   });
 });
+
+describe('pricing what a response does not name, at its edges', () => {
+  it('warns with the model it tried to price, once for each such model', async () => {
+    const { CostTracker } = await import('../src/core/CostTracker.js');
+    const warnings: string[] = [];
+    const original = console.warn;
+    console.warn = (...a: unknown[]) => {
+      warnings.push(a.join(' '));
+    };
+    try {
+      const tracker = new CostTracker();
+      expect(tracker.record({ category: 'reader', model: 'unreported', priceAs: 'mystery-model-a', tokensIn: 10, tokensOut: 1 })).toBe(0);
+      tracker.record({ category: 'reader', model: 'unreported', priceAs: 'mystery-model-b', tokensIn: 10, tokensOut: 1 });
+      tracker.record({ category: 'reader', model: 'unreported', priceAs: 'mystery-model-b', tokensIn: 10, tokensOut: 1 });
+    } finally {
+      console.warn = original;
+    }
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain("'mystery-model-a'");
+    expect(warnings[1]).toContain("'mystery-model-b'");
+    expect(warnings.join('\n')).not.toContain("'unreported'");
+  });
+
+  it('prices a compact release-date suffix as its model in the cost estimate', async () => {
+    const { estimateRunCost } = await import('../src/core/estimateRunCost.js');
+    const estimate = estimateRunCost({
+      benchmarkId: 'longmemeval-s',
+      family: 'external',
+      caseCount: 1,
+      reader: 'claude-opus-4-7-20260315' as never,
+      judgeModel: 'gpt-4o-2024-08-06' as never,
+      memoryMode: 'full-cognitive',
+    });
+    expect(estimate.warnings).toEqual([]);
+  });
+});

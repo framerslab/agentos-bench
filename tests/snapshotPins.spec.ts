@@ -99,7 +99,7 @@ describe('pinned snapshots and setup faults', () => {
     const reader = new OpenAIHttpReader('gpt-4o', 'stub-key', { baseUrl: s.url });
     expect((await reader.invoke({ user: 'one' })).model).toBe(JUDGE);
     named = null;
-    expect((await reader.invoke({ user: 'two' })).model).toBe('unreported');
+    expect((await reader.invoke({ user: 'two' })).model).toBe('unreported:gpt-4o');
   });
 
   it('refuses a response that names no snapshot, or another one, when the request pinned one', async () => {
@@ -182,9 +182,10 @@ describe('pinned snapshots and setup faults', () => {
       });
       const result = await driverRun(s, { readerSnapshot: SUBJECT });
       const [c] = result.cases;
-      // Retried and answered: only the answered response's snapshot is recorded and checked
-      if (!c!.error) expect(c!.metadata?.returnedModels).toEqual([SUBJECT]);
-      expect(questions).toBeGreaterThanOrEqual(1);
+      // The agent retried the 500 and was answered: only the answered response's snapshot is recorded and checked
+      expect(questions).toBe(2);
+      expect(c!.error).toBeUndefined();
+      expect(c!.metadata?.returnedModels).toEqual([SUBJECT]);
     },
     120_000,
   );
