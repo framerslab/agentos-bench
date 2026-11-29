@@ -190,7 +190,10 @@ describe('the agent driver and the kinds rows', () => {
     const kept = atQuestion.candidates.filter((x) => x.kept).map((x) => coffee.metadata.filingMap[x.traceId]);
     expect(kept).toContain('s0');
     const items = recallItems(chat[0]!.body);
-    expect(items).toEqual(expect.arrayContaining([expect.objectContaining({ speaker: 'user', text: 'My coffee order is an oat flat white.' })]));
+    // The filed turn as the agent heard it: the session's date line, then the words, on one line
+    expect(items).toEqual(
+      expect.arrayContaining([expect.objectContaining({ speaker: 'user', text: '(Conversation of 2026-04-01) My coffee order is an oat flat white.' })]),
+    );
     for (const item of items) expect(item.when).toMatch(/\d{4}-\d{2}-\d{2}/);
     expect(coffee.metadata.keptRequests).toHaveLength(1);
     expect(coffee.metadata.keptRequests[0].model).toBe('gpt-4o-mini');
