@@ -246,8 +246,9 @@ The run file's `config` records `gmiUpstream`: scheme, host, port and base path,
 | `--recall dense\|hybrid` | `memory.recall.retrieval`: `dense` finds a turn's memories by meaning; `hybrid` by meaning, by the turn's exact words and by recency, fused into one deduplicated pool. Unset: the library default. The capture records which ran (`memoryRecall.retrieval`) and each leg (`memoryRecall.legs`). |
 | `--rerank none\|local:<model>@<revision>` | `memory.recall.rerank`: no reranker, or a cross-encoder in this process, named by its Hugging Face model id and pinned to a whole commit id of its repository in lower case (40 or 64 hexadecimal characters; a branch, a tag or a shortened id can name other weights later). Unset: the library default. |
 | `--case-ids <file>` | Run only the listed cases, in the list's order: a JSON array of `question_id` values, or an object with a `tuning` array. An id the dataset lacks fails the run. Works on any LongMemEval run; on the bench's own path the cost preflight counts the listed cases. |
+| `--reader-snapshot <id>` | The dated snapshot every answer must come from (`gpt-4o-mini-2024-07-18`). Unset: the `--reader` id when it is itself dated, else no check. Part of the case-run cache key when set. See "Pinned snapshots and setup faults" below. |
 
-Beside those six, a driver run takes the options that do not belong to the bench's own retrieval and reading: `--reader`, `--embedder-model`, `--judge-model`, `--sample`, `--sample-per-type`, `--stratified`, `--concurrency`, `--seed`, `--bootstrap-resamples`, `--judge-adversarial` and its two settings (not in a dry run, on any path: the probe's synthesizer calls a provider), `--data-dir`, `--results-dir` and `--dry-run`. `--embedder-model` names an OpenAI embedding model (`text-embedding-*`, bare or `openai:`-prefixed); unset, the driver embeds with `text-embedding-3-small`.
+Beside those seven, a driver run takes the options that do not belong to the bench's own retrieval and reading: `--reader`, `--embedder-model`, `--judge-model`, `--sample`, `--sample-per-type`, `--stratified`, `--concurrency`, `--seed`, `--bootstrap-resamples`, `--judge-adversarial` and its two settings (not in a dry run, on any path: the probe's synthesizer calls a provider), `--data-dir`, `--results-dir` and `--dry-run`. `--embedder-model` names an OpenAI embedding model (`text-embedding-*`, bare or `openai:`-prefixed); unset, the driver embeds with `text-embedding-3-small`.
 
 The driver refuses, by name:
 
@@ -257,9 +258,19 @@ The driver refuses, by name:
 - an embedder other than an OpenAI `text-embedding-*` model, since the agent embeds through OpenAI's API at the same endpoint;
 - `--max-usd`, since the driver has no cost projection yet: bound a run with `--case-ids`;
 - a benchmark other than LongMemEval;
-- `--budget`, `--gmi-store` and `--recall` without `--driver gmi` (without the driver, `--rerank` is the bench's own Cohere reranker).
+- `--budget`, `--gmi-store`, `--recall` and `--reader-snapshot` without `--driver gmi` (without the driver, `--rerank` is the bench's own Cohere reranker).
 
 A run built on `BenchmarkRunner` without the CLI gets the same checks that hold for the whole run (the embedder, a `gmiUpstream` the environment does not give, `OPENAI_API_KEY`, the endpoint `OPENAI_BASE_URL` names) once, before any case runs, unless the cache answers every case. A refused run throws and writes no run file and no summary row, so it never replaces a driver row with a row of zeros. A case that errors in a run that goes ahead is scored zero, and neither its answer nor its score is cached; a zero cached for an errored case by an earlier release is scored again, so the case's next successful run is judged.
+
+### Pinned snapshots and setup faults
+
+An alias such as `gpt-4o` can move to a newer snapshot between two runs of one commit, so a run that is compared with another pins the snapshots it reads ([`src/core/snapshots.ts`](src/core/snapshots.ts)):
+
+- A dated id (`--judge-model gpt-4o-2024-08-06`, `--reader gpt-4o-mini-2024-07-18`) is sent as written and priced as its model (`gpt-4o`, `gpt-4o-mini`). The bench's OpenAI client records the `model` each response names; a response that names none is recorded as `unreported:<requested id>`, never as the requested id alone, and is priced by the requested id wherever a response's model is booked.
+- Where a run pins a snapshot (a dated `--judge-model`, a dated `--reader` on the bench's own path, a dated `--reader` or `--reader-snapshot` under the driver), a response that names no model, or another snapshot, stops the run before that case is graded. Under the driver the replay proxy reads the `model` of every forwarded response, and each case records them as `returnedModels`.
+- A refused key (HTTP 401 or 403, `invalid_api_key`) and an exhausted quota (`insufficient_quota`) stop the run the same way: every later case would meet them, and a wrong answer is the wrong place for them ([`src/core/setupFault.ts`](src/core/setupFault.ts)). They are read from the response's status and error code (the bench's readers throw a `ProviderHttpError` that carries both), never from words its body echoes; free text is read only inside AgentOS's wrap of a provider's own message (`LLM provider error ...: You exceeded your current quota`, `... Incorrect API key provided`). Under the driver the replay proxy reads the status and error code of each response it forwards, since the agent's error keeps only the provider's message (a 403 reads "Project does not have access to model.").
+
+A stopped run starts no further case, lets the cases already running finish, and then throws `setup fault: <reason>` (the CLI exits 1 with that line); a setup fault outranks any other error a running case met. It writes no run file and no summary row. Answers already cached stay cached; no grade is cached for a case its judge stopped. A dated judge's grades are cached under a tag of their own (`judge-snapshot-checked/1`, in the case-result key and the judgment memo), so a grade kept before the snapshot check existed never serves a pinned run.
 
 ## Development
 

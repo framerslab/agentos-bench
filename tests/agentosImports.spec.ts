@@ -3,7 +3,7 @@
  * installed package's export map. A path that agentos moved fails here by name.
  */
 import { describe, expect, it } from 'vitest';
-import { promises as fs } from 'node:fs';
+import { promises as fs, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,5 +35,36 @@ describe('the installed @framers/agentos', () => {
       try { require.resolve(specifier); } catch { unresolved.push(`${specifier} (first seen in src/${file})`); }
     }
     expect(unresolved).toEqual([]);
+  });
+});
+
+/**
+ * The four kinds of AgentOS agent the drivers build (`agent`, `gmi`, `souledAgent`, and `Memory` for a store of the
+ * driver's own) come from one pinned release: the case-run cache and every case's metadata name the installed
+ * release, so a range that floats would let two runs of one commit answer on different libraries.
+ */
+describe('the pinned @framers/agentos release', () => {
+  const manifest = JSON.parse(readFileSync(path.resolve(SRC, '../package.json'), 'utf8')) as {
+    devDependencies: Record<string, string>;
+    peerDependencies: Record<string, string>;
+  };
+  const pinned = manifest.devDependencies['@framers/agentos'];
+
+  it('is one exact version, and the one installed', () => {
+    expect(pinned).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(require('@framers/agentos/package.json').version).toBe(pinned);
+  });
+
+  it('is inside the peer range the package declares', () => {
+    const [major, minor] = pinned.split('.').map(Number);
+    expect(manifest.peerDependencies['@framers/agentos']).toBe('>=0.19.0 <0.22.0');
+    expect(major).toBe(0);
+    expect(minor).toBeGreaterThanOrEqual(19);
+    expect(minor).toBeLessThan(22);
+  });
+
+  it('exports agent, gmi, souledAgent and Memory from its root', async () => {
+    const root = (await import('@framers/agentos')) as Record<string, unknown>;
+    for (const name of ['agent', 'gmi', 'souledAgent', 'Memory']) expect(typeof root[name], name).toBe('function');
   });
 });

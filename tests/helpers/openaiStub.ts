@@ -14,6 +14,15 @@ export interface StubChat {
   body: { model: string; stream?: boolean; messages: Array<{ role: string; content: unknown }>; tools?: unknown[] };
 }
 
+/**
+ * How the stub answers a chat request beyond its text: the `model` its response names (unset: the requested id, as
+ * OpenAI echoes a snapshot; `null`: no `model` field at all) and an HTTP error status with OpenAI's error body.
+ */
+export interface StubChatOptions {
+  model?: (chat: StubChat) => string | null | undefined;
+  error?: (chat: StubChat) => { status: number; code: string; message: string } | undefined;
+}
+
 export interface OpenAiStub {
   /** Base URL, ending in `/v1`. */
   url: string;
@@ -25,8 +34,8 @@ export interface OpenAiStub {
   close(): Promise<void>;
 }
 
-/** The models `GET /models` lists. */
-const MODELS = ['gpt-4o-mini', 'gpt-4o', 'text-embedding-3-small'];
+/** The models `GET /models` lists: the aliases and the dated snapshots a pinned run asks for. */
+const MODELS = ['gpt-4o-mini', 'gpt-4o-mini-2024-07-18', 'gpt-4o', 'gpt-4o-2024-08-06', 'text-embedding-3-small'];
 
 /** text-embedding-3-small's vector size. */
 const DIMENSION = 1536;
@@ -43,7 +52,10 @@ function embed(text: string): number[] {
   return v.map((x) => x / norm);
 }
 
-export async function startOpenAiStub(onChat: (chat: StubChat) => string): Promise<OpenAiStub> {
+export async function startOpenAiStub(
+  onChat: (chat: StubChat) => string,
+  options: StubChatOptions = {},
+): Promise<OpenAiStub> {
   const chat: StubChat[] = [];
   const stub = { chat, embeddingCalls: 0, modelListCalls: 0 } as unknown as OpenAiStub;
   const server = http.createServer((req, res) => {
@@ -80,8 +92,16 @@ export async function startOpenAiStub(onChat: (chat: StubChat) => string): Promi
       if (route.endsWith('/chat/completions')) {
         const seen: StubChat = { authorization: String(req.headers.authorization ?? ''), body };
         chat.push(seen);
+        const failure = options.error?.(seen);
+        if (failure) {
+          res.writeHead(failure.status, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: failure.message, type: 'invalid_request_error', code: failure.code } }));
+          return;
+        }
         const text = onChat(seen);
-        const base = { id: `stub-${chat.length}`, created: 0, model: body.model };
+        const named = options.model ? options.model(seen) : undefined;
+        const model = named === undefined ? body.model : named;
+        const base = { id: `stub-${chat.length}`, created: 0, ...(model === null ? {} : { model }) };
         const usage = { prompt_tokens: 40, completion_tokens: 5, total_tokens: 45 };
         if (body.stream) {
           res.writeHead(200, { 'content-type': 'text/event-stream' });

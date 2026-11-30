@@ -172,7 +172,10 @@ function resolvePrice(
   warnings: string[],
   label: string,
 ): { promptPer1k: number; completionPer1k: number } {
-  const price = MODEL_PRICES[model];
+  // A dated snapshot (`gpt-4o-2024-08-06`) is priced as its model, as the tracker prices it.
+  // A dated snapshot is priced as its model, whether the date is hyphenated (`gpt-4o-2024-08-06`) or compact
+  // (`claude-opus-4-7-20260315`), as the tracker prices it.
+  const price = MODEL_PRICES[model] ?? MODEL_PRICES[model.replace(/-(?:\d{4}-\d{2}-\d{2}|\d{8})$/, '')];
   if (price) return price;
   warnings.push(
     `No price entry for ${label} model '${model}'. Falling back to claude-sonnet-4-6 pricing for the estimate.`,

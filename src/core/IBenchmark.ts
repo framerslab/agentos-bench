@@ -61,7 +61,9 @@ export type ReaderModel =
   | 'gemini-2.5-flash'
   | 'gemini-2.5-pro'
   | 'gemini-1.5-flash'
-  | 'gemini-1.5-pro';
+  | 'gemini-1.5-pro'
+  /** A dated snapshot of an OpenAI model above, which a run pins (`gpt-4o-2024-08-06`, `gpt-4o-mini-2024-07-18`). */
+  | `${'gpt-4o' | 'gpt-4o-mini' | 'gpt-5' | 'gpt-5-mini' | 'gpt-5-nano'}-${number}-${number}-${number}`;
 
 /**
  * Memory mode under evaluation.
@@ -292,6 +294,17 @@ export interface RunConfig {
    * `--case-ids <file>`.
    */
   caseIdsFile?: string;
+
+  /**
+   * `driver` runs only: the dated snapshot every answer must come from
+   * (`gpt-4o-mini-2024-07-18`), checked against the `model` each forwarded
+   * response names. A response that names none, or another snapshot, stops
+   * the run as a setup fault before its case is graded. Unset: the reader id
+   * when it is itself a dated snapshot, else no check (an alias's answers
+   * are recorded as returned). Set by `--reader-snapshot <id>`; part of the
+   * case-run cache key when set.
+   */
+  readerSnapshot?: string;
 
   /**
    * Model id used to generate session-level contextual-retrieval
@@ -971,6 +984,7 @@ export const OPTIONAL_RUN_CONFIG_KEYS = [
   'gmiRecall',
   'gmiUpstream',
   'caseIdsFile',
+  'readerSnapshot',
 ] as const;
 /**
  * Compile-time guard: ensure every entry in {@link OPTIONAL_RUN_CONFIG_KEYS}

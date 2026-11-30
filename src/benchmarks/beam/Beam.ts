@@ -27,6 +27,7 @@
  */
 
 import path from 'node:path';
+import { JUDGE_SNAPSHOT_CHECKED_TAG, isDatedSnapshot } from '../../core/snapshots.js';
 import { promises as fs } from 'node:fs';
 import { Memory } from '@framers/agentos';
 import type { MemoryRetrievalPolicy } from '@framers/agentos';
@@ -186,6 +187,7 @@ export class Beam implements IBenchmark {
     const usd = ctx.costTracker.record({
       category: 'reader',
       model: response.model,
+      priceAs: this.opts.reader.model,
       tokensIn: response.tokensIn,
       tokensOut: response.tokensOut,
       tag: c.id,
@@ -234,11 +236,13 @@ export class Beam implements IBenchmark {
       ctx.judge.model,
       ctx.judge.rubricVersion,
       run.actualOutput,
+      ...(isDatedSnapshot(ctx.judge.model) ? [JUDGE_SNAPSHOT_CHECKED_TAG] : []),
     );
 
     ctx.costTracker.record({
       category: 'judge',
       model: judgment.judgeModel,
+      priceAs: ctx.judge.model,
       tokensIn: judgment.tokensIn,
       tokensOut: judgment.tokensOut,
       tag: c.id,

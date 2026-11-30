@@ -55,6 +55,7 @@ import { SessionSummarizer } from '@framers/agentos/memory';
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamProblem } from './drivers/upstream.js';
 import { parseGmiRecallMode, parseGmiRerank, type GmiRerank } from './drivers/recall.js';
 import { readCaseIds } from './core/caseIds.js';
+import { isDatedSnapshot } from './core/snapshots.js';
 
 /**
  * The `run` options that act under `--driver gmi`, by commander attribute name: the driver's own, the models, the
@@ -65,6 +66,7 @@ import { readCaseIds } from './core/caseIds.js';
  */
 const GMI_DRIVER_OPTIONS: ReadonlySet<string> = new Set([
   'driver',
+  'readerSnapshot',
   'budget',
   'gmiStore',
   'recall',
@@ -819,6 +821,16 @@ export function buildCli(): Command {
       }
     )
     .option(
+      '--reader-snapshot <id>',
+      "With --driver: the dated snapshot every answer must come from (e.g. gpt-4o-mini-2024-07-18). Each forwarded response's model is checked, and a response that names none or another snapshot stops the run before its case is graded. Unset: the --reader id when it is itself a dated snapshot, else no check.",
+      (value: string) => {
+        if (!isDatedSnapshot(value)) {
+          throw new Error(`--reader-snapshot must be a dated snapshot such as gpt-4o-mini-2024-07-18, got '${value}'`);
+        }
+        return value;
+      }
+    )
+    .option(
       '--budget <tokens>',
       'With --driver gmi: memory.recall.budget.totalTokens, the whole memory block a turn sends (>= 1). Unset: the library default.',
       parsePositiveInteger
@@ -1175,8 +1187,13 @@ export function buildCli(): Command {
         if (upstreamProblem) return refuse(upstreamProblem);
         opts.memory = 'full-cognitive';
         opts.replay = 'observe';
-      } else if (opts.budget !== undefined || opts.gmiStore !== undefined || opts.recall !== undefined) {
-        console.error('[cli] --budget, --gmi-store and --recall take effect only with --driver gmi.');
+      } else if (
+        opts.budget !== undefined ||
+        opts.gmiStore !== undefined ||
+        opts.recall !== undefined ||
+        opts.readerSnapshot !== undefined
+      ) {
+        console.error('[cli] --budget, --gmi-store, --recall and --reader-snapshot take effect only with --driver gmi.');
         process.exitCode = 2;
         return;
       }
@@ -1342,6 +1359,7 @@ export function buildCli(): Command {
             : undefined,
         gmiUpstream: opts.driver === 'gmi' ? gmiUpstreamEndpoint() : undefined,
         caseIdsFile: opts.caseIds as string | undefined,
+        readerSnapshot: opts.readerSnapshot as string | undefined,
       };
 
       // Tier 3 policy router validation: mutually exclusive with the v10

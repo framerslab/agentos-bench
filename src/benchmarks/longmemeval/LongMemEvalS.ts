@@ -24,6 +24,8 @@
  */
 
 import path from 'node:path';
+import { JUDGE_SNAPSHOT_CHECKED_TAG, isDatedSnapshot } from '../../core/snapshots.js';
+import { setupFaultOf } from '../../core/setupFault.js';
 import { promises as fs } from 'node:fs';
 import { Memory } from '@framers/agentos';
 import type { MemoryRetrievalPolicy } from '@framers/agentos';
@@ -363,7 +365,9 @@ export class LongMemEvalS implements IBenchmark {
         classifierTokensIn = result.tokensIn;
         classifierTokensOut = result.tokensOut;
         classifierModel = result.model;
-      } catch {
+      } catch (err) {
+        // A refused key, an exhausted quota or another snapshot stops the run; any other classifier error falls back.
+        if (setupFaultOf(err)) throw err;
         // Classifier errored: fall back to multi-session (routes to an OM
         // backend under every shipping preset, preserving OM's cross-
         // session signal). Same fallback posture as the v10 dynamic router.
@@ -373,6 +377,7 @@ export class LongMemEvalS implements IBenchmark {
         ctx.costTracker.record({
           category: 'reader',
           model: classifierModel,
+          priceAs: classifierModelName,
           tokensIn: classifierTokensIn,
           tokensOut: classifierTokensOut,
           tag: `${c.id}:policy-router-classifier`,
@@ -419,7 +424,9 @@ export class LongMemEvalS implements IBenchmark {
         classifierTokensIn = result.tokensIn;
         classifierTokensOut = result.tokensOut;
         classifierModel = result.model;
-      } catch {
+      } catch (err) {
+        // A refused key, an exhausted quota or another snapshot stops the run; any other classifier error falls back.
+        if (setupFaultOf(err)) throw err;
         // Classifier errored: fall back to the static DEFAULT_ROUTE
         // (multi-session / runOM=true) so behavior degrades to v5 OM-only
         // semantics rather than to the canonical retriever (which would
@@ -514,7 +521,9 @@ export class LongMemEvalS implements IBenchmark {
           cTokensIn = result.tokensIn;
           cTokensOut = result.tokensOut;
           cModel = result.model;
-        } catch {
+        } catch (err) {
+          // A refused key, an exhausted quota or another snapshot stops the run; any other classifier error falls back.
+          if (setupFaultOf(err)) throw err;
           // Classifier errored: fall back to multi-session — every
           // shipped preset's MS dispatch is the most-coverage retrieval
           // config (HyDE on s-best-cat-hyde-ms-2026-04-28; combined on
@@ -1009,12 +1018,15 @@ export class LongMemEvalS implements IBenchmark {
             ctx.costTracker.record({
               category: 'reader',
               model: result.model,
+              priceAs: classifierModelName,
               tokensIn: result.tokensIn,
               tokensOut: result.tokensOut,
               tag: `${c.id}:reader-router-classifier`,
             });
           }
-        } catch {
+        } catch (err) {
+          // A refused key, an exhausted quota or another snapshot stops the run; any other classifier error falls back.
+          if (setupFaultOf(err)) throw err;
           // Classifier errored: leave dispatchCategory null so the
           // dispatch is bypassed and `this.opts.reader` answers the case.
           // Same fallback posture as policy router on classifier error.
@@ -1071,6 +1083,7 @@ export class LongMemEvalS implements IBenchmark {
       const extractUsd = ctx.costTracker.record({
         category: 'reader',
         model: twoCall.extractCost.model,
+        priceAs: dispatchedReader.model,
         tokensIn: twoCall.extractCost.tokensIn,
         tokensOut: twoCall.extractCost.tokensOut,
         tag: `${c.id}:extract`,
@@ -1078,6 +1091,7 @@ export class LongMemEvalS implements IBenchmark {
       const answerUsd = ctx.costTracker.record({
         category: 'reader',
         model: twoCall.answerCost.model,
+        priceAs: dispatchedReader.model,
         tokensIn: twoCall.answerCost.tokensIn,
         tokensOut: twoCall.answerCost.tokensOut,
         tag: `${c.id}:answer`,
@@ -1101,6 +1115,7 @@ export class LongMemEvalS implements IBenchmark {
       usd = ctx.costTracker.record({
         category: 'reader',
         model: response.model,
+        priceAs: dispatchedReader.model,
         tokensIn: response.tokensIn,
         tokensOut: response.tokensOut,
         tag: c.id,
@@ -1155,6 +1170,7 @@ export class LongMemEvalS implements IBenchmark {
       ctx.judge.model,
       ctx.judge.rubricVersion,
       run.actualOutput,
+      ...(isDatedSnapshot(ctx.judge.model) ? [JUDGE_SNAPSHOT_CHECKED_TAG] : []),
       // An `_abs` case was judged with its type's rubric before the loader
       // read the id: a judgment cached under the earlier key is not reused.
       ...(takesAbsIdCacheTag(this.id, c.id) ? [LONGMEMEVAL_ABS_ID_CACHE_TAG] : []),
@@ -1163,6 +1179,7 @@ export class LongMemEvalS implements IBenchmark {
     ctx.costTracker.record({
       category: 'judge',
       model: judgment.judgeModel,
+      priceAs: ctx.judge.model,
       tokensIn: judgment.tokensIn,
       tokensOut: judgment.tokensOut,
       tag: c.id,

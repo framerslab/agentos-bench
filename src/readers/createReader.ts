@@ -30,6 +30,8 @@
  */
 
 import type { ReaderModel } from '../core/IBenchmark.js';
+import { checkReturnedSnapshot, pinnedSnapshot, unreportedModel } from '../core/snapshots.js';
+import { ProviderHttpError } from '../core/setupFault.js';
 import type { IReader, ReaderRequest, ReaderResponse } from './IReader.js';
 
 /**
@@ -120,18 +122,45 @@ function reasoningEffortFor(model: string): 'none' | 'low' | 'minimal' {
   return 'minimal';
 }
 
+/** Where {@link OpenAIHttpReader} sends unless its caller names another base URL. */
+const OPENAI_API_BASE_URL = 'https://api.openai.com/v1';
+
+/** Options of an {@link OpenAIHttpReader} beyond its model and key. */
+export interface OpenAIHttpReaderOptions {
+  /**
+   * The API's base URL, ending in `/v1`. Default `https://api.openai.com/v1`. Named only by code that builds the
+   * reader itself (a test's stub); {@link createReader} never reads it from the environment.
+   */
+  baseUrl?: string;
+  /**
+   * The snapshot every response must name. Default: the model, when it is a dated snapshot
+   * (`gpt-4o-2024-08-06`); none for an alias.
+   */
+  pinnedSnapshot?: string;
+}
+
 /**
  * Minimal OpenAI chat-completions client. Uses global `fetch`
  * (Node 18+). Non-streaming; benchmarks don't need token streaming.
+ *
+ * The model a response names is the one recorded (`unreported:<requested id>`
+ * when it names none), never the requested id in its place. A reader of a dated snapshot
+ * refuses a response that names none or another one with a
+ * {@link SetupFaultError}: the run stops before that answer is graded.
  */
 export class OpenAIHttpReader implements IReader {
   readonly model: string;
+  readonly baseUrl: string;
+  private readonly pinned: string | undefined;
 
   constructor(
     model: string,
-    private readonly apiKey: string
+    private readonly apiKey: string,
+    options: OpenAIHttpReaderOptions = {}
   ) {
     this.model = model;
+    this.baseUrl = (options.baseUrl ?? OPENAI_API_BASE_URL).replace(/\/+$/, '');
+    this.pinned = pinnedSnapshot(model, options.pinnedSnapshot);
   }
 
   async invoke(req: ReaderRequest): Promise<ReaderResponse> {
@@ -172,7 +201,7 @@ export class OpenAIHttpReader implements IReader {
       requestBody.temperature = req.temperature ?? 0;
     }
 
-    const resp = await fetchWithTimeout('https://api.openai.com/v1/chat/completions', {
+    const resp = await fetchWithTimeout(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -182,7 +211,7 @@ export class OpenAIHttpReader implements IReader {
     });
 
     if (!resp.ok) {
-      throw new Error(`OpenAI API error ${resp.status}: ${await resp.text()}`);
+      throw await ProviderHttpError.of('OpenAI', resp);
     }
 
     const responseBody = (await resp.json()) as {
@@ -191,11 +220,14 @@ export class OpenAIHttpReader implements IReader {
       model?: string;
     };
 
+    const returned = typeof responseBody.model === 'string' && responseBody.model ? responseBody.model : undefined;
+    checkReturnedSnapshot(this.pinned, returned, 'OpenAI');
+
     return {
       text: (responseBody.choices[0]?.message.content ?? '').trimEnd(),
       tokensIn: responseBody.usage?.prompt_tokens ?? 0,
       tokensOut: responseBody.usage?.completion_tokens ?? 0,
-      model: responseBody.model ?? this.model,
+      model: returned ?? unreportedModel(this.model),
       latencyMs: Date.now() - start,
     };
   }
@@ -239,7 +271,7 @@ export class AnthropicHttpReader implements IReader {
     });
 
     if (!resp.ok) {
-      throw new Error(`Anthropic API error ${resp.status}: ${await resp.text()}`);
+      throw await ProviderHttpError.of('Anthropic', resp);
     }
 
     const body = (await resp.json()) as {
@@ -325,7 +357,7 @@ export class GeminiHttpReader implements IReader {
     });
 
     if (!resp.ok) {
-      throw new Error(`Gemini API error ${resp.status}: ${await resp.text()}`);
+      throw await ProviderHttpError.of('Gemini', resp);
     }
 
     const responseBody = (await resp.json()) as {
