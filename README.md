@@ -247,8 +247,10 @@ The run file's `config` records `gmiUpstream`: scheme, host, port and base path,
 | `--rerank none\|local:<model>@<revision>` | `memory.recall.rerank`: no reranker, or a cross-encoder in this process, named by its Hugging Face model id and pinned to a whole commit id of its repository in lower case (40 or 64 hexadecimal characters; a branch, a tag or a shortened id can name other weights later). Unset: the library default. |
 | `--case-ids <file>` | Run only the listed cases, in the list's order: a JSON array of `question_id` values, or an object with a `tuning` array. An id the dataset lacks fails the run. Works on any LongMemEval run; on the bench's own path the cost preflight counts the listed cases. |
 | `--reader-snapshot <id>` | The dated snapshot every answer must come from (`gpt-4o-mini-2024-07-18`). Unset: the `--reader` id when it is itself dated, else no check. Part of the case-run cache key when set. See "Pinned snapshots and setup faults" below. |
+| `--agent-memory default\|on\|frozen\|gold`, `--frozen-from <file>` | What the agent has at the question; see "The agent driver and memory modes" below. |
+| `--keep-prompts`, `--spend-stop <usd>` | Keep every forwarded request; stop starting cases at a spend limit. Both work on the bench's own path too; see "Kept prompts and the spend stop" below. |
 
-Beside those seven, a driver run takes the options that do not belong to the bench's own retrieval and reading: `--reader`, `--embedder-model`, `--judge-model`, `--sample`, `--sample-per-type`, `--stratified`, `--concurrency`, `--seed`, `--bootstrap-resamples`, `--judge-adversarial` and its two settings (not in a dry run, on any path: the probe's synthesizer calls a provider), `--data-dir`, `--results-dir` and `--dry-run`. `--embedder-model` names an OpenAI embedding model (`text-embedding-*`, bare or `openai:`-prefixed); unset, the driver embeds with `text-embedding-3-small`.
+Beside those, a driver run takes the options that do not belong to the bench's own retrieval and reading: `--reader`, `--embedder-model`, `--judge-model`, `--sample`, `--sample-per-type`, `--stratified`, `--concurrency`, `--seed`, `--bootstrap-resamples`, `--judge-adversarial` and its two settings (not in a dry run, on any path: the probe's synthesizer calls a provider), `--data-dir`, `--results-dir` and `--dry-run`. `--embedder-model` names an OpenAI embedding model (`text-embedding-*`, bare or `openai:`-prefixed); unset, the driver embeds with `text-embedding-3-small`.
 
 The driver refuses, by name:
 
@@ -256,11 +258,37 @@ The driver refuses, by name:
 - a `--rerank` other than `none` or `local:<model>@<revision>` at a whole commit id: `cohere` and any other remote provider, and an LLM judge, since a driver run sends memory text to no second vendor and measures what can become the library's default;
 - a reader router or a reader other than an OpenAI `gpt-*` model, since a run measures one named model;
 - an embedder other than an OpenAI `text-embedding-*` model, since the agent embeds through OpenAI's API at the same endpoint;
-- `--max-usd`, since the driver has no cost projection yet: bound a run with `--case-ids`;
+- `--max-usd`, since the driver has no cost projection yet: bound a run with `--case-ids` and `--spend-stop`;
 - a benchmark other than LongMemEval;
-- `--budget`, `--gmi-store`, `--recall` and `--reader-snapshot` without `--driver gmi` (without the driver, `--rerank` is the bench's own Cohere reranker).
+- `--budget`, `--gmi-store`, `--recall`, `--reader-snapshot`, `--agent-memory` and `--frozen-from` without a driver (without one, `--rerank` is the bench's own Cohere reranker).
 
-A run built on `BenchmarkRunner` without the CLI gets the same checks that hold for the whole run (the embedder, a `gmiUpstream` the environment does not give, `OPENAI_API_KEY`, the endpoint `OPENAI_BASE_URL` names) once, before any case runs, unless the cache answers every case. A refused run throws and writes no run file and no summary row, so it never replaces a driver row with a row of zeros. A case that errors in a run that goes ahead is scored zero, and neither its answer nor its score is cached; a zero cached for an errored case by an earlier release is scored again, so the case's next successful run is judged.
+A run built on `BenchmarkRunner` without the CLI gets the same checks that hold for the whole run (the embedder, a `gmiUpstream` the environment does not give, `OPENAI_API_KEY`, the endpoint `OPENAI_BASE_URL` names) once, before any case runs, unless the cache answers every case. A refused run throws and writes no run file and no summary row, so it never replaces a driver row with a row of zeros. A case that errors in a run that goes ahead is scored zero, and neither its answer nor its score is cached; a zero cached for an errored case by an earlier release is scored again, so the case's next successful run is judged. A case whose judge failed (`scoreMetadata.scoringError`) is graded again on the next run from its cached answer: a failed grade is never served from the cache. Every case records where its answer and its grade came from in this run, `answerFrom` and `gradeFrom` (`fresh` or `cache`).
+
+### The agent driver and memory modes
+
+`--driver agent` answers each case through `agent()` on its default (legacy) runtime ([`src/drivers/agentDriver.ts`](src/drivers/agentDriver.ts)). It files the haystack exactly as the GMI driver does (one session per case, the replay proxy answering each filing turn with the dataset's reply, the history cleared after each session) and asks the question last. `--agent-memory` says what the agent has at the question:
+
+| Driver and mode | The agent | Memory at the question |
+|---|---|---|
+| `agent`, `default` | `agent()` with no memory option (it ignores `memory`; a provider is `memoryProvider`) | none |
+| `agent`, `on` | `agent()` with a `Memory` store of the case's own (SQLite under the run's scratch directory, `graph` and `selfImprove` on, as a souled agent opens its store) as its memory provider, its traces under the conversation scope key the library builds for the case's user | keyword (FTS5) recall, at most 8 traces, within the hooks' 2,000-token budget |
+| `agent`, `frozen` | `agent()` handed the block a `--driver gmi` run delivered on the same case (`--frozen-from <that run's file>`, made with `--keep-prompts`) | that block, whole, as one record |
+| `agent`, `gold` | `agent()` handed the case's gold sessions (`answer_session_ids`) | those sessions, whole, one record each |
+| `gmi`, `default` | `agent({ runtime: 'gmi' })` with no `memory` option | none; nothing is embedded |
+| `gmi`, `on` (the default) | as above, with cognitive memory | the run's recall settings |
+
+- The memory store's provider ([`src/drivers/storeProvider.ts`](src/drivers/storeProvider.ts)) makes the calls a souled agent's own provider makes in `@framers/agentos` 0.21.5: each side of a turn remembered as an episodic trace of the conversation's scope with its speaker, and at most 8 traces recalled by the turn's text, best first, each a line `[<speaker>, <age>] <text>` while the lines fit the budget. It has no soul, no wiki pages and no policy hook. Whether its block matches a souled agent's byte for byte is not tested here, so a table labels this row "library store".
+- A provider's recall reaches the model as `agent()` sends any: a `<memory_recall>` JSON block in a user-role message before the question, each item's text with `^` in place of each run of whitespace. A frozen block is sent as one such item; the GMI runtime sends the same text in its application note.
+- `--frozen-from` must be a `--driver gmi` run with memory on, which the run checks before any case; a case it kept no request for (it errored, or the run was made without `--keep-prompts`) errors and sends nothing. The run file's SHA-256 is part of the case-run cache key.
+- `--budget`, `--gmi-store`, `--recall` and `--rerank` set cognitive memory's recall and are refused unless the run is `--driver gmi` with memory on; `frozen` and `--frozen-from` go together.
+- A filing turn whose result carries `memoryWrite` is waited for before the next is sent, so recall at the question reads every filed side. `metadata.ingest.writes` counts the sides written, skipped and failed, and `metadata.filingMap` maps each written trace id to its dataset session id; a kind whose turns report no writes (cognitive memory under `--driver gmi`) leaves both empty. A memory-store case also records `metadata.storeRecalls`: each recall's candidates by trace id, with rank, score and whether the block kept it.
+- A run file, its summary row and its row in `pnpm bench runs` carry the driver and the mode: `agent-default`, `agent-on`, `agent-frozen`, `agent-gold`, `gmi-default`, and `gmi` for `--driver gmi` with memory on, as before. The case-run cache keys the mode, except for `--driver gmi` with memory on, whose keys are unchanged.
+- The embedding estimate of a case that embeds (`--driver gmi` with memory on) is booked even when the case fails partway, for the text it filed.
+
+### Kept prompts and the spend stop
+
+- `--keep-prompts` keeps what the model saw. Under a driver, each case's `metadata.keptRequests` holds every forwarded request's body and the `model` its response named; on the bench's own path (LongMemEval, the two-call reader included, BEAM and LOCOMO), `metadata.keptPrompt` holds the reader's system and user text and the answering model. A kept request carries the memory block and the question, so a run file grows by them. The flag is part of the case-run cache key, so a run that keeps prompts never takes an answer cached without them.
+- `--spend-stop <usd>` bounds a run's spend from inside the process. Before a case starts, the run's booked spend (every case's, failed ones too) plus a reserve for each case in flight and for this one must stay under the limit; the reserve is the largest cost a finished case of the run has booked, $0.02 before any has. A case that does not fit beside the running ones waits for one of them to finish and is checked again; it is given up only when none is running. A case past the limit is not started: the run file lists it in `notRunCaseIds`, apart from its `cases`, so it counts nowhere in the run's statistics, and a run it cut short holds fewer cases and never replaces a fuller summary row. The reserve estimates a case's cost from the cases before it; it does not cap one, so the cases already running can still carry the run past the limit.
 
 ### Pinned snapshots and setup faults
 

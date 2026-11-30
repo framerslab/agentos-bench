@@ -56,6 +56,7 @@ import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstrea
 import { parseGmiRecallMode, parseGmiRerank, type GmiRerank } from './drivers/recall.js';
 import { readCaseIds } from './core/caseIds.js';
 import { isDatedSnapshot } from './core/snapshots.js';
+import { AGENT_MEMORY_MODES, parseAgentMemory, type AgentMemoryMode } from './drivers/agentMemory.js';
 
 /**
  * The `run` options that act under `--driver gmi`, by commander attribute name: the driver's own, the models, the
@@ -67,6 +68,10 @@ import { isDatedSnapshot } from './core/snapshots.js';
 const GMI_DRIVER_OPTIONS: ReadonlySet<string> = new Set([
   'driver',
   'readerSnapshot',
+  'agentMemory',
+  'frozenFrom',
+  'keepPrompts',
+  'spendStop',
   'budget',
   'gmiStore',
   'recall',
@@ -601,6 +606,13 @@ function parseFloatArg(v: string): number {
   return n;
 }
 
+/** A number above 0, written as one (`0.75`, `1`): a money limit of 0 or less would start no case. */
+function parsePositiveFloatArg(v: string): number {
+  const n = Number(v);
+  if (!/^\d+(?:\.\d+)?$/.test(v.trim()) || !Number.isFinite(n) || n <= 0) throw new Error(`Expected a number above 0, got ${v}`);
+  return n;
+}
+
 /**
  * Parse a closed-interval [0, 1] weight. Used by RRF blend weights where
  * `denseWeight = 1 - sparseWeight` must stay in [0, 1] to avoid producing
@@ -814,11 +826,29 @@ export function buildCli(): Command {
     )
     .option(
       '--driver <name>',
-      "Answer through an AgentOS agent instead of the bench's own reader path. 'gmi': agent({ runtime: 'gmi' }) with cognitive memory; each haystack is filed through the agent's session and the case keeps the turn's recall record. LongMemEval only; OpenAI readers only; the options of the bench's own retrieval and reading are refused. Reads OPENAI_API_KEY, and OPENAI_BASE_URL may name only https://api.openai.com or a stub on this machine.",
+      "Answer through an AgentOS agent instead of the bench's own reader path. 'gmi': agent({ runtime: 'gmi' }) with cognitive memory; 'agent': agent() on its default runtime, with what --agent-memory gives it. Each haystack is filed through the agent's session and the case keeps the turn's recall record. LongMemEval only; OpenAI readers only; the options of the bench's own retrieval and reading are refused. Reads OPENAI_API_KEY, and OPENAI_BASE_URL may name only https://api.openai.com or a stub on this machine.",
       (value: string) => {
-        if (value !== 'gmi') throw new Error(`--driver must be 'gmi', got '${value}'`);
+        if (value !== 'gmi' && value !== 'agent') throw new Error(`--driver must be 'gmi' | 'agent', got '${value}'`);
         return value;
       }
+    )
+    .option(
+      '--agent-memory <mode>',
+      "With --driver: what the agent remembers at the question. 'default': the kind as the library builds it, no memory option (agent() and gmi() then recall nothing); 'on': a Memory store as agent()'s memory provider, or cognitive memory under --driver gmi (its default); 'frozen' (agent): the block a --driver gmi run delivered on the same case (--frozen-from); 'gold' (agent): the case's gold sessions, whole.",
+      parseAgentMemory
+    )
+    .option(
+      '--frozen-from <file>',
+      'With --driver agent --agent-memory frozen: the run file of a --driver gmi run made with --keep-prompts, whose question requests give each case its block.'
+    )
+    .option(
+      '--keep-prompts',
+      "Keep what the model saw in each case: under a driver, every forwarded request's body and the model its response named (metadata.keptRequests); on the bench's own path, the reader's system and user text (metadata.keptPrompt). Run files grow by the haystack text the prompts carry."
+    )
+    .option(
+      '--spend-stop <usd>',
+      "Start a case only while the run's booked spend, plus a reserve for each case in flight and for the one starting (the largest cost a case of the run has booked, $0.02 before any has), stays under this many USD. A case past it is listed 'not run (spend stop)'.",
+      parsePositiveFloatArg
     )
     .option(
       '--reader-snapshot <id>',
@@ -1147,9 +1177,10 @@ export function buildCli(): Command {
       // `local:<model>@<revision>`), so `--rerank cohere` is refused before
       // the Cohere block below reads a key.
       let gmiRerank: GmiRerank | undefined;
-      if (opts.driver === 'gmi') {
+      if (opts.driver === 'gmi' || opts.driver === 'agent') {
+        const driver = opts.driver as 'gmi' | 'agent';
         const refuse = (message: string): void => {
-          console.error(`[cli] --driver gmi: ${message}`);
+          console.error(`[cli] --driver ${driver}: ${message}`);
           process.exitCode = 2;
         };
         const clash = command.options
@@ -1167,6 +1198,20 @@ export function buildCli(): Command {
           return refuse(
             `${clash.join(', ')} cannot be combined with the driver: the agent does its own recall and reading, so an option of the bench's own path has nothing to act on`
           );
+        }
+        // The GMI runtime's recall settings act on cognitive memory, which only --driver gmi with memory on has.
+        const agentMemory = (opts.agentMemory as AgentMemoryMode | undefined) ?? (driver === 'gmi' ? 'on' : 'default');
+        if (!AGENT_MEMORY_MODES[driver].includes(agentMemory)) {
+          return refuse(`--agent-memory '${agentMemory}' is not a mode of this driver (${AGENT_MEMORY_MODES[driver].join(' | ')})`);
+        }
+        const recallSet = ['budget', 'gmiStore', 'recall', 'rerank'].filter((name) => opts[name] !== undefined);
+        if (recallSet.length > 0 && !(driver === 'gmi' && agentMemory === 'on')) {
+          return refuse(
+            `--budget, --gmi-store, --recall and --rerank set cognitive memory's recall, which only --driver gmi with memory on has`
+          );
+        }
+        if ((agentMemory === 'frozen') !== (opts.frozenFrom !== undefined)) {
+          return refuse('--agent-memory frozen and --frozen-from <a --driver gmi run file> go together');
         }
         if (opts.rerank !== undefined) {
           try {
@@ -1191,9 +1236,13 @@ export function buildCli(): Command {
         opts.budget !== undefined ||
         opts.gmiStore !== undefined ||
         opts.recall !== undefined ||
-        opts.readerSnapshot !== undefined
+        opts.readerSnapshot !== undefined ||
+        opts.agentMemory !== undefined ||
+        opts.frozenFrom !== undefined
       ) {
-        console.error('[cli] --budget, --gmi-store, --recall and --reader-snapshot take effect only with --driver gmi.');
+        console.error(
+          '[cli] --budget, --gmi-store, --recall, --reader-snapshot, --agent-memory and --frozen-from take effect only with --driver gmi or --driver agent.'
+        );
         process.exitCode = 2;
         return;
       }
@@ -1208,7 +1257,7 @@ export function buildCli(): Command {
       // error so typos don't silently disable reranking. Under the driver
       // `--rerank` was read above as the agent's memory reranker.
       let rerank: RunConfig['rerank'];
-      if (opts.rerank && opts.driver !== 'gmi') {
+      if (opts.rerank && !opts.driver) {
         const provider = String(opts.rerank).toLowerCase();
         if (provider !== 'cohere') {
            
@@ -1347,7 +1396,11 @@ export function buildCli(): Command {
         // stays off and existing cached results are reusable.
         typedNetwork: opts.typedNetwork as 'minimal' | 'full' | 'production' | undefined,
         // --driver gmi and its recall settings; --case-ids for any run.
-        driver: opts.driver as 'gmi' | undefined,
+        driver: opts.driver as 'gmi' | 'agent' | undefined,
+        agentMemory: opts.agentMemory as AgentMemoryMode | undefined,
+        frozenFrom: typeof opts.frozenFrom === 'string' ? path.resolve(opts.frozenFrom) : undefined,
+        keepPrompts: opts.keepPrompts ? true : undefined,
+        spendStop: opts.spendStop as number | undefined,
         gmiRecall:
           opts.driver === 'gmi'
             ? {
@@ -1357,7 +1410,7 @@ export function buildCli(): Command {
                 ...(gmiRerank !== undefined ? { rerank: gmiRerank } : {}),
               }
             : undefined,
-        gmiUpstream: opts.driver === 'gmi' ? gmiUpstreamEndpoint() : undefined,
+        gmiUpstream: opts.driver ? gmiUpstreamEndpoint() : undefined,
         caseIdsFile: opts.caseIds as string | undefined,
         readerSnapshot: opts.readerSnapshot as string | undefined,
       };
@@ -1394,7 +1447,7 @@ export function buildCli(): Command {
       // aborting is cheap even when API keys are missing.
       // The driver is skipped: this table prices a reader that reads the
       // whole haystack, which the driver never sends.
-      if (entry.family === 'external' && !opts.dryRun && opts.driver !== 'gmi') {
+      if (entry.family === 'external' && !opts.dryRun && !opts.driver) {
         // Rough haystack-size estimate needs a case count. We skip the
         // real dataset load to stay fast — the estimator's per-benchmark
         // haystack table gives a usable number with caseCount=sampleN

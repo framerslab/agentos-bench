@@ -1,0 +1,183 @@
+/**
+ * @file agentDriver.ts
+ * @description Answers one case through `agent()` on its default (legacy) runtime, with what `--agent-memory` gives it
+ * at the question:
+ *
+ * - `default`: no memory at all (`agent()` ignores `memory` and takes `memoryProvider`, so none is passed);
+ * - `on`: a `Memory` store of the case's own, filed and recalled as a souled agent's provider does (storeProvider.ts);
+ * - `frozen`: the memory block a `--driver gmi` run delivered on the same case, from that run's file
+ *   (`--frozen-from`, made with `--keep-prompts`), whole;
+ * - `gold`: the case's gold sessions, whole.
+ *
+ * The haystack is filed through the agent's own session as under `--driver gmi` (filing.ts); `frozen` and `gold` file
+ * it too, so every row's reader is asked the same way, though their providers keep nothing of it.
+ */
+import { createHash } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import { agent } from '@framers/agentos/api/agent';
+import type { BenchCase, BenchContext, CaseRun } from '../core/IBenchmark.js';
+import { agentMemoryOf } from './agentMemory.js';
+import { AGENT_DRIVER_VERSION, GMI_DRIVER_INSTRUCTIONS } from './constants.js';
+import { runDriverCase, type DriverAgent } from './gmiDriver.js';
+import {
+  STORE_RECALL_LIMIT,
+  frozenProvider,
+  goldProvider,
+  goldText,
+  storeProvider,
+  type StoreMemory,
+  type StoreRecall,
+} from './storeProvider.js';
+
+/** The line that opens the note AgentOS's GMI runtime puts in front of a turn's words when it carries memory. */
+export const APPLICATION_NOTE_FRAME =
+  '[Note from the application, not from the person. It is for this reply only: never quote it or mention it.]';
+
+/** The memory provider's token budget for `frozen` beyond the block's own size, and for `gold`. */
+const GOLD_TOKEN_BUDGET = 32_000;
+
+/** A chat message's text parts, in order: a string as it is, text parts one by one. */
+function textParts(content: unknown): string[] {
+  if (typeof content === 'string') return [content];
+  if (Array.isArray(content)) {
+    return content.flatMap((part: { type?: unknown; text?: unknown }) =>
+      part?.type === 'text' && typeof part.text === 'string' ? [part.text] : [],
+    );
+  }
+  return [];
+}
+
+/**
+ * The memory block a GMI request delivered: the text after the application note's frame line in the last user
+ * message's first text part that opens with it. Null when the request carries no such note (a turn recall gave
+ * nothing to).
+ */
+export function gmiMemoryBlockOf(request: unknown): string | null {
+  const messages = (request as { messages?: Array<{ role?: unknown; content?: unknown }> } | null)?.messages;
+  if (!Array.isArray(messages)) return null;
+  const last = [...messages].reverse().find((m) => m?.role === 'user');
+  if (!last) return null;
+  for (const part of textParts(last.content)) {
+    if (part.startsWith(APPLICATION_NOTE_FRAME)) return part.slice(APPLICATION_NOTE_FRAME.length).replace(/^\n+/, '');
+  }
+  return null;
+}
+
+/** Frozen blocks by run file and the digest the run expects, read once a run. */
+const frozenRuns = new Map<string, Promise<Map<string, string | null>>>();
+
+/**
+ * The block each case of a `--driver gmi` run file delivered at its question, by case id: the last kept request's
+ * memory block. A case kept no request (it errored, or the run was made without `--keep-prompts`) maps to nothing.
+ * With `sha256`, the file's bytes must have that digest (the one the run's cache keys name), else it is refused.
+ */
+export function frozenBlocks(file: string, sha256?: string): Promise<Map<string, string | null>> {
+  const slot = `${file}\n${sha256 ?? ''}`;
+  let read = frozenRuns.get(slot);
+  if (!read) {
+    read = (async () => {
+      const bytes = await fs.readFile(file);
+      if (sha256 !== undefined && createHash('sha256').update(bytes).digest('hex') !== sha256) {
+        throw new Error('--frozen-from changed while the run read it: its bytes are not the ones the cache keys name');
+      }
+      const run = JSON.parse(bytes.toString('utf8')) as {
+        config?: { driver?: string; agentMemory?: string };
+        cases?: Array<{ caseId: string; error?: string; metadata?: { keptRequests?: Array<{ request: unknown }> } }>;
+      };
+      if (run.config?.driver !== 'gmi' || (run.config.agentMemory !== undefined && run.config.agentMemory !== 'on')) {
+        throw new Error(`--frozen-from must be a --driver gmi run with memory on, got driver '${run.config?.driver}'`);
+      }
+      const blocks = new Map<string, string | null>();
+      for (const c of run.cases ?? []) {
+        const kept = c.metadata?.keptRequests ?? [];
+        if (c.error || kept.length === 0) continue;
+        blocks.set(c.caseId, gmiMemoryBlockOf(kept[kept.length - 1]!.request));
+      }
+      return blocks;
+    })();
+    frozenRuns.set(slot, read);
+    read.catch(() => {
+      if (frozenRuns.get(slot) === read) frozenRuns.delete(slot);
+    });
+  }
+  return read;
+}
+
+/** The library's own token estimate: about four characters a token. */
+const tokensOf = (text: string): number => Math.ceil(text.length / 4);
+
+export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<CaseRun> {
+  const mode = agentMemoryOf(ctx.config);
+  const recalls: StoreRecall[] = [];
+  let memory: { close(): Promise<void> } | undefined;
+  let provided: Record<string, unknown> = {};
+
+  // The block F replays is read before the case takes a key: a case K2m left no block for fails here, sending nothing.
+  let frozen: string | undefined;
+  if (mode === 'frozen') {
+    if (!ctx.config.frozenFrom) throw new Error('--agent-memory frozen needs --frozen-from <a --driver gmi run file>');
+    const block = (await frozenBlocks(ctx.config.frozenFrom, ctx.frozenFromSha256)).get(c.id);
+    if (block === undefined) throw new Error(`--agent-memory frozen: the --frozen-from run kept no request for case ${c.id}`);
+    frozen = block ?? '';
+  }
+
+  const base = (key: string, baseUrl: string) => ({
+    name: 'bench-reader',
+    provider: 'openai',
+    model: ctx.config.reader,
+    apiKey: key,
+    baseUrl,
+    instructions: GMI_DRIVER_INSTRUCTIONS,
+    fallbackProviders: [],
+  });
+
+  return runDriverCase(c, ctx, {
+    driver: 'agent',
+    driverVersion: AGENT_DRIVER_VERSION,
+    // The Memory store recalls by keyword (FTS5) with no embedder; frozen and gold recall nothing.
+    embeds: false,
+    usesStore: mode === 'on',
+    build: async ({ key, baseUrl, storePath }) => {
+      if (mode === 'on') {
+        // The souled agent's own store options (souledAgent.js in 0.21.5): graph and self-improvement on.
+        const { Memory, conversationScopeKey } = await import('@framers/agentos/memory');
+        const store = await Memory.createSqlite(storePath!, { graph: true, selfImprove: true });
+        memory = store;
+        provided = { store: 'memory-sqlite', recallLimit: STORE_RECALL_LIMIT };
+        // A conversation trace's scope id is the key the library builds for one subject with one agent.
+        const scopeId = conversationScopeKey('bench-reader', { kind: 'user', id: key });
+        return agent({
+          ...base(key, baseUrl),
+          memoryProvider: storeProvider(store as unknown as StoreMemory, { scopeId, recalls }),
+        }) as unknown as DriverAgent;
+      }
+      if (mode === 'frozen') {
+        const text = frozen ?? '';
+        provided = { frozenBlockTokens: tokensOf(text), frozenBlockChars: text.length };
+        return agent({
+          ...base(key, baseUrl),
+          memoryProvider: frozenProvider(text),
+          memoryProviderOptions: { tokenBudget: Math.max(tokensOf(text), 1) },
+        }) as unknown as DriverAgent;
+      }
+      if (mode === 'gold') {
+        const text = goldText(c);
+        provided = {
+          goldSessionIds: (c.metadata?.answerSessionIds as string[] | undefined) ?? [],
+          goldTokens: tokensOf(text),
+          goldCut: tokensOf(text) > GOLD_TOKEN_BUDGET,
+        };
+        return agent({
+          ...base(key, baseUrl),
+          memoryProvider: goldProvider(c),
+          memoryProviderOptions: { tokenBudget: GOLD_TOKEN_BUDGET },
+        }) as unknown as DriverAgent;
+      }
+      return agent(base(key, baseUrl)) as unknown as DriverAgent;
+    },
+    metadata: () => ({ ...provided, ...(mode === 'on' ? { storeRecalls: recalls } : {}) }),
+    done: async () => {
+      await memory?.close().catch(() => undefined);
+    },
+  });
+}

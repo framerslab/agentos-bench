@@ -8,6 +8,9 @@ import { createRequire } from 'node:module';
 /** Bumped when the driver changes what a case's answer depends on; part of the case-run cache key. */
 export const GMI_DRIVER_VERSION = 'gmi-driver/1';
 
+/** The agent driver's (`run --driver agent`) version, as {@link GMI_DRIVER_VERSION} is the GMI driver's. */
+export const AGENT_DRIVER_VERSION = 'agent-driver/1';
+
 /**
  * The installed `@framers/agentos` release, `unknown` when its manifest cannot be read. The agent answers every
  * driver case and the library's defaults move between releases, so this is part of the driver's cache key and of each
@@ -22,6 +25,6 @@ export const AGENTOS_VERSION: string = (() => {
   }
 })();
 
-/** The system instructions of the agent that answers each case. */
+/** The system instructions of the agent that answers each case, under either driver. */
 export const GMI_DRIVER_INSTRUCTIONS =
   'You are an assistant with a memory of earlier conversations with this user. Answer the question from what you remember of them, in one or two sentences. If your memory does not hold the answer, say that you do not know.';

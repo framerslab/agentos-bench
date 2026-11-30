@@ -103,6 +103,10 @@ const SAMPLES: Record<(typeof OPTIONAL_RUN_CONFIG_KEYS)[number], unknown> = {
   caseIdsFile: '/tmp/ids.json',
   gmiUpstream: 'http://127.0.0.1:4010/v1',
   readerSnapshot: 'gpt-4o-mini-2024-07-18',
+  agentMemory: 'frozen',
+  frozenFrom: '/tmp/k2m.json',
+  keepPrompts: true,
+  spendStop: 0.75,
 };
 
 describe('resolveRunConfig contract: every OPTIONAL_RUN_CONFIG_KEY round-trips', () => {

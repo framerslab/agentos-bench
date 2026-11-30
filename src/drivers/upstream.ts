@@ -93,7 +93,7 @@ export function gmiUpstreamProblem(baseUrl: string, dryRun: boolean): string | n
  * refused cases is not saved as a run of zeros.
  */
 export function gmiRunRefusal(
-  config: { gmiUpstream?: string; embedderModel?: string },
+  config: { gmiUpstream?: string; embedderModel?: string; driver?: 'gmi' | 'agent' },
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
   const problem =
@@ -101,7 +101,7 @@ export function gmiRunRefusal(
     gmiUpstreamMismatch(config.gmiUpstream, env) ??
     (env.OPENAI_API_KEY?.trim() ? null : 'OPENAI_API_KEY is not set') ??
     gmiUpstreamProblem(gmiUpstreamBaseUrl(env), false);
-  return problem ? `--driver gmi: ${problem}` : null;
+  return problem ? `--driver ${config.driver ?? 'gmi'}: ${problem}` : null;
 }
 
 /**
