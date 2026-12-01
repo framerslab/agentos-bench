@@ -199,6 +199,76 @@ describe('the agent driver and the kinds rows', () => {
     expect(coffee.metadata.keptRequests[0].model).toBe('gpt-4o-mini');
   }, TIMEOUT);
 
+  it("K1m: the store files each turn at its session's date and dates each recalled line from the question's date", async () => {
+    const { value: { run }, chat } = await during(() => row('K1m', '--driver', 'agent', '--agent-memory', 'on'));
+    expect(run.cases.map((c: { error?: string }) => c.error)).toEqual([undefined, undefined]);
+    const items = recallItems(chat[0]!.body);
+    // Filed on 2026-04-01, asked on 2026-04-18: never the run's clock.
+    expect(items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          speaker: 'user',
+          when: '17 days ago, 2026-04-01',
+          text: '(Conversation of 2026-04-01) My coffee order is an oat flat white.',
+        }),
+      ]),
+    );
+    for (const item of items) expect(item.when).toMatch(/^1[67] days ago, 2026-04-0[12]$/);
+    for (const item of recallItems(chat[1]!.body)) expect(item.when).toBe('15 days ago, 2026-04-03');
+    for (const c of run.cases) {
+      expect(c.metadata.driverVersion).toBe('agent-driver/2');
+      expect(c.metadata.turnDates).toEqual({
+        mode: 'all',
+        datedSessions: c.caseId === 'kind-1' ? 2 : 1,
+        undatedSessions: 0,
+        question: 'dated',
+        undated: false,
+      });
+    }
+  }, TIMEOUT);
+
+  it("the store provider files each side of a turn at the turn's time, and recalls and dates its lines at the question's", async () => {
+    const { storeProvider } = await import('../src/drivers/storeProvider.js');
+    const { Memory, conversationScopeKey } = await import('@framers/agentos/memory');
+    const store = await Memory.createSqlite(path.join(tmp, 'store.sqlite'), { graph: true, selfImprove: true });
+    try {
+      const scopeId = conversationScopeKey('bench-reader', { kind: 'user', id: 'reader-1' });
+      const context = { sessionId: 'reader-1', userId: 'reader-1', subject: { kind: 'user', id: 'reader-1' }, call: 'session' };
+      const said = Date.UTC(2023, 4, 20, 2, 21);
+      const asked = Date.UTC(2023, 4, 30, 23, 40);
+      const provider = storeProvider(store as never, { scopeId, recalls: [] });
+      const user = (await provider.observe!('user', 'My coffee order is an oat flat white.', { ...context, at: said } as never)) as { traceId: string };
+      const reply = (await provider.observe!('assistant', 'Noted, your coffee order is an oat flat white.', { ...context, at: said + 1 } as never)) as {
+        traceId: string;
+      };
+      expect((await store.readTrace(user.traceId))?.createdAt).toBe(said);
+      expect((await store.readTrace(reply.traceId))?.createdAt).toBe(said + 1);
+      const recalled = await provider.getContext!('What is my coffee order?', { tokenBudget: 2000, context: { ...context, at: asked } as never });
+      expect(recalled?.items?.map((item) => item.when).sort()).toEqual(['10 days ago, 2023-05-20', '10 days ago, 2023-05-20']);
+      expect(recalled?.contextText).toContain('[user, 10 days ago, 2023-05-20] My coffee order is an oat flat white.');
+      // The recall records its access at the question's time, as a souled agent's provider does.
+      expect((await store.readTrace(user.traceId))?.lastAccessed).toBe(asked);
+      // A turn that names no time: the provider's clock dates the lines, as before.
+      const clocked = storeProvider(store as never, { scopeId, recalls: [], now: () => Date.UTC(2023, 5, 1) });
+      const unnamed = await clocked.getContext!('What is my coffee order?', { tokenBudget: 2000, context: context as never });
+      expect(unnamed?.items?.map((item) => item.when)).toEqual(['12 days ago, 2023-05-20', '12 days ago, 2023-05-20']);
+    } finally {
+      await store.close();
+    }
+  }, TIMEOUT);
+
+  it("dates a line filed after the recall's time ahead of it, as the library's memory block does", async () => {
+    const { formatMemoryAge } = await import('../src/drivers/storeProvider.js');
+    const now = Date.UTC(2023, 4, 20, 12, 0);
+    expect(formatMemoryAge(now + 5 * 60_000, now)).toBe('in 5m, 2023-05-20');
+    expect(formatMemoryAge(now + 3 * 3_600_000, now)).toBe('in 3h, 2023-05-20');
+    expect(formatMemoryAge(Date.UTC(2023, 4, 23), now)).toBe('in 3d, 2023-05-23');
+    expect(formatMemoryAge(Date.UTC(2023, 5, 1), now)).toBe('in 12 days, 2023-06-01');
+    // Under a minute ahead, and behind, read as before.
+    expect(formatMemoryAge(now + 30_000, now)).toBe('just now, 2023-05-20');
+    expect(formatMemoryAge(Date.UTC(2023, 4, 10), now)).toBe('10 days ago, 2023-05-10');
+  });
+
   it('K2d: gmi() with no memory neither sends nor books an embedding', async () => {
     const { value: { run }, chat, embeddings } = await during(() => row('K2d', '--driver', 'gmi', '--agent-memory', 'default'));
     expect(run.cases.map((c: { error?: string }) => c.error)).toEqual([undefined, undefined]);

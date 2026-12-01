@@ -107,6 +107,7 @@ const SAMPLES: Record<(typeof OPTIONAL_RUN_CONFIG_KEYS)[number], unknown> = {
   frozenFrom: '/tmp/k2m.json',
   keepPrompts: true,
   spendStop: 0.75,
+  turnDates: 'filed',
 };
 
 describe('resolveRunConfig contract: every OPTIONAL_RUN_CONFIG_KEY round-trips', () => {
@@ -118,6 +119,11 @@ describe('resolveRunConfig contract: every OPTIONAL_RUN_CONFIG_KEY round-trips',
     for (const key of OPTIONAL_RUN_CONFIG_KEYS) {
       expect(SAMPLES[key]).toBeDefined();
     }
+  });
+
+  // A driver run's --turn-dates reaches the driver, which reads it from the resolved config.
+  it('lists turnDates', () => {
+    expect(OPTIONAL_RUN_CONFIG_KEYS).toContain('turnDates');
   });
 
   it.each(OPTIONAL_RUN_CONFIG_KEYS)(
