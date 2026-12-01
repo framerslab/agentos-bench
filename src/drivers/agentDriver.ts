@@ -139,7 +139,7 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
     usesStore: mode === 'on',
     build: async ({ key, baseUrl, storePath }) => {
       if (mode === 'on') {
-        // The souled agent's own store options (souledAgent.js in 0.21.5): graph and self-improvement on.
+        // The souled agent's own store options (souledAgent.js in 0.21.7): graph and self-improvement on.
         const { Memory, conversationScopeKey } = await import('@framers/agentos/memory');
         const store = await Memory.createSqlite(storePath!, { graph: true, selfImprove: true });
         memory = store;

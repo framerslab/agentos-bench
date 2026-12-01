@@ -3,6 +3,7 @@
  * @description Answers one case through an AgentOS agent on the GMI runtime: the haystack is filed
  * through the agent's own session (one session per case, its history cleared after each haystack
  * session), the question is asked last, and the turn's recall record goes into the case's metadata.
+ * Each filed turn goes at its session's date and the question at its date (`--turn-dates`, turnDates.ts).
  * See the README, "The GMI driver".
  */
 import { randomBytes } from 'node:crypto';
@@ -15,6 +16,7 @@ import { SetupFaultError } from '../core/setupFault.js';
 import { AGENTOS_VERSION, GMI_DRIVER_INSTRUCTIONS, GMI_DRIVER_VERSION } from './constants.js';
 import { agentMemoryOf } from './agentMemory.js';
 import { emptyFiling, fileHaystack, type FilingCounts, type FilingSession } from './filing.js';
+import { emptyTurnDates, parseDatasetDate, turnDatesAgentosProblem, turnDatesOf } from './turnDates.js';
 import { startReplayProxy, type ReplayProxy, type ReplayScript } from './replayProxy.js';
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamMismatch, gmiUpstreamProblem } from './upstream.js';
 
@@ -148,12 +150,18 @@ export type KeptRequest = { request: unknown; model: string | null };
 
 /**
  * Answers one case through a driver's agent: the haystack filed through the agent's own session (filing.ts), the
- * question asked last with the replay proxy forwarding, the subject's snapshots checked, the cost booked. A case that
- * fails partway books what it filed: the embedding estimate is booked in a `finally`.
+ * question asked last with the replay proxy forwarding, the subject's snapshots checked, the cost booked. Under
+ * `--turn-dates all` (the default) each filed turn goes at its session's date and the question at its date; `filed`
+ * dates the filed turns alone; `off` sends no time. A case that fails partway books what it filed: the embedding
+ * estimate is booked in a `finally`.
  */
 export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: DriverCaseSpec): Promise<CaseRun> {
   const start = Date.now();
   const label = `--driver ${spec.driver}`;
+  // An installed release that would drop each turn's time is refused before the case takes a key or sends anything.
+  const mode = turnDatesOf(ctx.config);
+  const datesProblem = turnDatesAgentosProblem(mode);
+  if (datesProblem) throw new Error(`${label}: ${datesProblem}`);
   // Before the case takes a key, so a refused embedder leaves nothing scripted behind.
   const embedderModel = spec.embeds ? embedderModelOf(ctx.config, label) : undefined;
   // The run file and the cache key name the run's upstream: a case that would send elsewhere is refused before it
@@ -167,18 +175,24 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
   const storePath = spec.usesStore ? path.join(ctx.scratchDir, `${spec.driver}-${safe(key)}.sqlite`) : undefined;
   const ingest: FilingCounts = emptyFiling();
   const filingMap: Record<string, string> = {};
+  const turnDates = emptyTurnDates(mode);
   let question = '';
   let a: DriverAgent | undefined;
   try {
     a = await spec.build({ key, baseUrl: proxy.url, storePath });
     // One session per case, under one user: every line it files stays in scope for the question.
     const session = a.session(key, { userId: key });
-    await fileHaystack(c, session, script, ingest, filingMap);
+    await fileHaystack(c, session, script, ingest, filingMap, turnDates);
 
     script.forward();
     const asked = Date.now();
     question = c.questionDate ? `(Today is ${c.questionDate}.)\n${c.question}` : c.question;
-    const result = await session.send(question);
+    // Under `all` the question goes at its date, or with no time when its date does not parse; under `filed` and
+    // `off`, with none. A dated mode that sent a filed session or the question with no time marks the case undated.
+    const questionAt = mode === 'all' ? parseDatasetDate(c.questionDate) : undefined;
+    if (mode === 'all') turnDates.question = questionAt !== undefined ? 'dated' : 'undated';
+    turnDates.undated = mode !== 'off' && (turnDates.undatedSessions > 0 || turnDates.question === 'undated');
+    const result = await (questionAt !== undefined ? session.send(question, { at: questionAt }) : session.send(question));
     const tokensIn = result.usage.promptTokens;
     const tokensOut = result.usage.completionTokens;
     const usd = ctx.costTracker.record({ category: 'reader', model: ctx.config.reader, tokensIn, tokensOut, tag: c.id });
@@ -210,6 +224,7 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
         memoryRecall: result.memoryRecall ?? null,
         ingest,
         filingMap,
+        turnDates,
         questionMs: Date.now() - asked,
         forwardedRequests: script.counts().forwarded,
         modelListReads: script.counts().modelReads,

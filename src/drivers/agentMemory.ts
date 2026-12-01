@@ -38,11 +38,18 @@ export function agentMemoryOf(config: { driver?: 'gmi' | 'agent'; agentMemory?: 
 /**
  * The label a driver run is recorded under: in its run file's name, its summary row's key and the row's `driver`.
  * `gmi` for `--driver gmi` with memory on (the label such runs have always had); otherwise the driver and its memory
- * mode (`agent-default`, `agent-on`, `agent-frozen`, `agent-gold`, `gmi-default`), so no two rows of a table share a
- * summary row or a file.
+ * mode (`agent-default`, `agent-on`, `agent-frozen`, `agent-gold`, `gmi-default`). A `--turn-dates` mode other than
+ * `all` follows (`gmi-turn-dates-filed`, `agent-on-turn-dates-off`), so no two rows of a table share a summary row or a
+ * file.
  */
-export function driverLabel(config: { driver?: 'gmi' | 'agent'; agentMemory?: AgentMemoryMode }): string | undefined {
+export function driverLabel(config: {
+  driver?: 'gmi' | 'agent';
+  agentMemory?: AgentMemoryMode;
+  turnDates?: 'all' | 'filed' | 'off';
+}): string | undefined {
   if (!config.driver) return undefined;
   const mode = agentMemoryOf(config);
-  return config.driver === 'gmi' && mode === 'on' ? 'gmi' : `${config.driver}-${mode}`;
+  const label = config.driver === 'gmi' && mode === 'on' ? 'gmi' : `${config.driver}-${mode}`;
+  const dates = config.turnDates ?? 'all';
+  return dates === 'all' ? label : `${label}-turn-dates-${dates}`;
 }

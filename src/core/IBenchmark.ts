@@ -255,7 +255,8 @@ export interface RunConfig {
    * agent's session and the case keeps the turn's recall record. LongMemEval
    * only. Set by `--driver gmi`; see the README, "The GMI driver".
    *
-   * Cache fingerprint: `driver:<driver>:<driver version>:agentos@<installed version>:<gmiUpstream>:<gmiRecall>`.
+   * Cache fingerprint: `driver:<driver>:<driver version>:agentos@<installed version>:<gmiUpstream>:<gmiRecall>`, then
+   * `turn-dates:<mode>` ({@link RunConfig.turnDates}).
    */
   driver?: 'gmi' | 'agent';
 
@@ -272,6 +273,16 @@ export interface RunConfig {
    * requests give each case's block. Set by `--frozen-from <file>`; the file's SHA-256 keys the case-run cache.
    */
   frozenFrom?: string;
+
+  /**
+   * Driver runs only: the time each turn is sent at (`--turn-dates`; drivers/turnDates.ts). `all` (unset): each filed
+   * turn at its session's date, the k-th filed user turn of a session 10 seconds after the one before, and the question
+   * at the question's date; `filed`: the filed turns dated, the question sent with no time; `off`: no time on any turn.
+   * A session or a question whose date does not parse goes with no time, and the case is marked undated
+   * (`metadata.turnDates.undated`). A dated mode needs the installed `@framers/agentos` at
+   * `TURN_DATES_AGENTOS_VERSION` or newer. Part of the case-run cache key, and named in the driver's label unless `all`.
+   */
+  turnDates?: 'all' | 'filed' | 'off';
 
   /**
    * Keep what the model saw: under a driver, each forwarded request's body and the model its response named
@@ -1017,6 +1028,7 @@ export const OPTIONAL_RUN_CONFIG_KEYS = [
   'frozenFrom',
   'keepPrompts',
   'spendStop',
+  'turnDates',
 ] as const;
 /**
  * Compile-time guard: ensure every entry in {@link OPTIONAL_RUN_CONFIG_KEYS}

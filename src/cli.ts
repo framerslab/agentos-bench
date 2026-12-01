@@ -57,6 +57,8 @@ import { parseGmiRecallMode, parseGmiRerank, type GmiRerank } from './drivers/re
 import { readCaseIds } from './core/caseIds.js';
 import { isDatedSnapshot } from './core/snapshots.js';
 import { AGENT_MEMORY_MODES, parseAgentMemory, type AgentMemoryMode } from './drivers/agentMemory.js';
+import { parseTurnDates, turnDatesAgentosProblem, turnDatesOf, type TurnDatesMode } from './drivers/turnDates.js';
+import { TURN_DATES_AGENTOS_VERSION } from './drivers/constants.js';
 
 /**
  * The `run` options that act under `--driver gmi`, by commander attribute name: the driver's own, the models, the
@@ -70,6 +72,7 @@ const GMI_DRIVER_OPTIONS: ReadonlySet<string> = new Set([
   'readerSnapshot',
   'agentMemory',
   'frozenFrom',
+  'turnDates',
   'keepPrompts',
   'spendStop',
   'budget',
@@ -842,6 +845,11 @@ export function buildCli(): Command {
       'With --driver agent --agent-memory frozen: the run file of a --driver gmi run made with --keep-prompts, whose question requests give each case its block.'
     )
     .option(
+      '--turn-dates <mode>',
+      `With --driver: the time each turn is sent at. 'all' (the default): each filed turn at its session's date (the k-th user turn of a session 10 seconds after the one before) and the question at the question's date; 'filed': the filed turns dated, the question sent with no time, so ages are measured from the run's clock; 'off': no time on any turn, as drivers before gmi-driver/2 and agent-driver/2 sent. The dates stay in the turns' text in every mode. A date that does not parse sends its turn with no time and marks the case undated. 'all' and 'filed' need @framers/agentos ${TURN_DATES_AGENTOS_VERSION} or newer.`,
+      parseTurnDates
+    )
+    .option(
       '--keep-prompts',
       "Keep what the model saw in each case: under a driver, every forwarded request's body and the model its response named (metadata.keptRequests); on the bench's own path, the reader's system and user text (metadata.keptPrompt). Run files grow by the haystack text the prompts carry."
     )
@@ -1213,6 +1221,9 @@ export function buildCli(): Command {
         if ((agentMemory === 'frozen') !== (opts.frozenFrom !== undefined)) {
           return refuse('--agent-memory frozen and --frozen-from <a --driver gmi run file> go together');
         }
+        // An older @framers/agentos drops a turn's time without a word: a dated mode on it would record undated answers.
+        const datesProblem = turnDatesAgentosProblem(turnDatesOf({ turnDates: opts.turnDates as TurnDatesMode | undefined }));
+        if (datesProblem) return refuse(datesProblem);
         if (opts.rerank !== undefined) {
           try {
             gmiRerank = parseGmiRerank(String(opts.rerank));
@@ -1238,10 +1249,11 @@ export function buildCli(): Command {
         opts.recall !== undefined ||
         opts.readerSnapshot !== undefined ||
         opts.agentMemory !== undefined ||
-        opts.frozenFrom !== undefined
+        opts.frozenFrom !== undefined ||
+        opts.turnDates !== undefined
       ) {
         console.error(
-          '[cli] --budget, --gmi-store, --recall, --reader-snapshot, --agent-memory and --frozen-from take effect only with --driver gmi or --driver agent.'
+          '[cli] --budget, --gmi-store, --recall, --reader-snapshot, --agent-memory, --frozen-from and --turn-dates take effect only with --driver gmi or --driver agent.'
         );
         process.exitCode = 2;
         return;
@@ -1399,6 +1411,7 @@ export function buildCli(): Command {
         driver: opts.driver as 'gmi' | 'agent' | undefined,
         agentMemory: opts.agentMemory as AgentMemoryMode | undefined,
         frozenFrom: typeof opts.frozenFrom === 'string' ? path.resolve(opts.frozenFrom) : undefined,
+        turnDates: opts.turnDates as TurnDatesMode | undefined,
         keepPrompts: opts.keepPrompts ? true : undefined,
         spendStop: opts.spendStop as number | undefined,
         gmiRecall:
