@@ -68,11 +68,11 @@
   "author": "Frame.dev",
   "repository": {
     "type": "git",
-    "url": "https://github.com/framersai/agentos-bench.git"
+    "url": "https://github.com/framerslab/agentos-bench.git"
   },
   "homepage": "https://docs.agentos.sh/benchmarks",
   "bugs": {
-    "url": "https://github.com/framersai/agentos-bench/issues"
+    "url": "https://github.com/framerslab/agentos-bench/issues"
   },
   "publishConfig": {
     "access": "public"
