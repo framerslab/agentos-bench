@@ -10,8 +10,11 @@ import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-/** A release before the first that takes a turn's time: the installed library as an older checkout would have it. */
-const OLDER_AGENTOS = '0.21.6';
+/**
+ * A release before the first that takes a turn's time: the installed library as an older checkout would have it.
+ * Hoisted with the mock below, which vitest moves to the top of the file.
+ */
+const { OLDER_AGENTOS } = vi.hoisted(() => ({ OLDER_AGENTOS: '0.21.6' }));
 
 vi.mock('../src/drivers/constants.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/drivers/constants.js')>()),
