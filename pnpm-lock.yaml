@@ -25,8 +25,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@framers/agentos':
-        specifier: 0.21.5
-        version: 0.21.5(better-sqlite3@12.11.1)(express@5.3.0)(react@19.3.1)(typescript@5.9.3)
+        specifier: 0.21.7
+        version: 0.21.7(better-sqlite3@12.11.1)(express@5.3.0)(react@19.3.1)(typescript@5.9.3)
       '@types/node':
         specifier: ^20.12.12
         version: 20.19.43
@@ -193,8 +193,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@framers/agentos@0.21.5':
-    resolution: {integrity: sha512-6KzinjrhUNeYA0tT5aG41oOzkH2WA3Pj+LVU9DA0xpUSYntNRMYte4DSUoip/fPhZOzG9iXMH2YBJ1h9gwmeQQ==}
+  '@framers/agentos@0.21.7':
+    resolution: {integrity: sha512-tfr2lVXM4lLrViapuzK8PWtj7GlVETi+M08ZernniUAmLtUb+iItEa83R/DqWuZUI7A15BcJmJIqjVwyLO4lNA==}
     engines: {node: '>=22'}
     peerDependencies:
       '@jitl/quickjs-wasmfile-release-sync': 0.32.0
@@ -2254,7 +2254,7 @@ snapshots:
   '@esbuild/win32-x64@0.21.5':
     optional: true
 
-  '@framers/agentos@0.21.5(better-sqlite3@12.11.1)(express@5.3.0)(react@19.3.1)(typescript@5.9.3)':
+  '@framers/agentos@0.21.7(better-sqlite3@12.11.1)(express@5.3.0)(react@19.3.1)(typescript@5.9.3)':
     dependencies:
       '@framers/sql-storage-adapter': 0.9.9(better-sqlite3@12.11.1)
       '@opentelemetry/api': 1.10.0
