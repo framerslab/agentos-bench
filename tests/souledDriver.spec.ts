@@ -149,7 +149,7 @@ describe('the souled-agent driver', () => {
     return { value, chat: stub.chat.slice(chats), embeddings: stub.embeddingCalls - embeddings };
   };
   /** A souled run's context and its first case, for runSouledCase. */
-  const caseContext = async (mode: 'legacy' | 'gmi' | 'gmi-memory') => {
+  const caseContext = async (mode: 'legacy' | 'gmi' | 'gmi-memory', caseIndex = 0) => {
     const scratchDir = path.join(tmp, 'scratch');
     await fs.mkdir(scratchDir, { recursive: true });
     const ctx = {
@@ -170,7 +170,7 @@ describe('the souled-agent driver', () => {
       ...ctx,
       config: { ...ctx.config, caseIdsFile: undefined },
     } as BenchContext);
-    return { ctx, c: cases[0]! as BenchCase, scratchDir };
+    return { ctx, c: cases[caseIndex]! as BenchCase, scratchDir };
   };
   /** The souled workspaces left under a scratch folder. */
   const workspacesIn = async (dir: string): Promise<string[]> =>
@@ -229,6 +229,12 @@ describe('the souled-agent driver', () => {
           expect(c.metadata.forwardedRequests).toBe(1);
           expect(c.metadata.ingest.extraModelRequests).toBe(0);
           expect(c.metadata.keptRequests).toHaveLength(1);
+          // Every filed turn went at its session's date and the question at its own (--turn-dates all, the default).
+          expect(c.metadata.turnDates).toMatchObject({ mode: 'all', undatedSessions: 0, question: 'dated', undated: false });
+          expect(c.metadata.turnDates.datedSessions).toBeGreaterThan(0);
+          // The memory the answering request carried was counted as sent.
+          expect(c.metadata.wireMemory.blocks).toBeGreaterThan(0);
+          expect(c.metadata.wireMemory.tokens).toBeGreaterThan(0);
         }
 
         const [coffee] = run.cases;
@@ -260,7 +266,57 @@ describe('the souled-agent driver', () => {
           expect(answer!.when).toContain('2026-04-01');
           // The library returns the provider's kept lines alone, not what its recall ranked: the case says so.
           expect(coffee.metadata.souledCandidates).toBe('not resolved');
+
+          // The ferry case's answer is the assistant's side: recalled too, as the assistant's, at its session's date.
+          const ferry = recallItems(chat[1]!.body).find((item) => item.text.includes('Take the 7:15 ferry to the island'));
+          expect(ferry).toBeDefined();
+          expect(ferry!.speaker).toBe('assistant');
+          expect(ferry!.when).toContain('2026-04-03');
+          expect(run.cases[1].metadata.souledCandidates).toBe('not resolved');
         }
+      },
+      TIMEOUT,
+    );
+  }
+
+  for (const mode of ['legacy', 'gmi'] as const) {
+    it(
+      `--souled-mode ${mode}: the soul store's recall reads at most 8 traces of the case's user, within 2,000 tokens`,
+      async () => {
+        // Twelve sessions whose person's side all match the question: the recall limit, not the haystack, binds.
+        const many = (filler: string) => [
+          {
+            question_id: 'soul-many',
+            question_type: 'single-session-user',
+            question: 'What is my coffee order?',
+            answer: 'oat flat white',
+            question_date: '2026-04-18',
+            answer_session_ids: ['m0'],
+            haystack_sessions: Array.from({ length: 12 }, (_, i) => [
+              { role: 'user', content: `My coffee order on day ${i + 1} is an oat flat white.${filler}` },
+              { role: 'assistant', content: 'Noted.' },
+            ]),
+            haystack_dates: Array.from({ length: 12 }, (_, i) => `2026-04-${String(i + 1).padStart(2, '0')}`),
+            haystack_session_ids: Array.from({ length: 12 }, (_, i) => `m${i}`),
+          },
+        ];
+        const recallOf = async (filler: string) => {
+          await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify(many(filler)));
+          const { ctx, c } = await caseContext(mode);
+          const { chat } = await during(() => runSouledCase(c, ctx));
+          expect(chat).toHaveLength(1);
+          return recallItems(chat[0]!.body);
+        };
+
+        const short = await recallOf('');
+        expect(short).toHaveLength(8);
+        for (const item of short) expect(item.text).toMatch(/My coffee order on day \d+ is an oat flat white\./);
+
+        // Each person's side about 300 tokens: eight would be about 2,400, so the 2,000-token budget binds first.
+        const long = await recallOf(` ${'The cafe on the corner steams the oat milk slowly and pours a careful rosetta. '.repeat(15)}`);
+        expect(long.length).toBeGreaterThan(0);
+        expect(long.length).toBeLessThan(8);
+        expect(tokensOf(long.map((item) => `[${item.speaker}, ${item.when}] ${item.text}`).join('\n'))).toBeLessThanOrEqual(2000);
       },
       TIMEOUT,
     );
@@ -307,6 +363,20 @@ describe('the souled-agent driver', () => {
     const answered = await runSouledCase(ok.c, ok.ctx);
     expect(answered.actualOutput).toBe('An oat flat white.');
     expect(await workspacesIn(ok.scratchDir)).toEqual([]);
+
+    // A gmi-memory case: its workspace goes too, and the embedding of what it filed is booked under the driver's tag.
+    await resetGmiDriver();
+    const memoryCase = await caseContext('gmi-memory');
+    const remembered = await runSouledCase(memoryCase.c, memoryCase.ctx);
+    expect(remembered.metadata?.memoryRecall).not.toBeNull();
+    expect(await workspacesIn(memoryCase.scratchDir)).toEqual([]);
+    const embedded = memoryCase.ctx.costTracker.events.filter((e) => e.category === 'embedding');
+    expect(embedded).toHaveLength(1);
+    expect(embedded[0]!.tag).toBe(`${memoryCase.c.id}:souled-embedding-estimate`);
+    expect(embedded[0]!.model).toBe('text-embedding-3-small');
+    expect(embedded[0]!.tokensIn).toBeGreaterThan(0);
+    // The keyword modes embed nothing and book no embedding.
+    expect(ok.ctx.costTracker.events.filter((e) => e.category === 'embedding')).toEqual([]);
 
     // A provider that refuses the question: the case fails after its haystack was filed in the workspace.
     await resetGmiDriver();
