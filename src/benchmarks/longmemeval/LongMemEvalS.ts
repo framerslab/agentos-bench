@@ -2142,6 +2142,11 @@ export async function runFullCognitiveCase(
       }
     }
 
+    // The ranked candidates, as the retrieval returned them: the
+    // delivered-evidence selection stage reads these, so a candidate fact
+    // supersession drops below is a cut before the reader, not a miss.
+    const rankedCandidates = retrieval.retrieved;
+
     // Step-5: FactSupersession post-retrieval filter. Runs when
     // --fact-supersession is set. Uses the already-threaded
     // `hydeReader` (the main adapter reader) as the LLM invoker.
@@ -2249,8 +2254,8 @@ export async function runFullCognitiveCase(
         ...(turns ? { turns: [...turns] } : {}),
       };
     });
-    // The selection stage: every ranked candidate, before the floor and the cut.
-    const candidates: DeliveredItem[] = retrieval.retrieved.map((t) => {
+    // The selection stage: every ranked candidate, before fact supersession, the floor and the cut.
+    const candidates: DeliveredItem[] = rankedCandidates.map((t) => {
       const sessionId = extractBenchSessionTag(t.tags);
       const turns = traceTurns.get(t.id);
       return {
@@ -2965,15 +2970,21 @@ export function chunkSessionTurnsWithRefs(
   return chunks;
 }
 
+/** A span's length with each run of whitespace counted as one character and none at either end. */
+function foldedLength(text: string): number {
+  return text.replace(/\s+/g, ' ').trim().length;
+}
+
 /**
  * The embedding-safe pieces of a chunk's encoded text ({@link splitForEmbedding})
  * and the dataset turns each piece holds. `encoded` is the text a replay
  * encodes: the chunk's text after its prefixes (the session date, the
  * session's context summary), so it ends with `chunk.text`. A piece holds a
  * turn when it holds the turn's words (its line after the speaker label)
- * whole, or {@link SPAN_RUN_MIN_CHARS} characters of them: the bar the text
- * match holds a stage to. A speaker label, a sliver of a turn's opening, or
- * a prefix alone holds none.
+ * whole, or {@link SPAN_RUN_MIN_CHARS} characters of them, counted with
+ * whitespace folded as the text match folds it: the bar the text match holds
+ * a stage to. A speaker label, a sliver of a turn's opening, a run of
+ * whitespace, or a prefix alone holds none.
  */
 export function splitChunkWithTurns(
   encoded: string,
@@ -2992,8 +3003,10 @@ export function splitChunkWithTurns(
       piece,
       turns: chunk.turns
         .filter((t) => {
-          const words = t.end - t.contentStart;
-          const held = Math.min(to, t.end) - Math.max(from, t.contentStart);
+          const words = foldedLength(chunk.text.slice(t.contentStart, t.end));
+          const lo = Math.max(from, t.contentStart);
+          const hi = Math.min(to, t.end);
+          const held = hi > lo ? foldedLength(chunk.text.slice(lo, hi)) : 0;
           return words > 0 && held >= Math.min(words, SPAN_RUN_MIN_CHARS);
         })
         .map((t) => t.index),
