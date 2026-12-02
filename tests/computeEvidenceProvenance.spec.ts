@@ -3,11 +3,16 @@
  * @description Regression tests for the shingle-based evidence-provenance
  * matcher used to attribute a reader's answer to the max-overlap
  * retrieved trace. Pins: multi-trace max picks, first-match-wins on ties,
- * null-on-zero-overlap, empty-answer handling, case-insensitivity.
+ * null-on-zero-overlap, empty-answer handling, case-insensitivity, and that
+ * an answer's 3-grams found in the question earn no overlap (an abstention
+ * that repeats the question is credited to no trace).
  */
 
 import { describe, it, expect } from 'vitest';
-import { computeEvidenceProvenance } from '../src/core/metrics/computeEvidenceProvenance.js';
+import {
+  computeAnswerOverlap,
+  computeEvidenceProvenance,
+} from '../src/core/metrics/computeEvidenceProvenance.js';
 
 describe('computeEvidenceProvenance', () => {
   const traces = [
@@ -53,5 +58,25 @@ describe('computeEvidenceProvenance', () => {
     const answer = 'user, moved to Berlin.';
     const result = computeEvidenceProvenance(answer, traces, 3);
     expect(result!.traceId).toBe('t1');
+  });
+  it('credits no trace for an abstention that repeats the question', () => {
+    const question = 'What kitchen gadget did I buy before the Air Fryer?';
+    const answer = "Answer: I don't know — the excerpts do not mention the kitchen gadget bought before the Air Fryer";
+    const recipe = [{ id: 'r1', content: 'user: Can you suggest a crispy chicken wing recipe for the Air Fryer?', sourceType: 'raw_chunk' }];
+    // Without the question, the shared 3-gram "the air fryer" credits the recipe.
+    expect(computeAnswerOverlap(answer, recipe, 3)).not.toBeNull();
+    expect(computeAnswerOverlap(answer, recipe, 3, { question })).toBeNull();
+  });
+
+  it("still credits the answer's own words beyond the question's", () => {
+    const question = 'What kitchen gadget did I buy before the Air Fryer?';
+    const answer = 'You bought a new Instant Pot before the Air Fryer.';
+    const chunk = [{ id: 'g1', content: 'user: I bought a new Instant Pot last week and love it.', sourceType: 'raw_chunk' }];
+    const result = computeAnswerOverlap(answer, chunk, 3, { question });
+    expect(result).toEqual({ traceId: 'g1', sourceType: 'raw_chunk', overlapScore: 3 });
+  });
+
+  it('keeps computeEvidenceProvenance as the same function', () => {
+    expect(computeEvidenceProvenance).toBe(computeAnswerOverlap);
   });
 });

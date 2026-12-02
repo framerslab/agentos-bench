@@ -117,6 +117,13 @@ export interface Turn {
   content: string;
   /** Optional ISO timestamp — required for temporal-reasoning cases. */
   timestamp?: string;
+  /**
+   * LongMemEval's `has_answer`: `true` on a turn that holds evidence the question needs, as the dataset gives it
+   * (an explicit `false` is kept too; a turn the dataset does not mark has none). Read by the delivered-evidence
+   * record (`metadata.evidenceDelivery`), which counts only `true`. Never sent to a model or a memory: every path
+   * that sends a turn writes its role and content (and its timestamp) alone.
+   */
+  hasAnswer?: boolean;
 }
 
 /**
@@ -699,8 +706,8 @@ export interface RunConfig {
    *
    * Note: disabling this flag does NOT affect the metric's compute
    * pipeline — `aggregate()` still calls `computeTokenRetention`, but the
-   * per-stage rates dependent on `omFinalLog` will degrade to e2e-only
-   * (reader-cited rate from the final answer). Cache fingerprint:
+   * per-stage rates dependent on `omFinalLog` will degrade to the answer's
+   * rate alone (`answerRetention`, scored on the final answer). Cache fingerprint:
    * `retention-instrumentation:v1` (unchanged; the flag controls capture
    * behavior, not metric compute).
    */
@@ -1148,17 +1155,20 @@ export interface CaseResult extends CaseRun {
   goldSessionIds?: string[];
 
   /**
-   * Shingle-based max-overlap evidence trace attributed to the reader's
-   * answer. `null` explicitly means the case ran the provenance pass but
-   * no retrieved trace matched >=1 shingle with the answer. `undefined`
-   * means the case did not run the provenance pass at all (legacy runs
-   * or benchmarks that don't surface it).
+   * The retrieved trace that shares the most word 3-grams with the reader's
+   * answer, the question's 3-grams left out (computeAnswerOverlap). It
+   * measures the answer's wording, not the evidence the reader was given:
+   * that is `metadata.evidenceDelivery`. `null` explicitly means the case
+   * ran the pass but no retrieved trace shared a 3-gram with the answer.
+   * `undefined` means the case did not run the pass at all (legacy runs or
+   * benchmarks that don't surface it). Run files saved before it was
+   * renamed carry it as `evidenceUsed`.
    *
    * Populated per-case inside the benchmark adapter after the reader
-   * emits its answer; aggregated into {@link BenchResult.evidenceOrigin}
+   * emits its answer; aggregated into {@link BenchResult.answerOverlapOrigin}
    * by the runner.
    */
-  evidenceUsed?: {
+  answerOverlap?: {
     traceId: string;
     sourceType: string;
     overlapScore: number;
@@ -1285,22 +1295,33 @@ export interface BenchResult {
   judgeAdversarialFPR?: import('./metrics/index.js').AdversarialRateOutput;
 
   /**
-   * Aggregate of {@link CaseResult.evidenceUsed}.sourceType across cases.
+   * Aggregate of {@link CaseResult.answerOverlap}.sourceType across cases.
    * Counts the number of cases where each source type was the
-   * max-overlap provenance; a `none` bucket captures cases where the
-   * provenance pass ran but no retrieved trace matched. Absent when no
-   * case carried `evidenceUsed` (i.e., benchmarks or legacy runs that
-   * don't surface provenance).
+   * max-overlap trace; a `none` bucket captures cases where the pass ran
+   * but no retrieved trace matched. Absent when no case carried
+   * `answerOverlap` (i.e., benchmarks or legacy runs that don't surface
+   * it). Run files saved before it was renamed carry it as `evidenceOrigin`.
    */
-  evidenceOrigin?: Record<string, number>;
+  answerOverlapOrigin?: Record<string, number>;
+
+  /**
+   * The cases' delivered-evidence records (`metadata.evidenceDelivery`)
+   * summed per run and per question type, abstention questions on their own
+   * line: whether the ranked candidates and the answering request held the
+   * turns the dataset marks as evidence. Absent when no case carries a
+   * record.
+   */
+  evidenceDelivery?: import('./metrics/index.js').EvidenceDeliverySummary;
 
   /**
    * Mean per-stage retrieval quality across cases that carried a
    * {@link CaseResult.retrievalStageMetrics}. Splits what used to be a
    * single end-to-end metric into dense / sparse / merged / reranked /
-   * final. Absent when no case surfaced stage-level metrics.
+   * final. Each stage's mean counts only the cases in which it ran (its
+   * `cases`, the mean's sample count); a stage that ran in none is `null`.
+   * Absent when no case surfaced stage-level metrics.
    */
-  retrievalStageMetrics?: import('./metrics/index.js').RetrievalStageMetrics;
+  retrievalStageMetrics?: import('./metrics/index.js').RetrievalStageMeans;
 
   /**
    * Per-stage token retention aggregator (Step 18). Reports the

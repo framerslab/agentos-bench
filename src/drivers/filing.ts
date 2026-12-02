@@ -6,7 +6,9 @@
  * `--turn-dates` mode each user turn is also sent at the time the case's plan gives its session (turnDates.ts): the
  * k-th filed user turn of a session at that time plus k × 10 seconds, and a session the plan gives no time with none.
  * A turn whose result carries `memoryWrite` is waited for before the next is sent (it settles once the turn's writes
- * have), and each written trace is mapped to the dataset session it came from.
+ * have), and each written trace is mapped to the dataset session it came from and, for the delivered-evidence
+ * record, to the dataset turn: the user turn for the person's side, the replayed assistant turn for the reply (none
+ * for a `Noted.` the dataset did not give).
  */
 import type { BenchCase } from '../core/IBenchmark.js';
 import type { ReplayScript } from './replayProxy.js';
@@ -17,6 +19,8 @@ export interface DriverTurnResult {
   text: string;
   usage: { promptTokens: number; completionTokens: number };
   memoryRecall?: unknown;
+  /** The memories the turn showed the model, under the GMI runtime's `recall.capture: 'metadata+text'`. */
+  memoryShown?: unknown;
   memoryWrite?: Promise<{ entries: ReadonlyArray<MemoryWriteEntryLike> }>;
 }
 
@@ -38,6 +42,24 @@ export type MemoryWriteEntryLike =
   | { role: 'user' | 'assistant'; outcome: 'written'; traceId: string }
   | { role: 'user' | 'assistant'; outcome: 'skipped'; reason: string }
   | { role: 'user' | 'assistant'; outcome: 'failed'; errorName: string };
+
+/** The dataset turn a written trace holds: its session and its index in that session's turns. */
+export interface FiledTurn {
+  sessionId: string;
+  turnIndex: number;
+}
+
+/**
+ * One side of a filing turn as it was sent: the user's text (the first of a session after its date line) or the
+ * reply the replay answered with, its dataset session, and its dataset turn (none for a `Noted.` the dataset did not
+ * give). What a kind that reports no writes filed is read back from this.
+ */
+export interface SentSide {
+  sessionId: string;
+  role: 'user' | 'assistant';
+  text: string;
+  turnIndex?: number;
+}
 
 /** The counts a case's `metadata.ingest` records. */
 export interface FilingCounts {
@@ -68,9 +90,11 @@ export function emptyFiling(): FilingCounts {
 
 /**
  * Files `c`'s haystack through `session`, filling `counts` as it goes (so a case that fails partway still reports
- * what it filed) and `filingMap` with each written trace's dataset session id. With `sessionAt` (the case's plan,
- * `planTurnDates`, by haystack index), each user turn of a session the plan gives a time is sent at that time plus 10
- * seconds a turn before it; every other turn goes with no time.
+ * what it filed), `filingMap` with each written trace's dataset session id, `filedTurns`, when given, with the
+ * dataset turn each written trace holds, and `sent`, when given, with each side as it was sent. With `sessionAt` (the
+ * case's plan, `planTurnDates`, by haystack index), each
+ * user turn of a session the plan gives a time is sent at that time plus 10 seconds a turn before it; every other turn
+ * goes with no time.
  */
 export async function fileHaystack(
   c: BenchCase,
@@ -79,6 +103,8 @@ export async function fileHaystack(
   counts: FilingCounts,
   filingMap: Record<string, string>,
   sessionAt: ReadonlyArray<number | undefined> = [],
+  filedTurns?: Map<string, FiledTurn>,
+  sent?: SentSide[],
 ): Promise<void> {
   const start = Date.now();
   for (const [index, haystackSession] of c.haystack.entries()) {
@@ -94,6 +120,7 @@ export async function fileHaystack(
         counts.skippedTurns += 1;
         continue;
       }
+      const userIndex = i;
       const next = turns[i + 1];
       const answered = next?.role === 'assistant' && next.content.trim().length > 0;
       const replyText = answered ? next!.content : 'Noted.';
@@ -102,6 +129,9 @@ export async function fileHaystack(
       script.reply(replyText);
       const at = at0 !== undefined ? filedTurnAt(at0, filed) : undefined;
       filed += 1;
+      const sessionId = String(haystackSession.sessionId);
+      sent?.push({ sessionId, role: 'user', text, turnIndex: userIndex });
+      sent?.push({ sessionId, role: 'assistant', text: replyText, ...(answered ? { turnIndex: userIndex + 1 } : {}) });
       const result = await (at !== undefined ? session.send(text, { at }) : session.send(text));
       counts.userTurns += 1;
       if (answered) {
@@ -113,7 +143,11 @@ export async function fileHaystack(
       const written = result.memoryWrite ? await result.memoryWrite : undefined;
       for (const entry of written?.entries ?? []) {
         counts.writes[entry.outcome] += 1;
-        if (entry.outcome === 'written') filingMap[entry.traceId] = haystackSession.sessionId;
+        if (entry.outcome !== 'written') continue;
+        filingMap[entry.traceId] = haystackSession.sessionId;
+        // The person's side is the user turn; the reply is the dataset's assistant turn, or none for a `Noted.`.
+        const turnIndex = entry.role === 'user' ? userIndex : answered ? userIndex + 1 : undefined;
+        if (turnIndex !== undefined) filedTurns?.set(entry.traceId, { sessionId, turnIndex });
       }
     }
     // The reader's context at the question holds no haystack turn: what it knows of the haystack is what recall finds.

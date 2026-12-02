@@ -40,6 +40,9 @@ export interface RetrievalMetricsInput {
  *   unique gold session's FIRST rank in top-K (session-level NDCG,
  *   bounded in [0, 1])
  * - mrr = 1 / rank-of-first-gold-chunk (0 if no gold hit)
+ *
+ * The stage scores (computeRetrievalStageMetrics.ts) count in the same
+ * units: recall and NDCG in unique gold sessions, precision in chunks.
  */
 export interface RetrievalMetrics {
   recallAtK: number;

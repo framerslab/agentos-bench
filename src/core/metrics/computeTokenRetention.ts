@@ -13,6 +13,14 @@
  *     (existing; canonical / OM-with-retrieval / 16 / 17)
  * Reader output is `CaseResult.actualOutput`.
  *
+ * What each rate scores: `rawToObserver` and `rawToRetrieved` score an
+ * input stage (the observation log, the retrieved passages);
+ * `answerRetention`, `observerToReader` and `retrievedToReader` all score
+ * the reader's answer. `answerRetention` was `e2eRetention`, renamed for
+ * what it measures: the gold answer's high-IDF tokens the answer repeats,
+ * not the evidence the reader was given (the delivered-evidence record,
+ * computeEvidenceDelivery.ts, measures that).
+ *
  * @module agentos-bench/core/metrics/computeTokenRetention
  */
 
@@ -44,7 +52,8 @@ export interface TokenRetentionPerCategory {
   rawToRetrieved?: TokenRetentionStageRates;
   observerToReader?: TokenRetentionStageRates;
   retrievedToReader?: TokenRetentionStageRates;
-  e2eRetention: TokenRetentionStageRates;
+  /** The gold answer's high-IDF tokens the reader's answer contains (formerly `e2eRetention`). */
+  answerRetention: TokenRetentionStageRates;
 }
 
 export interface TokenRetentionExclusion {
@@ -88,7 +97,7 @@ interface PerCaseStageRates {
   rawToRetrieved?: number;
   observerToReader?: number;
   retrievedToReader?: number;
-  e2e: number;
+  answer: number;
 }
 
 /**
@@ -165,7 +174,7 @@ function computePerCase(
     caseId: caseResult.caseId,
     category,
     passed: caseResult.passed === true,
-    e2e: scoreStageRetention(tokens, reader),
+    answer: scoreStageRetention(tokens, reader),
   };
 
   // SEMANTICS NOTE: `observerToReader` and `retrievedToReader` are
@@ -174,7 +183,7 @@ function computePerCase(
   // when that upstream stage was present. They are NOT conditional rates
   // (i.e., they do NOT divide reader retention by the upstream stage's
   // retention). When BOTH observerLog AND retrievedJoined are present
-  // (e.g., the Step 16 OM + retrieval combined path), `e2e`,
+  // (e.g., the Step 16 OM + retrieval combined path), `answer`,
   // `observerToReader`, and `retrievedToReader` will all equal each
   // other — they're the same reader-side measurement, surfaced under
   // three names so per-stage attribution analyses can pivot freely
@@ -216,9 +225,9 @@ function aggregateBucket(
   bootstrapResamples: number,
   seed: number,
 ): TokenRetentionPerCategory {
-  const e2eValues = rates.map((r) => r.e2e);
-  const e2eCI = computeBootstrapCI(
-    e2eValues,
+  const answerValues = rates.map((r) => r.answer);
+  const answerCI = computeBootstrapCI(
+    answerValues,
     (s) => s.reduce((a, b) => a + b, 0) / s.length,
     { resamples: bootstrapResamples, seed, ci: 0.95 },
   );
@@ -228,7 +237,7 @@ function aggregateBucket(
     rawToRetrieved: aggregateStage(rates, (r) => r.rawToRetrieved, bootstrapResamples, seed),
     observerToReader: aggregateStage(rates, (r) => r.observerToReader, bootstrapResamples, seed),
     retrievedToReader: aggregateStage(rates, (r) => r.retrievedToReader, bootstrapResamples, seed),
-    e2eRetention: { n: e2eValues.length, retention: e2eCI },
+    answerRetention: { n: answerValues.length, retention: answerCI },
   };
 }
 
@@ -270,7 +279,7 @@ export function computeTokenRetention(args: {
   }
 
   const emptyBucket: TokenRetentionPerCategory = {
-    e2eRetention: {
+    answerRetention: {
       n: 0,
       retention: { value: 0, ciLo: 0, ciHi: 0, resamples: 0, ci: 0.95 },
     },

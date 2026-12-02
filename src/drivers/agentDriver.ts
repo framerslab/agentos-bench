@@ -20,6 +20,7 @@ import { agentMemoryOf } from './agentMemory.js';
 import { AGENT_DRIVER_VERSION, GMI_DRIVER_INSTRUCTIONS } from './constants.js';
 import { runDriverCase, type DriverAgent } from './gmiDriver.js';
 import { turnDatesRecordOf, type TurnDatesRecord } from './turnDates.js';
+import { goldRequestItems, storeRecallStages } from './evidence.js';
 import {
   STORE_RECALL_LIMIT,
   frozenProvider,
@@ -120,6 +121,9 @@ const tokensOf = (text: string): number => Math.ceil(text.length / 4);
 export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<CaseRun> {
   const mode = agentMemoryOf(ctx.config);
   const recalls: StoreRecall[] = [];
+  // The store's recall calls, numbered as they start; the question's is the first after the haystack is filed.
+  const recallCalls = { count: 0 };
+  let questionCall: number | undefined;
   let memory: { close(): Promise<void> } | undefined;
   let provided: Record<string, unknown> = {};
 
@@ -164,7 +168,7 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
         const scopeId = conversationScopeKey('bench-reader', { kind: 'user', id: key });
         return agent({
           ...base(key, baseUrl),
-          memoryProvider: storeProvider(store as unknown as StoreMemory, { scopeId, recalls }),
+          memoryProvider: storeProvider(store as unknown as StoreMemory, { scopeId, recalls, calls: recallCalls }),
         }) as unknown as DriverAgent;
       }
       if (mode === 'frozen') {
@@ -196,6 +200,22 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
       ...(mode === 'on' ? { storeRecalls: recalls } : {}),
       ...(frozenTurnDates ? { frozenTurnDates } : {}),
     }),
+    asking: () => {
+      questionCall = recallCalls.count;
+    },
+    // The question's own store recall: its ranked candidates and the kept lines the answering request carried, each by
+    // the dataset turn its trace was filed from (a `Noted.` reply's trace by its session alone); none when that recall
+    // did not complete. The gold sessions rank nothing; each one the request carried names every turn of it. A frozen
+    // block ranks nothing and is read by its text.
+    evidence:
+      mode === 'on'
+        ? ({ filedTurns, filingMap, requestText }) =>
+            questionCall === undefined
+              ? undefined
+              : storeRecallStages(recalls, filedTurns, filingMap, { call: questionCall, requestText })
+        : mode === 'gold'
+          ? ({ requestText }) => ({ request: goldRequestItems(c, requestText) })
+          : undefined,
     done: async () => {
       await memory?.close().catch(() => undefined);
     },
