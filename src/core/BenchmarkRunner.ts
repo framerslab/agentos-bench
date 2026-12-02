@@ -38,6 +38,8 @@ import { JUDGE_SNAPSHOT_CHECKED_TAG, isDatedSnapshot } from './snapshots.js';
 import { gmiNamedUpstreamProblem, gmiRunRefusal, gmiUpstreamEndpoint } from '../drivers/upstream.js';
 import { PRESET_TABLES } from './policyRouter.js';
 import { LONGMEMEVAL_ABS_ID_CACHE_TAG, takesAbsIdCacheTag } from '../benchmarks/longmemeval/abstention.js';
+import { READER_PROMPT_CACHE_TAG } from '../benchmarks/longmemeval/readerPrompt.js';
+import { EVIDENCE_DELIVERY_VERSION, summariseEvidenceDelivery } from './metrics/computeEvidenceDelivery.js';
 import { ResultStore } from './ResultStore.js';
 import type { IJudge } from '../judges/IJudge.js';
 import type { IReader } from '../readers/IReader.js';
@@ -443,6 +445,19 @@ export function computeCaseRunKeyParts(
   if (config.keepPrompts) {
     runKeyParts.push('keep-prompts');
     resultKeyParts.push('keep-prompts');
+  }
+  // The full-cognitive reader prompt's version: an answer an earlier prompt gave never serves a run on this one.
+  // Conditional, so the keys of the other paths stay as they were.
+  if (config.memoryMode === 'full-cognitive' && !config.driver) {
+    runKeyParts.push(READER_PROMPT_CACHE_TAG);
+    resultKeyParts.push(READER_PROMPT_CACHE_TAG);
+  }
+  // A LongMemEval case answered on a path that records delivered evidence (full-cognitive, either driver) carries
+  // the record in its answer's metadata: an answer cached before the record existed would have none, so it is not
+  // reused. Conditional, so the keys of the other paths and benchmarks stay as they were.
+  if (keyCtx.benchmarkId.startsWith('longmemeval') && (config.driver || config.memoryMode === 'full-cognitive')) {
+    runKeyParts.push(EVIDENCE_DELIVERY_VERSION);
+    resultKeyParts.push(EVIDENCE_DELIVERY_VERSION);
   }
 
   // Reader-router fingerprint (2026-04-28) — load-bearing because the
@@ -1216,23 +1231,28 @@ export class BenchmarkRunner {
             : Number.POSITIVE_INFINITY,
       };
 
-      // Evidence-origin aggregate: bucket per-case evidenceUsed.sourceType
-      // across cases that ran the provenance pass. `undefined` on a case
-      // means the pass did not run (legacy or non-participating benchmark);
-      // `null` means the pass ran but no retrieved trace matched. Attach
-      // only when at least one case participated so legacy runs stay
-      // clean.
-      let evidenceOriginSamples = 0;
-      const evidenceOrigin: Record<string, number> = {};
+      // Answer-overlap origin: bucket per-case answerOverlap.sourceType
+      // across cases that ran the pass. `undefined` on a case means the pass
+      // did not run (legacy or non-participating benchmark); `null` means
+      // the pass ran but no retrieved trace matched. Attach only when at
+      // least one case participated so legacy runs stay clean.
+      let answerOverlapSamples = 0;
+      const answerOverlapOrigin: Record<string, number> = {};
       for (const c of results) {
-        if (c.evidenceUsed === undefined) continue;
-        evidenceOriginSamples++;
-        const key = c.evidenceUsed?.sourceType ?? 'none';
-        evidenceOrigin[key] = (evidenceOrigin[key] ?? 0) + 1;
+        if (c.answerOverlap === undefined) continue;
+        answerOverlapSamples++;
+        const key = c.answerOverlap?.sourceType ?? 'none';
+        answerOverlapOrigin[key] = (answerOverlapOrigin[key] ?? 0) + 1;
       }
-      if (evidenceOriginSamples > 0) {
-        finalResult.evidenceOrigin = evidenceOrigin;
+      if (answerOverlapSamples > 0) {
+        finalResult.answerOverlapOrigin = answerOverlapOrigin;
       }
+
+      // Delivered evidence: the cases' records (metadata.evidenceDelivery)
+      // summed per run and per question type, abstention questions apart.
+      // Absent when no case carries a record.
+      const evidenceDelivery = summariseEvidenceDelivery(results);
+      if (evidenceDelivery) finalResult.evidenceDelivery = evidenceDelivery;
 
       // Layer bootstrap CIs over per-case results (pure CPU, no API
       // calls). Seed flows from RunConfig for reproducibility; undefined

@@ -49,16 +49,39 @@ export type {
   AdversarialProbeCase,
 } from './computeJudgeAdversarial.js';
 
-export { computePairedMcNemar } from './computePairedMcNemar.js';
-export type { McNemarResult } from './computePairedMcNemar.js';
+export { computePairedMcNemar, exactMcNemarPValue } from './computePairedMcNemar.js';
+export type { McNemarResult, PairedDifference } from './computePairedMcNemar.js';
 
-export { computeEvidenceProvenance } from './computeEvidenceProvenance.js';
+export { computeAnswerOverlap, computeEvidenceProvenance } from './computeEvidenceProvenance.js';
 export type {
+  AnswerOverlap,
   EvidenceProvenance,
   EvidenceTrace,
 } from './computeEvidenceProvenance.js';
 
-export { computeRetrievalStageMetrics } from './computeRetrievalStageMetrics.js';
+export {
+  EVIDENCE_DELIVERY_VERSION,
+  EVIDENCE_DELIVERY_STATUSES,
+  annotatedTurnsOf,
+  classifyEvidenceDelivery,
+  normaliseEvidenceText,
+  recordEvidenceDelivery,
+  summariseEvidenceDelivery,
+} from './computeEvidenceDelivery.js';
+export type {
+  DeliveredItem,
+  DeliveryStageInput,
+  EvidenceDeliveryCounts,
+  EvidenceDeliveryLine,
+  EvidenceDeliveryRecord,
+  EvidenceDeliveryStage,
+  EvidenceDeliveryStatus,
+  EvidenceDeliverySummary,
+  EvidenceTurnHit,
+  EvidenceTurnRef,
+} from './computeEvidenceDelivery.js';
+
+export { computeRetrievalStageMetrics, STAGE_NAMES } from './computeRetrievalStageMetrics.js';
 export type {
   RetrievalStageMetrics,
   StageName,

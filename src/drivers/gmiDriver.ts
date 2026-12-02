@@ -15,7 +15,9 @@ import { checkReturnedSnapshot, pinnedSnapshot } from '../core/snapshots.js';
 import { SetupFaultError } from '../core/setupFault.js';
 import { AGENTOS_VERSION, GMI_DRIVER_INSTRUCTIONS, GMI_DRIVER_VERSION } from './constants.js';
 import { agentMemoryOf } from './agentMemory.js';
-import { emptyFiling, fileHaystack, type FilingCounts, type FilingSession } from './filing.js';
+import { emptyFiling, fileHaystack, type FiledTurn, type FilingCounts, type FilingSession } from './filing.js';
+import { forwardedText, gmiRecallSelection } from './evidence.js';
+import { recordEvidenceDelivery, type DeliveredItem } from '../core/metrics/computeEvidenceDelivery.js';
 import { planTurnDates, turnDatesAgentosProblem, turnDatesOf, type TurnDatesMode, type TurnDatesRecord } from './turnDates.js';
 import { startReplayProxy, type ReplayProxy, type ReplayScript } from './replayProxy.js';
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamMismatch, gmiUpstreamProblem } from './upstream.js';
@@ -152,6 +154,16 @@ export interface DriverCaseSpec {
   usesStore: boolean;
   /** Metadata the driver adds once the question is answered. */
   metadata?: () => Record<string, unknown>;
+  /**
+   * The items of the delivered-evidence record's stages, once the question is answered: the ranked candidates
+   * (`selection`) and the records the answering request carried (`request`), each naming its dataset turn where the
+   * filing (`filedTurns`, trace id to turn) or the driver can. The request's text is read from the forwarded request
+   * either way. Unset, or a stage left out: the record has no selection stage, and the request is read by its text.
+   */
+  evidence?: (o: {
+    filedTurns: ReadonlyMap<string, FiledTurn>;
+    memoryRecall: unknown;
+  }) => { selection?: DeliveredItem[]; request?: DeliveredItem[] } | undefined;
   /** Called once the agent is closed, whatever happened. */
   done?: () => Promise<void>;
 }
@@ -194,6 +206,7 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
   const storePath = spec.usesStore ? path.join(ctx.scratchDir, `${spec.driver}-${safe(key)}.sqlite`) : undefined;
   const ingest: FilingCounts = emptyFiling();
   const filingMap: Record<string, string> = {};
+  const filedTurns = new Map<string, FiledTurn>();
   const plan = planTurnDates(c, mode);
   const turnDates = { ...plan.record };
   // A replayed block dated otherwise than this run reads its lines' ages from another clock: not a dated read.
@@ -205,7 +218,7 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     a = await spec.build({ key, baseUrl: proxy.url, storePath });
     // One session per case, under one user: every line it files stays in scope for the question.
     const session = a.session(key, { userId: key });
-    await fileHaystack(c, session, script, ingest, filingMap, plan.sessionAt);
+    await fileHaystack(c, session, script, ingest, filingMap, plan.sessionAt, filedTurns);
 
     script.forward();
     const asked = Date.now();
@@ -223,6 +236,13 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     const returnedModels = script.models();
     const pinned = pinnedSnapshot(ctx.config.reader, ctx.config.readerSnapshot);
     for (const returned of returnedModels) checkReturnedSnapshot(pinned, returned, 'subject');
+    // What the answering request carried, read from the request as forwarded, and what recall ranked.
+    const stages: { selection?: DeliveredItem[]; request?: DeliveredItem[] } =
+      spec.evidence?.({ filedTurns, memoryRecall: result.memoryRecall }) ?? {};
+    const evidenceDelivery = recordEvidenceDelivery(c, {
+      ...(stages.selection ? { selection: { items: stages.selection } } : {}),
+      request: { items: stages.request ?? [], text: forwardedText(script.forwardedBodies()) },
+    });
     return {
       caseId: c.id,
       actualOutput: result.text,
@@ -245,6 +265,7 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
         ingest,
         filingMap,
         turnDates,
+        evidenceDelivery,
         questionMs: Date.now() - asked,
         forwardedRequests: script.counts().forwarded,
         modelListReads: script.counts().modelReads,
@@ -288,6 +309,13 @@ export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseR
     forwardsAt: true,
     embeds: memoryOn,
     usesStore: memoryOn && ctx.config.gmiRecall?.store === 'sqlite',
+    // The capture names its candidates by memory id alone: the selection stage counts them, its source lost.
+    evidence: memoryOn
+      ? ({ memoryRecall }) => {
+          const selection = gmiRecallSelection(memoryRecall);
+          return selection ? { selection } : undefined;
+        }
+      : undefined,
     build: async ({ key, baseUrl, storePath }) =>
       agent({
         runtime: 'gmi',

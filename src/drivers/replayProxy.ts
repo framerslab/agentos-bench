@@ -34,6 +34,11 @@ export interface ReplayScript {
    * otherwise. A kept body holds what the model saw: the memory block and the question.
    */
   kept(): Array<{ request: unknown; model: string | null }>;
+  /**
+   * Each forwarded chat request's body as sent, in order, kept whether or not `keep` was asked for and never
+   * written to the case's metadata: the delivered-evidence record reads what the answering request carried.
+   */
+  forwardedBodies(): string[];
   /** Releases the key. */
   done(): void;
 }
@@ -58,6 +63,7 @@ interface State {
   refusals: Array<{ status: number; code: string | null }>;
   keep: boolean;
   kept: Array<{ request: unknown; model: string | null }>;
+  bodies: string[];
 }
 
 /** The error code of a provider's error body (`{ error: { code } }`), or null. */
@@ -146,6 +152,7 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
         }
         if (state.mode === 'forward') {
           state.forwarded += 1;
+          state.bodies.push(raw.toString('utf8'));
           const upstream = await fetch(`${o.upstreamBaseUrl}/chat/completions`, {
             method: 'POST',
             redirect: 'error',
@@ -210,7 +217,7 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
       if (scripts.has(key)) throw new Error(`replay proxy: key ${key} is already scripted`);
       const state: State = {
         mode: 'replay', text: 'Noted.', sinceReply: 0, replayed: 0, extra: 0, forwarded: 0, modelReads: 0,
-        models: [], refusals: [], keep: Boolean(options.keep), kept: [],
+        models: [], refusals: [], keep: Boolean(options.keep), kept: [], bodies: [],
       };
       scripts.set(key, state);
       return {
@@ -225,6 +232,7 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
         models: () => [...state.models],
         refusals: () => state.refusals.map((r) => ({ ...r })),
         kept: () => [...state.kept],
+        forwardedBodies: () => [...state.bodies],
         done: () => {
           scripts.delete(key);
         },

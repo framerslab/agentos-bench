@@ -2,9 +2,10 @@
  * @file computePairedMcNemar.ts
  * @description Paired McNemar's test for comparing two benchmark runs over
  * the same case set. Produces a chi-squared statistic with Yates continuity
- * correction and a two-sided p-value, giving blog-grade significance
- * claims for run-to-run deltas. Uses the chi-squared(df=1) upper-tail
- * CDF via the complementary error function — closed-form at df=1.
+ * correction and its two-sided p-value (the chi-squared(df=1) upper tail,
+ * through the complementary error function), the exact two-sided binomial
+ * p-value beside it, the paired difference in accuracy with an Agresti-Min
+ * interval, and the cases each run holds alone.
  *
  * @module agentos-bench/core/metrics/computePairedMcNemar
  */
@@ -27,7 +28,36 @@ export interface McNemarResult {
   pValue: number;
   /** True when pValue < 0.05. */
   significant: boolean;
+  /**
+   * The exact two-sided McNemar p-value: 2 × P(X <= min(b, c)) for X ~ Binomial(b + c, 1/2), capped at 1; 1 when
+   * there is no discordant pair. The one to read when b + c is small, where the asymptotic `pValue` is rough.
+   */
+  exactPValue: number;
+  /** True when exactPValue < 0.05. */
+  exactSignificant: boolean;
+  /**
+   * B's accuracy minus A's over the paired cases, (c - b) / totalPaired, with a 95 percent Agresti-Min interval
+   * (one half added to each of the four cells, then the Wald interval for matched proportions; Agresti and Min,
+   * Statistics in Medicine, 2005). Null when the runs share no case.
+   */
+  difference: PairedDifference | null;
+  /** The cases left out of the pairing because only one run holds them, by caseId in run order. */
+  exclusions: { onlyInA: string[]; onlyInB: string[] };
 }
+
+/** A paired difference in accuracy and its interval. */
+export interface PairedDifference {
+  /** (c - b) / totalPaired: positive when B passed more of the shared cases. */
+  value: number;
+  ciLo: number;
+  ciHi: number;
+  /** The interval's coverage. */
+  ci: 0.95;
+  method: 'agresti-min';
+}
+
+/** The standard normal quantile at 0.975. */
+const Z_975 = 1.959963984540054;
 
 /**
  * Compute McNemar's test statistic + p-value on two paired runs.
@@ -36,12 +66,12 @@ export interface McNemarResult {
  * Correctness uses {@link CaseResult.passed} — the benchmark's canonical
  * pass/fail threshold, matching the `compareRuns` convention.
  *
- * Returns `{ bCount: 0, cCount: 0, statistic: 0, pValue: 1, significant: false }`
+ * Returns `statistic: 0, pValue: 1, significant: false` and `exactPValue: 1`
  * when no discordant pairs exist (degenerate case). When |b - c| <= 1 the
  * corrected statistic is 0 and pValue is 1.
  *
- * This is the asymptotic chi-squared form, not the exact binomial McNemar
- * test; at small b + c the exact test is the more accurate one.
+ * `statistic` and `pValue` are the asymptotic chi-squared form; `exactPValue`
+ * is the exact binomial test, the more accurate one at small b + c.
  */
 export function computePairedMcNemar(a: BenchResult, b: BenchResult): McNemarResult {
   const aCases = new Map<string, boolean>();
@@ -52,24 +82,32 @@ export function computePairedMcNemar(a: BenchResult, b: BenchResult): McNemarRes
   let bCount = 0;
   let cCount = 0;
   let totalPaired = 0;
+  const onlyInA: string[] = [];
   for (const [caseId, aPass] of aCases) {
     const bPass = bCases.get(caseId);
-    if (bPass === undefined) continue;
+    if (bPass === undefined) {
+      onlyInA.push(caseId);
+      continue;
+    }
     totalPaired++;
     if (aPass && !bPass) bCount++;
     else if (!aPass && bPass) cCount++;
   }
+  const onlyInB = [...bCases.keys()].filter((caseId) => !aCases.has(caseId));
 
   const discordant = bCount + cCount;
+  const exactPValue = exactMcNemarPValue(bCount, cCount);
+  const paired = {
+    bCount,
+    cCount,
+    totalPaired,
+    exactPValue,
+    exactSignificant: exactPValue < 0.05,
+    difference: pairedDifference(bCount, cCount, totalPaired),
+    exclusions: { onlyInA, onlyInB },
+  };
   if (discordant === 0) {
-    return {
-      bCount,
-      cCount,
-      totalPaired,
-      statistic: 0,
-      pValue: 1,
-      significant: false,
-    };
+    return { ...paired, statistic: 0, pValue: 1, significant: false };
   }
 
   // Yates' correction is clipped at zero: when b = c, |b - c| - 1 is -1, and
@@ -77,13 +115,41 @@ export function computePairedMcNemar(a: BenchResult, b: BenchResult): McNemarRes
   const corrected = Math.max(0, Math.abs(bCount - cCount) - 1);
   const statistic = (corrected * corrected) / discordant;
   const pValue = chiSquaredSurvivalDf1(statistic);
+  return { ...paired, statistic, pValue, significant: pValue < 0.05 };
+}
+
+/**
+ * The exact two-sided McNemar p-value: 2 × P(X <= min(b, c)) for X ~ Binomial(b + c, 1/2), capped at 1. Summed in
+ * log space, so hundreds of discordant pairs neither overflow nor underflow.
+ */
+export function exactMcNemarPValue(b: number, c: number): number {
+  const n = b + c;
+  if (n === 0) return 1;
+  const k = Math.min(b, c);
+  const logHalfN = -n * Math.LN2;
+  let logChoose = 0; // log C(n, 0)
+  let tail = Math.exp(logHalfN);
+  for (let i = 1; i <= k; i += 1) {
+    logChoose += Math.log((n - i + 1) / i);
+    tail += Math.exp(logChoose + logHalfN);
+  }
+  return Math.min(1, 2 * tail);
+}
+
+/** B's accuracy minus A's over `n` pairs, with its 95 percent Agresti-Min interval; null when n is 0. */
+function pairedDifference(b: number, c: number, n: number): PairedDifference | null {
+  if (n === 0) return null;
+  const nAdj = n + 2;
+  const bAdj = b + 0.5;
+  const cAdj = c + 0.5;
+  const centre = (cAdj - bAdj) / nAdj;
+  const se = Math.sqrt(Math.max(0, bAdj + cAdj - ((cAdj - bAdj) * (cAdj - bAdj)) / nAdj)) / nAdj;
   return {
-    bCount,
-    cCount,
-    totalPaired,
-    statistic,
-    pValue,
-    significant: pValue < 0.05,
+    value: (c - b) / n,
+    ciLo: Math.max(-1, centre - Z_975 * se),
+    ciHi: Math.min(1, centre + Z_975 * se),
+    ci: 0.95,
+    method: 'agresti-min',
   };
 }
 

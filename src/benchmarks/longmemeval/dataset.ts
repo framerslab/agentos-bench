@@ -49,13 +49,21 @@ const VARIANT_FILENAMES: Record<LongMemEvalVariant, string> = {
 const SOURCE_FORMAT = 'json-array' as const;
 
 /**
- * Zod schema for one LongMemEval haystack session. The `sessions_date` field
- * is the ISO date of the session; `sessions` is the ordered turn list.
+ * Zod schema for one turn of a LongMemEval haystack session. The dataset adds
+ * `has_answer: true` to the turns that hold the evidence a question needs
+ * (LongMemEval's README, "haystack_sessions"); the loader keeps it as
+ * {@link Turn.hasAnswer}.
  */
 const RawTurnSchema = z.object({
   role: z.enum(['user', 'assistant', 'system', 'tool']).default('user'),
   content: z.string(),
+  has_answer: z.boolean().optional(),
 });
+
+/**
+ * Zod schema for one LongMemEval haystack session. The `sessions_date` field
+ * is the ISO date of the session; `sessions` is the ordered turn list.
+ */
 
 const RawSessionEntrySchema = z.object({
   sessions_date: z.string().optional(),
@@ -246,7 +254,8 @@ function extractHaystack(raw: RawLongMemEvalCase): Session[] {
   return [];
 }
 
-function normalizeTurn(t: { role?: string; content: string }): Turn {
+/** A dataset turn as a {@link Turn}: its role, its words, and `hasAnswer` on a turn the dataset marks as evidence. */
+function normalizeTurn(t: { role?: string; content: string; has_answer?: boolean }): Turn {
   const role = (t.role ?? 'user') as Turn['role'];
-  return { role, content: t.content };
+  return t.has_answer === true ? { role, content: t.content, hasAnswer: true } : { role, content: t.content };
 }

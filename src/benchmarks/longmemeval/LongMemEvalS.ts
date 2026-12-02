@@ -49,9 +49,13 @@ import { mean, percentile, stdDev } from '../../core/statsUtil.js';
 import {
   computeRetrievalMetrics,
   computeRetrievalStageMetrics,
+  STAGE_NAMES,
   type RetrievalStageMetrics,
-  computeEvidenceProvenance,
+  type StageMetric,
+  computeAnswerOverlap,
   type EvidenceTrace,
+  recordEvidenceDelivery,
+  type DeliveredItem,
   computeLatencyBreakdown,
   computePolicyRouterStats,
   computeStratifiedAccuracy,
@@ -305,6 +309,11 @@ export class LongMemEvalS implements IBenchmark {
     const mode = ctx.config.memoryMode;
 
     let system: string;
+    // The delivered-evidence record's stages on the full-cognitive paths: the
+    // ranked candidates (selection), and the items the reader's prompt carries
+    // beside its text (request).
+    let deliverySelection: DeliveredItem[] | undefined;
+    let deliveryRequestItems: DeliveredItem[] = [];
     const retrievalPolicy = buildBenchRetrievalPolicy(ctx);
     const runMetadata: Record<string, unknown> = {
       memoryMode: mode,
@@ -743,6 +752,8 @@ export class LongMemEvalS implements IBenchmark {
           id: ev.id ?? `P${idx}`,
           content: ev.content ?? '',
         }));
+        deliverySelection = fullCog.candidates;
+        deliveryRequestItems = evidenceForReader.map(deliveredItemOf);
         runMetadata.omRetrievedPassagesCount = retrievedPassages?.length ?? 0;
         runMetadata.replayStats = fullCog.replayStats;
         runMetadata.recalledTraces = fullCog.recallCount;
@@ -914,6 +925,8 @@ export class LongMemEvalS implements IBenchmark {
       runMetadata.traceIdToSessionId = out.traceIdToSessionId;
       runMetadata.traceCount = out.traceCount;
       runMetadata.brainBytes = out.brainBytes;
+      deliverySelection = out.candidates;
+      deliveryRequestItems = out.retrievedEvidence.map(deliveredItemOf);
 
       // Stage C / Tier 4a: session-level NDCG retrieval post-process
       // (Emergence AI "Simple" recipe). After HybridRetriever returns top-K
@@ -946,19 +959,19 @@ export class LongMemEvalS implements IBenchmark {
           content: string;
           sessionId: string;
           retrievalScore: number;
+          turns: number[];
         }> = [];
         for (const session of c.haystack) {
           if (!topSessionIds.has(session.sessionId)) continue;
-          const turns = session.turns
-            .filter((t) => t.content.trim().length > 0)
-            .map((t) => `${t.role}: ${t.content}`)
-            .join('\n');
+          const kept = [...session.turns.entries()].filter(([, t]) => t.content.trim().length > 0);
+          const turns = kept.map(([, t]) => `${t.role}: ${t.content}`).join('\n');
           const dateBracket = session.date ? `[${session.date}]` : '';
           expandedEvidence.push({
             id: session.sessionId,
             content: `${dateBracket} ${turns}`.trim(),
             sessionId: session.sessionId,
             retrievalScore: sessionScores.get(session.sessionId) ?? 0,
+            turns: kept.map(([index]) => index),
           });
         }
         // Sort sessions by NDCG score descending
@@ -970,6 +983,7 @@ export class LongMemEvalS implements IBenchmark {
           runMetadata.sessionLevelNdcgActive = true;
           runMetadata.sessionLevelNdcgTopSessionIds = [...topSessionIds];
           runMetadata.sessionLevelNdcgExpandedCount = expandedEvidence.length;
+          deliveryRequestItems = expandedEvidence.map(deliveredItemOf);
           // Rebuild the reader system prompt with expanded evidence
           system = buildFullCognitivePrompt(c, expandedEvidence, {
             noAbstention: ctx.config.noAbstention,
@@ -1055,6 +1069,16 @@ export class LongMemEvalS implements IBenchmark {
           // unset so the run JSON shows the dispatch was bypassed.
         }
       }
+    }
+
+    // The delivered-evidence record: the ranked candidates, and the reader's
+    // system text as it goes out (under the two-call reader, the text its
+    // extract call is built from), with the items it carries.
+    if (mode === 'full-cognitive') {
+      runMetadata.evidenceDelivery = recordEvidenceDelivery(c, {
+        ...(deliverySelection ? { selection: { items: deliverySelection } } : {}),
+        request: { items: deliveryRequestItems, text: system },
+      });
     }
 
     const evidenceForTwoCall = runMetadata.retrievedEvidence as
@@ -1287,15 +1311,18 @@ export class LongMemEvalS implements IBenchmark {
     // retriever ran, diagnostics.stageIds carries per-stage trace IDs.
     // Translate via md.traceIdToSessionId into the session-ID space the
     // gold set lives in, then compute Recall@K / NDCG@K / MRR per stage.
+    // A trace with no session (a reflection, a synthetic fact) keeps its
+    // slot as `undefined`, so the hits behind it keep their ranks.
     let retrievalStageMetrics: RetrievalStageMetrics | null = null;
     const stageIdsDiag = diagnostics?.stageIds;
     const traceToSession =
       (md.traceIdToSessionId as Record<string, string> | undefined) ?? {};
     if (stageIdsDiag && goldSessionIds.length > 0) {
-      const toSessionIds = (ids: readonly string[]): string[] =>
-        ids
-          .map((id) => traceToSession[id])
-          .filter((s): s is string => typeof s === 'string');
+      const toSessionIds = (ids: readonly string[] | undefined): Array<string | undefined> =>
+        (ids ?? []).map((id) => {
+          const session = traceToSession[id];
+          return typeof session === 'string' ? session : undefined;
+        });
       retrievalStageMetrics = computeRetrievalStageMetrics(
         {
           dense: toSessionIds(stageIdsDiag.dense),
@@ -1309,13 +1336,15 @@ export class LongMemEvalS implements IBenchmark {
       );
     }
 
-    // Step 9 Phase 1b: evidence-provenance pass. Shingle-match the
-    // reader's answer against each retrieved trace and record the
-    // max-overlap match (null if no shingles overlap). Aggregated into
-    // BenchResult.evidenceOrigin by the runner so we can see whether
-    // fact-graph synthetic traces are actually the reader's source on
-    // Step 9 vs the raw chunks that already contained the value.
-    let evidenceUsed: CaseResult['evidenceUsed'] = undefined;
+    // Step 9 Phase 1b: answer-overlap pass. Shingle-match the reader's
+    // answer, the question's shingles left out, against each retrieved
+    // trace and record the max-overlap match (null if no shingles
+    // overlap). Aggregated into BenchResult.answerOverlapOrigin by the
+    // runner so we can see whether fact-graph synthetic traces are the
+    // ones the answer's wording follows on Step 9 vs the raw chunks that
+    // already contained the value. What the reader was given is
+    // `metadata.evidenceDelivery`.
+    let answerOverlap: CaseResult['answerOverlap'] = undefined;
     if (retrievedEvidence.length > 0) {
       const traces: EvidenceTrace[] = retrievedEvidence
         .filter((e): e is typeof e & { id: string } => typeof e.id === 'string')
@@ -1325,7 +1354,7 @@ export class LongMemEvalS implements IBenchmark {
           sourceType: e.sourceType ?? 'raw_chunk',
         }));
       const answer = run.actualOutput ?? '';
-      evidenceUsed = computeEvidenceProvenance(answer, traces, 3);
+      answerOverlap = computeAnswerOverlap(answer, traces, 3, { question: c.question });
     }
 
     return {
@@ -1335,7 +1364,7 @@ export class LongMemEvalS implements IBenchmark {
       latencyBreakdown,
       memoryFootprint,
       goldSessionIds,
-      evidenceUsed,
+      answerOverlap,
     };
   }
 
@@ -1386,20 +1415,29 @@ export class LongMemEvalS implements IBenchmark {
       (r): r is CaseResult & { retrievalStageMetrics: RetrievalStageMetrics } =>
         r.retrievalStageMetrics != null,
     );
+    // Each stage's mean counts only the cases in which it ran: a stage
+    // that did not run on a case (`null`, an empty list such as no
+    // reranker) is left out, never averaged in as 0.
     const aggregateStageMetrics: RetrievalStageMetrics | undefined =
       stageScored.length === 0
         ? undefined
-        : (['dense', 'sparse', 'merged', 'reranked', 'final'] as const).reduce(
+        : STAGE_NAMES.reduce(
             (acc, stage) => {
-              const samples = stageScored.map((r) => r.retrievalStageMetrics[stage]);
-              acc[stage] = {
-                recallAtK: mean(samples.map((s) => s.recallAtK)),
-                precisionAtK: mean(samples.map((s) => s.precisionAtK)),
-                ndcgAtK: mean(samples.map((s) => s.ndcgAtK)),
-                mrr: mean(samples.map((s) => s.mrr)),
-                k: samples[0]!.k,
-                goldCount: stageScored.length,
-              };
+              const samples = stageScored
+                .map((r) => r.retrievalStageMetrics[stage])
+                .filter((m): m is StageMetric => m != null);
+              acc[stage] =
+                samples.length === 0
+                  ? null
+                  : {
+                      recallAtK: mean(samples.map((s) => s.recallAtK)),
+                      precisionAtK: mean(samples.map((s) => s.precisionAtK)),
+                      ndcgAtK: mean(samples.map((s) => s.ndcgAtK)),
+                      mrr: mean(samples.map((s) => s.mrr)),
+                      k: samples[0]!.k,
+                      goldCount: stageScored.length,
+                      cases: samples.length,
+                    };
               return acc;
             },
             {} as RetrievalStageMetrics,
@@ -1528,6 +1566,14 @@ export class LongMemEvalS implements IBenchmark {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/** A retrieved evidence entry as a delivered item: its session and turns, when known (its text is in the prompt). */
+function deliveredItemOf(ev: { sessionId?: string; turns?: number[] }): DeliveredItem {
+  return {
+    ...(ev.sessionId !== undefined ? { sessionId: ev.sessionId } : {}),
+    ...(ev.turns ? { turns: ev.turns } : {}),
+  };
+}
+
 function buildNoMemorySystemPrompt(
   c: BenchCase,
   options?: { noAbstention?: boolean },
@@ -1622,7 +1668,7 @@ interface FullCognitiveOutput {
     /**
      * Step 9: provenance of this retrieved trace ('raw_chunk',
      * 'fact_graph', 'reflection', etc.) — used by attachPerCaseMetrics
-     * to bucket `evidenceUsed.sourceType` via shingle overlap against
+     * to bucket `answerOverlap.sourceType` via shingle overlap against
      * the reader's answer.
      */
     sourceType?: string;
@@ -1632,7 +1678,18 @@ interface FullCognitiveOutput {
      * snippet is still emitted for audit/CSV export.
      */
     content?: string;
+    /**
+     * The indexes, in its session's turns, of the dataset turns the trace
+     * holds. Undefined for a trace the replay did not encode from turns.
+     */
+    turns?: number[];
   }>;
+  /**
+   * Every candidate the retrieval ranked, in rank order, before the score
+   * floor and the reader-K cut: the delivered-evidence record's selection
+   * stage. Not kept in the case's metadata.
+   */
+  candidates: DeliveredItem[];
   /** Per-call encode wall time (ms). One entry per successful encode. */
   encodeMsSamples: number[];
   /** Max working-memory slot count sampled during replay. */
@@ -2169,19 +2226,34 @@ export async function runFullCognitiveCase(
       : retrieval.retrieved.slice(0, 1)
     ).slice(0, recallTopK);
 
-    const retrievedEvidence = reader_chunks.map((t) => ({
-      id: t.id,
-      score: t.retrievalScore ?? 0,
-      snippet: String(t.content ?? '').slice(0, 280),
-      sessionId: extractBenchSessionTag(t.tags),
-      // Step 9: surface provenance so attachPerCaseMetrics can compute
-      // evidenceUsed via shingle overlap. Fact-graph synthetic traces
-      // carry `sourceType: 'fact_graph'`; raw chunks carry
-      // `user_statement` (or whatever the encode call set); observer-
-      // reflector traces carry `reflection`.
-      sourceType: t.provenance?.sourceType ?? 'raw_chunk',
-      content: String(t.content ?? ''),
-    }));
+    const traceTurns = replayStats.traceIdToTurns;
+    const retrievedEvidence = reader_chunks.map((t) => {
+      const turns = traceTurns.get(t.id);
+      return {
+        id: t.id,
+        score: t.retrievalScore ?? 0,
+        snippet: String(t.content ?? '').slice(0, 280),
+        sessionId: extractBenchSessionTag(t.tags),
+        // Step 9: surface provenance so attachPerCaseMetrics can compute
+        // answerOverlap via shingle overlap. Fact-graph synthetic traces
+        // carry `sourceType: 'fact_graph'`; raw chunks carry
+        // `user_statement` (or whatever the encode call set); observer-
+        // reflector traces carry `reflection`.
+        sourceType: t.provenance?.sourceType ?? 'raw_chunk',
+        content: String(t.content ?? ''),
+        ...(turns ? { turns: [...turns] } : {}),
+      };
+    });
+    // The selection stage: every ranked candidate, before the floor and the cut.
+    const candidates: DeliveredItem[] = retrieval.retrieved.map((t) => {
+      const sessionId = extractBenchSessionTag(t.tags);
+      const turns = traceTurns.get(t.id);
+      return {
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        ...(turns ? { turns } : {}),
+        text: String(t.content ?? ''),
+      };
+    });
 
     // Snapshot footprint fields BEFORE close() deletes the brain file.
     const traceCount = handle.manager.getTraceCount?.() ?? 0;
@@ -2206,6 +2278,7 @@ export async function runFullCognitiveCase(
       workingMemorySlots: wmSlots,
       observationsEmitted: replayStats.observationsEmitted,
       retrievedEvidence,
+      candidates,
       encodeMsSamples: replayStats.encodeMsSamples,
       peakWorkingMemorySlots: replayStats.peakWorkingMemorySlots,
       retrieveDiagnostics: retrieval.diagnostics,
@@ -2226,17 +2299,8 @@ export async function runFullCognitiveCase(
  * but wrong session). Too aggressive a floor drops real recall, so we
  * always keep at least the top-1 result regardless.
  */
-/**
- * Reader-prompt version tag. Bumped whenever `buildFullCognitivePrompt`
- * or `buildBaseMemoryPrompt` changes materially, so the run-cache key
- * invalidates and prior-version answers don't leak into new sweeps.
- *
- * History:
- *   v4 — temporal-balanced, anti-abstention, latest-wins
- *   v5 — temporal CoT scratchpad, mandatory "Answer:" final line
- *   v6 — hardened anti-chat framing, explicit memory-lookup role
- */
-export const READER_PROMPT_VERSION = 'v9';
+/** The full-cognitive reader prompt's version (readerPrompt.ts), part of that path's cache keys. */
+export { READER_PROMPT_VERSION } from './readerPrompt.js';
 
 const RETRIEVAL_SCORE_MIN = 0.2;
 
@@ -2400,6 +2464,13 @@ async function replayForCognitive(
    * into the session-ID space used by `CaseResult.goldSessionIds`.
    */
   traceIdToSessionId: Map<string, string>;
+  /**
+   * Map of every encoded raw trace ID to the indexes, in its session's
+   * turns, of the dataset turns it holds: the provenance the
+   * delivered-evidence record reads. Traces the replay did not encode from
+   * turns (reflections, synthetic facts) are absent.
+   */
+  traceIdToTurns: Map<string, number[]>;
 }> {
   const start = Date.now();
   const neutralMood = { valence: 0, arousal: 0, dominance: 0 };
@@ -2408,6 +2479,7 @@ async function replayForCognitive(
   let sessionsContextualized = 0;
   const encodeMsSamples: number[] = [];
   const traceIdToSessionId = new Map<string, string>();
+  const traceIdToTurns = new Map<string, number[]>();
   let peakWorkingMemorySlots = 0;
   // Step 12 — reflection IDs already indexed into `hybridBm25`.
   // Consumed only by the end-of-replay sweep (Layer 3) which enumerates
@@ -2439,6 +2511,7 @@ async function replayForCognitive(
   const timedEncode = async (
     content: string,
     tags: string[],
+    turnIndexes?: number[],
   ): Promise<string> => {
     const t0 = Date.now();
     // Step 13: when graph activation is enabled, extract entities
@@ -2471,6 +2544,7 @@ async function replayForCognitive(
         sessionTag.slice(BENCH_SESSION_TAG_PREFIX.length),
       );
     }
+    if (turnIndexes) traceIdToTurns.set(trace.id, turnIndexes);
     return trace.id;
   };
 
@@ -2505,7 +2579,7 @@ async function replayForCognitive(
           }
         }
       }
-      for (const turn of session.turns) {
+      for (const [turnIndex, turn] of session.turns.entries()) {
         turns += 1;
         if (!turn.content.trim()) continue;
         const full = sessionContext
@@ -2516,7 +2590,7 @@ async function replayForCognitive(
         // become the only content in MemoryStore and BM25.
         if (!observerReflectorReplaceEnabled) {
           for (const piece of splitForEmbedding(full)) {
-            const traceId = await timedEncode(piece, [sessionTag]);
+            const traceId = await timedEncode(piece, [sessionTag], [turnIndex]);
             // Step 3: also index into BM25 when hybrid retrieval is active.
             if (hybridBm25) {
               hybridBm25.addDocument(traceId, piece, { tag: sessionTag });
@@ -2604,9 +2678,9 @@ async function replayForCognitive(
     for (const session of c.haystack) {
       const sessionTag = `${BENCH_SESSION_TAG_PREFIX}${session.sessionId}`;
       // Session-level context summary — same as the observe branch
-      // above. Generated once per session, prepended to every chunk
-      // before the date prefix so the final chunk shape is:
-      //   `[Session context] <summary>\n[YYYY-MM-DD] <chunk text>`
+      // above. Generated once per session; the date goes first, then the
+      // summary, then the chunk, so the final chunk shape is:
+      //   `[<session date>] [Session context] <summary>\n<chunk text>`
       let sessionContext = '';
       if (sessionSummarizer) {
         const text = sessionAsText(session);
@@ -2630,23 +2704,24 @@ async function replayForCognitive(
           }
         }
       }
-      const chunks = chunkSessionTurns(session.turns);
+      const chunks = chunkSessionTurnsWithRefs(session.turns);
       turns += session.turns.length;
       // Step 8: skip raw chunk encoding in REPLACEMENT mode.
       if (!observerReflectorReplaceEnabled) {
         for (const chunk of chunks) {
-          if (!chunk.trim()) continue;
+          if (!chunk.text.trim()) continue;
           // Prepend order matters: context summary first, then date,
           // then chunk text. The date prefix stays canonical for the
           // reader's temporal-reasoning scratchpad.
           const contextualized = sessionContext
-            ? `[Session context] ${sessionContext}\n${chunk}`
-            : chunk;
+            ? `[Session context] ${sessionContext}\n${chunk.text}`
+            : chunk.text;
           const dated = session.date
             ? `[${session.date}] ${contextualized}`
             : contextualized;
-          for (const piece of splitForEmbedding(dated)) {
-            const traceId = await timedEncode(piece, [sessionTag]);
+          // Each piece names the dataset turns whose lines it overlaps.
+          for (const { piece, turns: pieceTurns } of splitChunkWithTurns(dated, chunk)) {
+            const traceId = await timedEncode(piece, [sessionTag], pieceTurns);
             // Step 3: also index into BM25 when hybrid retrieval is active.
             if (hybridBm25) {
               hybridBm25.addDocument(traceId, piece, { tag: sessionTag });
@@ -2794,6 +2869,7 @@ async function replayForCognitive(
     peakWorkingMemorySlots,
     sessionsContextualized,
     traceIdToSessionId,
+    traceIdToTurns,
   };
 }
 
@@ -2811,36 +2887,90 @@ async function replayForCognitive(
 export function chunkSessionTurns(
   turns: Array<{ role: 'user' | 'assistant' | 'system' | 'tool'; content: string }>,
 ): string[] {
-  const chunks: string[] = [];
-  let current: string[] = [];
+  return chunkSessionTurnsWithRefs(turns).map((chunk) => chunk.text);
+}
+
+/**
+ * A chunk of a session's turns: its text (the {@link chunkSessionTurns}
+ * text) and each turn it holds, by the turn's index in the session's turns
+ * and the span of its `role: content` line in the text (`end` exclusive).
+ */
+export interface ChunkWithTurns {
+  text: string;
+  turns: Array<{ index: number; start: number; end: number }>;
+}
+
+/**
+ * {@link chunkSessionTurns} with the dataset turns each chunk holds, so a
+ * trace encoded from a chunk, or from a piece of one, can name the turns it
+ * came from ({@link splitChunkWithTurns}).
+ */
+export function chunkSessionTurnsWithRefs(
+  turns: Array<{ role: 'user' | 'assistant' | 'system' | 'tool'; content: string }>,
+): ChunkWithTurns[] {
+  const chunks: ChunkWithTurns[] = [];
+  let current: Array<{ index: number; line: string }> = [];
   let sawUser = false;
 
   const flush = () => {
     if (current.length === 0) return;
-    chunks.push(current.join('\n'));
+    let at = 0;
+    const spans = current.map(({ index, line }, i) => {
+      const start = at + (i > 0 ? 1 : 0);
+      at = start + line.length;
+      return { index, start, end: at };
+    });
+    chunks.push({ text: current.map(({ line }) => line).join('\n'), turns: spans });
     current = [];
     sawUser = false;
   };
 
-  for (const turn of turns) {
+  turns.forEach((turn, index) => {
     const line = `${turn.role}: ${turn.content}`;
     if (turn.role === 'user') {
       // Starting a fresh user turn → flush the previous exchange.
       if (sawUser) flush();
-      current.push(line);
+      current.push({ index, line });
       sawUser = true;
     } else if (turn.role === 'assistant') {
-      current.push(line);
+      current.push({ index, line });
       // assistant reply closes a user→assistant pair — flush now so
       // the retrieval unit is exactly one exchange.
       flush();
     } else {
       // system / tool — stick to the in-flight chunk.
-      current.push(line);
+      current.push({ index, line });
     }
-  }
+  });
   flush();
   return chunks;
+}
+
+/**
+ * The embedding-safe pieces of a chunk's encoded text ({@link splitForEmbedding})
+ * and the dataset turns each piece holds. `encoded` is the text the ingest
+ * path encodes: the chunk's text after its prefixes (the session date, the
+ * session's context summary), so it ends with `chunk.text`. A piece holds
+ * each turn whose line it overlaps; a piece of prefix alone holds none.
+ */
+export function splitChunkWithTurns(
+  encoded: string,
+  chunk: ChunkWithTurns,
+): Array<{ piece: string; turns: number[] }> {
+  if (!encoded.endsWith(chunk.text)) {
+    throw new Error('splitChunkWithTurns: the encoded text must end with the chunk text');
+  }
+  const offset = encoded.length - chunk.text.length;
+  let at = 0;
+  return splitForEmbedding(encoded).map((piece) => {
+    const from = at - offset;
+    const to = at + piece.length - offset;
+    at += piece.length;
+    return {
+      piece,
+      turns: chunk.turns.filter((t) => t.start < to && t.end > from).map((t) => t.index),
+    };
+  });
 }
 
 function buildFullCognitivePrompt(
@@ -2885,18 +3015,23 @@ function buildFullCognitivePrompt(
   //   v6: rigid ROLE/FORMAT. -10pp weighted on LongMemEval.
   //   v7: two-branch abstention rule. Broke all three benchmarks.
   //
+  // v10: the excerpts begin with the session date as the dataset writes
+  //   it (`[2023/05/21 (Sun) 22:54]` on LongMemEval, LOCOMO's own form on
+  //   LOCOMO); v9 and earlier named it `[YYYY-MM-DD]`, a form no excerpt
+  //   used. Observe-mode excerpts carry no date line at all.
+  //
   // v5/v4/v8 backbone preserved:
-  //   - [YYYY-MM-DD] prefix canonical for dates
+  //   - the bracketed session-date prefix canonical for dates
   //   - Latest-wins on contradicting facts
   //   - Anti-abstention: commit on partial evidence
   //   - Temporal scratchpad for time-interval questions
   //   - Final line always "Answer: <...>"
   //   - v8 explicit abstention wording ("excerpts do not mention X")
   const header = [
-    'You answer questions from retrieved conversation excerpts. Every excerpt starts with [YYYY-MM-DD] — that is the session date and the only authoritative source for time ordering, intervals, and "how long ago / before / after" questions.',
-    'If facts conflict across excerpts (job, weight, approved amount, preferences), prefer the most recent [YYYY-MM-DD]. Earlier contradicting info is superseded; do not list both.',
+    'You answer questions from retrieved conversation excerpts. An excerpt that starts with a date in square brackets (written as the conversation records it, for example [2023/05/21 (Sun) 22:54]) starts with its session date — that is the only authoritative source for time ordering, intervals, and "how long ago / before / after" questions.',
+    'If facts conflict across excerpts (job, weight, approved amount, preferences), prefer the excerpt with the most recent session date. Earlier contradicting info is superseded; do not list both.',
     'For time-interval questions ("how many days since X", "how long ago was Y", "when did Z happen relative to now"), first write a short scratchpad on separate lines:',
-    '  Scratch: relevant session date(s) = [YYYY-MM-DD]',
+    '  Scratch: relevant session date(s) = <the bracketed session date(s)>',
     '  Scratch: interval = <days/weeks/months> between <date A> and <date B or "Question asked on" date>',
     'Then produce a single final line that begins literally with "Answer: " followed by the answer. For non-temporal questions, skip the scratchpad and emit the Answer line directly.',
     'Be specific: exact names, numbers, dates. Be concise: the answer itself is usually one or two sentences.',
