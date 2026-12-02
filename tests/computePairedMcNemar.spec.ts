@@ -224,6 +224,11 @@ describe('computePairedMcNemar', () => {
     expect(exactMcNemarPValue(1085, 1)).toBe(p);
   });
 
+  it('returns a p-value for a million discordant pairs a side, which no argument list holds', () => {
+    // b = c: the two-sided p-value is 1, capped.
+    expect(exactMcNemarPValue(1_000_000, 1_000_000)).toBe(1);
+  });
+
   it('leaves a case id a run holds twice out of the pairing, whatever the order of its rows, and reports it', () => {
     const a = build([
       { caseId: 'x', pass: 1 },

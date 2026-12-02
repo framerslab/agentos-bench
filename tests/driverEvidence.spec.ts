@@ -4,7 +4,8 @@
  * earlier or a refused one), with its framing read at the boundaries it was written at (the request body's JSON, the
  * agent's `<memory_recall>` block and the datamark of its items' text) and the question taken out of the question's own
  * message only; a store recall's candidates by the turn each trace was filed from, or by its session when the trace
- * holds no dataset turn; the GMI runtime's shown memories matched to the sides as they were filed; and the gold
+ * holds no dataset turn, read from the question's own recall and named in the request only for the lines the answering
+ * request carried; the GMI runtime's shown memories matched to the sides as they were filed; and the gold
  * sessions by their source when the request carried them.
  */
 import { describe, expect, it } from 'vitest';
@@ -18,7 +19,7 @@ import {
   storeRecallStages,
 } from '../src/drivers/evidence.js';
 import type { FiledTurn, SentSide } from '../src/drivers/filing.js';
-import { goldText } from '../src/drivers/storeProvider.js';
+import { goldText, storeProvider, type StoreMemory, type StoreRecall } from '../src/drivers/storeProvider.js';
 
 const ANSWER_TURN = 'I just unboxed my new Instant Pot and made rice in it tonight.';
 const QUESTION = 'What kitchen gadget did I buy before the Air Fryer?';
@@ -169,6 +170,56 @@ describe('storeRecallStages', () => {
     const stage = classifyEvidenceDelivery(gadget, { items: stages.selection });
     expect(stage.status).toBe('none');
     expect(stage.unknownItems).toBe(0);
+  });
+});
+
+describe("storeRecallStages at the question's own recall", () => {
+  const SISTER = 'My sister is visiting next weekend and staying for three nights with us.';
+  const store: StoreMemory = {
+    remember: async () => ({ id: 'unused' }),
+    recall: async () => [
+      { trace: { id: 't-gold', content: ANSWER_TURN, createdAt: Date.UTC(2023, 4, 21) }, score: 0.9 },
+      { trace: { id: 't-sister', content: SISTER, createdAt: Date.UTC(2023, 4, 22) }, score: 0.5 },
+    ],
+    readTrace: async () => ({ metadata: { speaker: 'user' } }),
+  };
+  const filedTurns = new Map<string, FiledTurn>([
+    ['t-gold', { sessionId: 's_gold', turnIndex: 0 }],
+    ['t-sister', { sessionId: 's_other', turnIndex: 0 }],
+  ]);
+
+  it("records no store stages when the question's recall did not complete, never an earlier turn's", async () => {
+    const recalls: StoreRecall[] = [];
+    const calls = { count: 0 };
+    const provider = storeProvider(store, { scopeId: 'case', recalls, calls });
+    // A filing turn's recall (call 0) completes; the question's (call 1) times out and records nothing.
+    await provider.getContext!('Thanks, the rice came out well.', { tokenBudget: 2000 });
+    expect(recalls).toHaveLength(1);
+    expect(storeRecallStages(recalls, filedTurns, {}, { call: 1, requestText: `${ANSWER_TURN}\n${SISTER}` })).toBeUndefined();
+    // Once the question's own recall is there, it is the one read.
+    await provider.getContext!(QUESTION, { tokenBudget: 2000 });
+    const stages = storeRecallStages(recalls, filedTurns, {}, { call: 1, requestText: `${ANSWER_TURN}\n${SISTER}` })!;
+    expect(stages.selection).toEqual([
+      { sessionId: 's_gold', turns: [0] },
+      { sessionId: 's_other', turns: [0] },
+    ]);
+  });
+
+  it('names a kept line in the request only when the answering request carried it', async () => {
+    const recalls: StoreRecall[] = [];
+    const calls = { count: 0 };
+    const provider = storeProvider(store, { scopeId: 'case', recalls, calls });
+    await provider.getContext!(QUESTION, { tokenBudget: 2000 });
+    expect(recalls[0]!.candidates.every((c) => c.kept)).toBe(true);
+    // The block as the request carried it, read back through its datamark: only the gold line survived.
+    const carried = readRecallFraming(
+      `<memory_recall>${JSON.stringify({ items: [{ speaker: 'user', when: '9 days ago', text: ANSWER_TURN.replace(/\s+/g, '^') }] })}</memory_recall>`,
+    );
+    const stages = storeRecallStages(recalls, filedTurns, {}, { call: 0, requestText: carried })!;
+    expect(stages.selection).toHaveLength(2);
+    expect(stages.request).toEqual([{ sessionId: 's_gold', turns: [0] }]);
+    // A request that carried no recall (the recall came back after the answer went out) names no kept line.
+    expect(storeRecallStages(recalls, filedTurns, {}, { call: 0, requestText: 'Answer the question.' })!.request).toEqual([]);
   });
 });
 
