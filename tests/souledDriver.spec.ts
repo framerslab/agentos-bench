@@ -237,13 +237,13 @@ describe('the souled-agent driver', () => {
         expect(coffee.metadata.ingest.writes).toEqual({ written: 4, skipped: 0, failed: 0 });
         expect(Object.values(coffee.metadata.filingMap).sort()).toEqual(['s0', 's0', 's1', 's1']);
 
-        // The question's request carries the answer turn.
-        expect(requestText(chat[0]!.body)).toContain('oat flat white');
         expect(requestText(chat[0]!.body)).toContain('Today is 2026-04-18');
         // The history was cleared after each haystack session: memory is the only source.
         expect(chat[0]!.body.messages.filter((m) => m.role === 'assistant')).toEqual([]);
 
         if (mode === 'gmi-memory') {
+          // The question's request carries the answer turn, in the GMI runtime's application note.
+          expect(requestText(chat[0]!.body)).toContain('oat flat white');
           // Cognitive memory's own capture names its candidates.
           expect(coffee.metadata.memoryRecall).not.toBeNull();
           expect(coffee.metadata.souledCandidates).toBe('memoryRecall');
