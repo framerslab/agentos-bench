@@ -27,13 +27,16 @@ import type { RunConfig } from '../src/core/IBenchmark.js';
 import { TURN_DATES_AGENTOS_VERSION } from '../src/drivers/constants.js';
 import { resetGmiDriver } from '../src/drivers/gmiDriver.js';
 import {
+  AT_SKEW_MS,
   TURN_STEP_MS,
   filedTurnAt,
   parseDatasetDate,
   parseTurnDates,
+  planTurnDates,
   turnDatesAgentosProblem,
   turnDatesOf,
 } from '../src/drivers/turnDates.js';
+import type { BenchCase } from '../src/core/IBenchmark.js';
 import { LongMemEvalJudge, LongMemEvalS, MockReader } from '../src/index.js';
 import { startOpenAiStub, type OpenAiStub } from './helpers/openaiStub.js';
 
@@ -52,6 +55,15 @@ describe('a dataset date', () => {
     // An offset it names is kept.
     ['2026-04-01T09:30:00+02:00', Date.UTC(2026, 3, 1, 7, 30)],
     ['2026-04-01T09:30:00-05:00', Date.UTC(2026, 3, 1, 14, 30)],
+    // An offset with no colon, and one of hours alone.
+    ['2026-04-01T09:30:00+0200', Date.UTC(2026, 3, 1, 7, 30)],
+    ['2026-04-01T09:30:00-0530', Date.UTC(2026, 3, 1, 15, 0)],
+    ['2026-04-01T09:30:00+02', Date.UTC(2026, 3, 1, 7, 30)],
+    // A fraction finer than a millisecond is cut to the millisecond it falls in: AgentOS takes whole milliseconds.
+    ['2026-04-01T09:30:15.250000Z', Date.UTC(2026, 3, 1, 9, 30, 15, 250)],
+    ['2026-04-01T09:30:15.2509Z', Date.UTC(2026, 3, 1, 9, 30, 15, 250)],
+    ['2026-04-01T09:30:15.999999Z', Date.UTC(2026, 3, 1, 9, 30, 15, 999)],
+    ['2026-04-01T09:30:15.5Z', Date.UTC(2026, 3, 1, 9, 30, 15, 500)],
     ['  2026-04-01  ', Date.UTC(2026, 3, 1)],
   ])('reads %j as UTC', (text, expected) => {
     expect(parseDatasetDate(text)).toBe(expected);
@@ -73,6 +85,10 @@ describe('a dataset date', () => {
     '2026-04-01T25:00',
     '2026-04-01 09:30',
     '20260401',
+    '2026-04-01T09:30:00+2',
+    '2026-04-01T09:30:00+02:0',
+    '2026-04-01T09:30:00+0260',
+    '2026-04-01T09:30:15.Z',
     // A time at or before the epoch is no turn's time: the library refuses one.
     '1970-01-01',
     '1969-12-31',
@@ -112,12 +128,97 @@ describe('--turn-dates', () => {
       // A release whose version cannot be read counts as older.
       expect(turnDatesAgentosProblem(mode, 'unknown')).toContain('--turn-dates off');
       expect(turnDatesAgentosProblem(mode, `${TURN_DATES_AGENTOS_VERSION}-rc.1`)).toContain('--turn-dates off');
+      // A pre-release of a later version may be cut from a checkout before the release that takes a turn's time.
+      expect(turnDatesAgentosProblem(mode, '0.22.0-dev.0')).toContain('--turn-dates off');
+      expect(turnDatesAgentosProblem(mode, '1.0.0-rc.1')).toContain('--turn-dates off');
+      expect(turnDatesAgentosProblem(mode, '0.22.0+build.5')).toBeNull();
       expect(turnDatesAgentosProblem(mode, TURN_DATES_AGENTOS_VERSION)).toBeNull();
       expect(turnDatesAgentosProblem(mode, '0.22.0')).toBeNull();
       expect(turnDatesAgentosProblem(mode, '1.0.0')).toBeNull();
     }
     expect(turnDatesAgentosProblem('off', OLDER_AGENTOS)).toBeNull();
     expect(turnDatesAgentosProblem('off', 'unknown')).toBeNull();
+  });
+});
+
+describe("a case's times, planned before it sends anything", () => {
+  const SESSION_AT = Date.UTC(2023, 4, 20, 2, 20);
+  const NOW = Date.UTC(2026, 3, 18, 12, 0);
+  /** One session of `userTurns` filed user turns at `date`, and a question at `question`. */
+  const caseOf = (date: string, userTurns: number, question?: string): BenchCase =>
+    ({
+      id: 'plan',
+      type: 'knowledge-update',
+      question: 'What is my coffee order now?',
+      expected: 'x',
+      ...(question === undefined ? {} : { questionDate: question }),
+      haystack: [
+        {
+          sessionId: 's0',
+          date,
+          turns: Array.from({ length: userTurns }, (_, k) => [
+            { role: 'user' as const, content: `Turn ${k}.` },
+            { role: 'assistant' as const, content: 'Noted.' },
+          ]).flat(),
+        },
+      ],
+    }) as BenchCase;
+
+  it("sends a session at its date and the question at its own when every filed turn lies before the question's", () => {
+    const plan = planTurnDates(caseOf('2023/05/20 (Sat) 02:20', 3, '2023/05/30 (Tue) 23:40'), 'all', NOW);
+    expect(plan.sessionAt).toEqual([SESSION_AT]);
+    expect(plan.questionAt).toBe(Date.UTC(2023, 4, 30, 23, 40));
+    expect(plan.record).toEqual({ mode: 'all', datedSessions: 1, undatedSessions: 0, question: 'dated', afterQuestion: 0, undated: false });
+  });
+
+  // 13 filed turns from 02:20, 10 seconds apart: the last goes at 02:22, after a question asked at 02:21.
+  it("marks the case undated when the 10-second step files a turn after the question's time", () => {
+    const plan = planTurnDates(caseOf('2023/05/20 (Sat) 02:20', 13, '2023/05/20 (Sat) 02:21'), 'all', NOW);
+    expect(filedTurnAt(SESSION_AT, 12)).toBe(Date.UTC(2023, 4, 20, 2, 22));
+    expect(plan.questionAt).toBe(Date.UTC(2023, 4, 20, 2, 21));
+    // Turns 7 to 12 (02:21:10 to 02:22:00) lie after the question.
+    expect(plan.record).toEqual({ mode: 'all', datedSessions: 1, undatedSessions: 0, question: 'dated', afterQuestion: 6, undated: true });
+    // Under filed the question goes with no time, so no turn lies after it.
+    expect(planTurnDates(caseOf('2023/05/20 (Sat) 02:20', 13, '2023/05/20 (Sat) 02:21'), 'filed', NOW).record).toEqual({
+      mode: 'filed',
+      datedSessions: 1,
+      undatedSessions: 0,
+      question: 'off',
+      afterQuestion: 0,
+      undated: false,
+    });
+  });
+
+  it('sends a session or a question more than a day after the wall clock with no time, as AgentOS would refuse it', () => {
+    // The wall clock is 2026-04-18 12:00 UTC: 2026-04-21 is three days ahead.
+    const ahead = planTurnDates(caseOf('2026-04-21', 2, '2026-04-21'), 'all', NOW);
+    expect(ahead.sessionAt).toEqual([undefined]);
+    expect(ahead.questionAt).toBeUndefined();
+    expect(ahead.record).toEqual({ mode: 'all', datedSessions: 0, undatedSessions: 1, question: 'undated', afterQuestion: 0, undated: true });
+    // A day ahead is the last time AgentOS takes.
+    const edge = NOW + AT_SKEW_MS;
+    expect(AT_SKEW_MS).toBe(86_400_000);
+    expect(planTurnDates(caseOf('2026-04-19T12:00:00Z', 1, '2026-04-19T12:00:00Z'), 'all', NOW).sessionAt).toEqual([edge]);
+    // A session whose start is within the day but whose last filed turn the step pushes past it goes with no time.
+    const pushed = planTurnDates(caseOf('2026-04-19T11:59:50Z', 3, '2026-04-18'), 'all', NOW);
+    expect(pushed.sessionAt).toEqual([undefined]);
+    expect(pushed.record.undatedSessions).toBe(1);
+    expect(pushed.record.undated).toBe(true);
+  });
+
+  it('marks a missing question date under filed too, and still sends the question with no time', () => {
+    for (const question of [undefined, '', 'the day after']) {
+      const plan = planTurnDates(caseOf('2023/05/20 (Sat) 02:20', 1, question), 'filed', NOW);
+      expect(plan.questionAt).toBeUndefined();
+      expect(plan.record).toEqual({ mode: 'filed', datedSessions: 1, undatedSessions: 0, question: 'off', afterQuestion: 0, undated: true });
+    }
+  });
+
+  it('plans no time under off', () => {
+    const plan = planTurnDates(caseOf('2023/05/20 (Sat) 02:20', 13, '2023/05/20 (Sat) 02:21'), 'off', NOW);
+    expect(plan.sessionAt).toEqual([undefined]);
+    expect(plan.questionAt).toBeUndefined();
+    expect(plan.record).toEqual({ mode: 'off', datedSessions: 0, undatedSessions: 0, question: 'off', afterQuestion: 0, undated: false });
   });
 });
 
@@ -232,6 +333,7 @@ describe('a dated mode on an older @framers/agentos', () => {
       datedSessions: 0,
       undatedSessions: 0,
       question: 'off',
+      afterQuestion: 0,
       undated: false,
     });
     expect(stub.chat).toHaveLength(1);

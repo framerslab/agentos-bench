@@ -4,7 +4,7 @@
  * filed through the agent's own session, only the question reaches the provider, and the case keeps
  * the turn's recall record.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, promises as fs, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -816,9 +816,6 @@ describe('run --driver gmi', () => {
   /** Every message of a request the stub received, as text. */
   const requestText = (seen: { body: { messages: Array<{ content: unknown }> } }): string =>
     seen.body.messages.map((m) => textOf(m.content)).join('\n');
-  /** The UTC calendar dates around now: a line filed and asked on the run's clock carries one of them. */
-  const todays = (): string[] => [new Date(Date.now() - 60_000), new Date(), new Date(Date.now() + 60_000)].map((d) => d.toISOString().slice(0, 10));
-
   it(
     "the question's memory block dates each filed line from its session's date, measured from the question's date",
     async () => {
@@ -832,17 +829,14 @@ describe('run --driver gmi', () => {
       expect(iso).toContain('16 days ago, 2026-04-02');
       expect(longMemEval).toContain('10 days ago, 2023-05-20');
       expect(longMemEval).toContain('9 days ago, 2023-05-21');
-      // Not the run's clock: a line filed and asked on it reads `just now` beside today's date.
-      for (const sent of [iso, longMemEval]) {
-        expect(sent).not.toContain('just now');
-        for (const today of todays()) expect(sent).not.toContain(`, ${today}`);
-      }
+      // Not the run's clock: a line filed and asked on it reads `just now`.
+      for (const sent of [iso, longMemEval]) expect(sent).not.toContain('just now');
       // The dates stay in the text as well.
       expect(iso).toContain('(Today is 2026-04-18.)');
       expect(longMemEval).toContain('(Today is 2023/05/30 (Tue) 23:40.)');
       for (const c of result.cases) {
         expect(c.metadata.driverVersion).toBe('gmi-driver/2');
-        expect(c.metadata.turnDates).toEqual({ mode: 'all', datedSessions: 2, undatedSessions: 0, question: 'dated', undated: false });
+        expect(c.metadata.turnDates).toEqual({ mode: 'all', datedSessions: 2, undatedSessions: 0, question: 'dated', afterQuestion: 0, undated: false });
       }
     },
     END_TO_END_TIMEOUT_MS,
@@ -851,31 +845,54 @@ describe('run --driver gmi', () => {
   it(
     "--turn-dates filed dates the filed lines and asks on the run's clock; --turn-dates off sends no time at all",
     async () => {
-      await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify([DATED_CASES[0]]));
-      await run('--turn-dates', 'filed');
-      const filed = await onlyRun();
-      expect(filed.config.turnDates).toBe('filed');
-      expect(filed.cases.map((c: { error?: string }) => c.error)).toEqual([undefined]);
-      // Filed at their sessions' dates, asked on the run's clock: many days old, each with its session's date.
-      const filedSent = requestText(stub.chat[0]!);
-      expect(filedSent).toMatch(/\d+ days ago, 2026-04-01/);
-      expect(filedSent).toMatch(/\d+ days ago, 2026-04-02/);
-      expect(filedSent).not.toContain('17 days ago, 2026-04-01');
-      expect(filed.cases[0].metadata.turnDates).toEqual({ mode: 'filed', datedSessions: 2, undatedSessions: 0, question: 'off', undated: false });
-      // The mode names the run's file, so no two modes share one.
-      expect(await fs.readdir(path.join(resultsDir, 'runs'))).toEqual([expect.stringMatching(/--gmi-turn-dates-filed\.json$/)]);
+      // The run's clock is held at 2026-04-20 12:00 UTC (only Date is faked; timers and I/O run as they do).
+      vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+      vi.setSystemTime(new Date(Date.UTC(2026, 3, 20, 12, 0)));
+      try {
+        await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify([DATED_CASES[0]]));
+        await run('--turn-dates', 'filed');
+        const filed = await onlyRun();
+        expect(filed.config.turnDates).toBe('filed');
+        expect(filed.cases.map((c: { error?: string }) => c.error)).toEqual([undefined]);
+        // Filed at their sessions' dates, asked on the run's clock: each age measured from 2026-04-20, beside its
+        // session's date.
+        const filedSent = requestText(stub.chat[0]!);
+        expect(filedSent).toContain('19 days ago, 2026-04-01');
+        expect(filedSent).toContain('18 days ago, 2026-04-02');
+        expect(filedSent).not.toContain('17 days ago');
+        expect(filed.cases[0].metadata.turnDates).toEqual({
+          mode: 'filed',
+          datedSessions: 2,
+          undatedSessions: 0,
+          question: 'off',
+          afterQuestion: 0,
+          undated: false,
+        });
+        // The mode names the run's file, so no two modes share one.
+        expect(await fs.readdir(path.join(resultsDir, 'runs'))).toEqual([expect.stringMatching(/--gmi-turn-dates-filed\.json$/)]);
 
-      await fs.rm(path.join(resultsDir, 'runs'), { recursive: true, force: true });
-      await run('--turn-dates', 'off');
-      const off = await onlyRun();
-      expect(off.cases.map((c: { error?: string }) => c.error)).toEqual([undefined]);
-      // Filed and asked on the run's clock: today's date, and none of the sessions' dates beside an age.
-      expect(stub.chat).toHaveLength(2);
-      const offSent = requestText(stub.chat[1]!);
-      expect(offSent).not.toMatch(/ago, 2026-04-0[12]/);
-      expect(todays().some((today) => offSent.includes(`, ${today}`))).toBe(true);
-      expect(off.cases[0].metadata.turnDates).toEqual({ mode: 'off', datedSessions: 0, undatedSessions: 0, question: 'off', undated: false });
-      expect(await fs.readdir(path.join(resultsDir, 'runs'))).toEqual([expect.stringMatching(/--gmi-turn-dates-off\.json$/)]);
+        await fs.rm(path.join(resultsDir, 'runs'), { recursive: true, force: true });
+        await run('--turn-dates', 'off');
+        const off = await onlyRun();
+        expect(off.cases.map((c: { error?: string }) => c.error)).toEqual([undefined]);
+        // Filed and asked on the run's clock: every line just now, on 2026-04-20, and no session's date beside an age.
+        expect(stub.chat).toHaveLength(2);
+        const offSent = requestText(stub.chat[1]!);
+        expect(offSent).toContain('just now, 2026-04-20');
+        expect(offSent).not.toMatch(/(ago|in \d+\w*), 2026-04-0[12]/);
+        expect(offSent).not.toMatch(/in \d+\w*, 2026-04-20/);
+        expect(off.cases[0].metadata.turnDates).toEqual({
+          mode: 'off',
+          datedSessions: 0,
+          undatedSessions: 0,
+          question: 'off',
+          afterQuestion: 0,
+          undated: false,
+        });
+        expect(await fs.readdir(path.join(resultsDir, 'runs'))).toEqual([expect.stringMatching(/--gmi-turn-dates-off\.json$/)]);
+      } finally {
+        vi.useRealTimers();
+      }
     },
     END_TO_END_TIMEOUT_MS,
   );
@@ -908,7 +925,7 @@ describe('run --driver gmi', () => {
       ],
     });
     /** Runs `c` through a driver agent that answers every turn and records each send's text and options. */
-    const sendsOf = async (c: BenchCase, turnDates?: 'all' | 'filed' | 'off') => {
+    const sendsOf = async (c: BenchCase, turnDates?: 'all' | 'filed' | 'off', forwardsAt: boolean | undefined = true) => {
       const sends: Array<{ text: string; options: unknown }> = [];
       const ctx = {
         config: resolveRunConfig({
@@ -928,6 +945,7 @@ describe('run --driver gmi', () => {
         driverVersion: 'test',
         embeds: false,
         usesStore: false,
+        ...(forwardsAt === undefined ? {} : { forwardsAt }),
         build: async () => ({
           session: () => ({
             send: async (text: string, ...options: unknown[]) => {
@@ -952,7 +970,7 @@ describe('run --driver gmi', () => {
         { text: '(Conversation of 2023/05/21 (Sun) 10:00)\nFourth.', options: { at: SECOND_SESSION_AT } },
         { text: '(Today is 2023/05/30 (Tue) 23:40.)\nWhen did I order?', options: { at: QUESTION_AT } },
       ]);
-      expect(turnDates).toEqual({ mode: 'all', datedSessions: 2, undatedSessions: 0, question: 'dated', undated: false });
+      expect(turnDates).toEqual({ mode: 'all', datedSessions: 2, undatedSessions: 0, question: 'dated', afterQuestion: 0, undated: false });
     });
 
     it('files a session whose date does not parse with no time, and marks the case undated', async () => {
@@ -964,10 +982,10 @@ describe('run --driver gmi', () => {
         undefined,
         { at: QUESTION_AT },
       ]);
-      expect(turnDates).toEqual({ mode: 'all', datedSessions: 1, undatedSessions: 1, question: 'dated', undated: true });
+      expect(turnDates).toEqual({ mode: 'all', datedSessions: 1, undatedSessions: 1, question: 'dated', afterQuestion: 0, undated: true });
       const blank = await sendsOf(steps({ first: '' }));
       expect(blank.sends.map((s) => s.options)).toEqual([undefined, undefined, undefined, { at: SECOND_SESSION_AT }, { at: QUESTION_AT }]);
-      expect(blank.turnDates).toEqual({ mode: 'all', datedSessions: 1, undatedSessions: 1, question: 'dated', undated: true });
+      expect(blank.turnDates).toEqual({ mode: 'all', datedSessions: 1, undatedSessions: 1, question: 'dated', afterQuestion: 0, undated: true });
     });
 
     it('asks a question whose date does not parse with no time, and marks the case undated', async () => {
@@ -975,7 +993,7 @@ describe('run --driver gmi', () => {
         const { sends, turnDates } = await sendsOf(steps({ question }));
         expect(sends.at(-1)!.options).toBeUndefined();
         expect(sends.slice(0, -1).every((s) => s.options !== undefined)).toBe(true);
-        expect(turnDates).toEqual({ mode: 'all', datedSessions: 2, undatedSessions: 0, question: 'undated', undated: true });
+        expect(turnDates).toEqual({ mode: 'all', datedSessions: 2, undatedSessions: 0, question: 'undated', afterQuestion: 0, undated: true });
       }
     });
 
@@ -989,15 +1007,55 @@ describe('run --driver gmi', () => {
         undefined,
       ]);
       expect(sends.at(-1)!.text).toBe('(Today is 2023/05/30 (Tue) 23:40.)\nWhen did I order?');
-      expect(turnDates).toEqual({ mode: 'filed', datedSessions: 2, undatedSessions: 0, question: 'off', undated: false });
+      expect(turnDates).toEqual({ mode: 'filed', datedSessions: 2, undatedSessions: 0, question: 'off', afterQuestion: 0, undated: false });
       // An unparseable session still marks the case under filed; the question's date is not read.
       expect((await sendsOf(steps({ second: 'sometime in May', question: undefined }), 'filed')).turnDates).toEqual({
         mode: 'filed',
         datedSessions: 1,
         undatedSessions: 1,
         question: 'off',
+        afterQuestion: 0,
         undated: true,
       });
+    });
+
+    it("counts the filed turns that lie after the question's time, and marks the case undated", async () => {
+      // 02:21 to 02:21:20, then a question at 02:21:10: the third turn lies after it.
+      const c = steps({ question: '2023-05-20T02:21:10Z' });
+      const { sends, turnDates } = await sendsOf(c);
+      expect(sends.map((s) => s.options)).toEqual([
+        { at: SESSION_AT },
+        { at: SESSION_AT + 10_000 },
+        { at: SESSION_AT + 20_000 },
+        { at: SECOND_SESSION_AT },
+        { at: SESSION_AT + 10_000 },
+      ]);
+      // The second session (2023-05-21) lies after the question too.
+      expect(turnDates).toEqual({ mode: 'all', datedSessions: 2, undatedSessions: 0, question: 'dated', afterQuestion: 2, undated: true });
+    });
+
+    it('sends a session or a question more than a day after the wall clock with no time, and marks the case undated', async () => {
+      const ahead = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+      const { sends, turnDates } = await sendsOf(steps({ second: ahead, question: ahead }));
+      expect(sends.map((s) => s.options)).toEqual([{ at: SESSION_AT }, { at: SESSION_AT + 10_000 }, { at: SESSION_AT + 20_000 }, undefined, undefined]);
+      expect(turnDates).toEqual({ mode: 'all', datedSessions: 1, undatedSessions: 1, question: 'undated', afterQuestion: 0, undated: true });
+    });
+
+    it('--turn-dates filed marks a question whose date does not parse, and still sends it with no time', async () => {
+      const { sends, turnDates } = await sendsOf(steps({ question: undefined }), 'filed');
+      expect(sends.at(-1)!.options).toBeUndefined();
+      expect(turnDates).toEqual({ mode: 'filed', datedSessions: 2, undatedSessions: 0, question: 'off', afterQuestion: 0, undated: true });
+    });
+
+    it('a driver whose agent has not said it forwards a turn\'s time keeps sending none, and a dated mode named for it is refused', async () => {
+      const { sends, turnDates } = await sendsOf(steps(), undefined, undefined);
+      expect(sends.map((s) => s.options)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+      expect(turnDates).toEqual({ mode: 'off', datedSessions: 0, undatedSessions: 0, question: 'off', afterQuestion: 0, undated: false });
+      for (const mode of ['all', 'filed'] as const) {
+        await expect(sendsOf(steps(), mode, undefined)).rejects.toThrow(/forwardsAt/);
+        await expect(sendsOf(steps(), mode, false)).rejects.toThrow(/forwardsAt/);
+      }
+      expect((await sendsOf(steps(), 'off', false)).turnDates).toEqual(expect.objectContaining({ mode: 'off' }));
     });
 
     it('--turn-dates off sends every turn as before, with no time', async () => {
@@ -1010,7 +1068,7 @@ describe('run --driver gmi', () => {
         '(Conversation of sometime in May)\nFourth.',
         '(Today is 2023/05/30 (Tue) 23:40.)\nWhen did I order?',
       ]);
-      expect(turnDates).toEqual({ mode: 'off', datedSessions: 0, undatedSessions: 0, question: 'off', undated: false });
+      expect(turnDates).toEqual({ mode: 'off', datedSessions: 0, undatedSessions: 0, question: 'off', afterQuestion: 0, undated: false });
     });
   });
 });

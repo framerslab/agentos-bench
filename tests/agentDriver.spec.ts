@@ -200,10 +200,34 @@ describe('the agent driver and the kinds rows', () => {
   }, TIMEOUT);
 
   it("K1m: the store files each turn at its session's date and dates each recalled line from the question's date", async () => {
+    // A knowledge update over two sessions, every filed line sharing the question's words, so the question's recall
+    // brings back a line of each.
+    const update = {
+      question_id: 'update-1',
+      question_type: 'knowledge-update',
+      question: 'What is my coffee order?',
+      answer: 'a cortado',
+      question_date: '2026-04-18',
+      answer_session_ids: ['s1'],
+      haystack_sessions: [
+        [
+          { role: 'user', content: 'My coffee order is an oat flat white.' },
+          { role: 'assistant', content: 'Noted, your coffee order is an oat flat white.' },
+        ],
+        [
+          { role: 'user', content: 'My coffee order is a cortado now.' },
+          { role: 'assistant', content: 'Noted, your coffee order is a cortado now.' },
+        ],
+      ],
+      haystack_dates: ['2026-04-01', '2026-04-02'],
+      haystack_session_ids: ['s0', 's1'],
+    };
+    await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify([update, CASES[1]]));
     const { value: { run }, chat } = await during(() => row('K1m', '--driver', 'agent', '--agent-memory', 'on'));
     expect(run.cases.map((c: { error?: string }) => c.error)).toEqual([undefined, undefined]);
     const items = recallItems(chat[0]!.body);
-    // Filed on 2026-04-01, asked on 2026-04-18: never the run's clock.
+    // Filed on 2026-04-01 and 2026-04-02, asked on 2026-04-18: never the run's clock. A line of each session, each
+    // with its own session's age and date.
     expect(items).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -211,17 +235,27 @@ describe('the agent driver and the kinds rows', () => {
           when: '17 days ago, 2026-04-01',
           text: '(Conversation of 2026-04-01) My coffee order is an oat flat white.',
         }),
+        expect.objectContaining({
+          speaker: 'user',
+          when: '16 days ago, 2026-04-02',
+          text: '(Conversation of 2026-04-02) My coffee order is a cortado now.',
+        }),
       ]),
     );
-    for (const item of items) expect(item.when).toMatch(/^1[67] days ago, 2026-04-0[12]$/);
+    for (const item of items) {
+      const session = /oat flat white/.test(item.text) ? '17 days ago, 2026-04-01' : /cortado/.test(item.text) ? '16 days ago, 2026-04-02' : undefined;
+      expect(session, item.text).toBeDefined();
+      expect(item.when, item.text).toBe(session);
+    }
     for (const item of recallItems(chat[1]!.body)) expect(item.when).toBe('15 days ago, 2026-04-03');
     for (const c of run.cases) {
       expect(c.metadata.driverVersion).toBe('agent-driver/2');
       expect(c.metadata.turnDates).toEqual({
         mode: 'all',
-        datedSessions: c.caseId === 'kind-1' ? 2 : 1,
+        datedSessions: c.caseId === 'update-1' ? 2 : 1,
         undatedSessions: 0,
         question: 'dated',
+        afterQuestion: 0,
         undated: false,
       });
     }
@@ -296,6 +330,37 @@ describe('the agent driver and the kinds rows', () => {
       expect(recallItems(f.chat[i]!.body).map((item) => item.raw)).toEqual([datamarked(block)]);
       expect(f.value.run.cases[i].metadata.frozenBlockChars).toBe(block.length);
     }
+  }, TIMEOUT);
+
+  it("F carries its block's dating: a block from an undated or other-mode run marks the case undated", async () => {
+    // The source's own dating, case by case; a run file made before the drivers dated their turns has none, and its
+    // blocks were dated on its run's clock.
+    const k2m = await row('K2m-off', '--driver', 'gmi', '--agent-memory', 'on', '--keep-prompts', '--turn-dates', 'off');
+    const f = await row('F-off', '--driver', 'agent', '--agent-memory', 'frozen', '--frozen-from', k2m.file);
+    expect(f.run.cases.map((c: { error?: string }) => c.error)).toEqual([undefined, undefined]);
+    for (const c of f.run.cases) {
+      expect(c.metadata.frozenTurnDates).toEqual(expect.objectContaining({ mode: 'off', undated: false }));
+      expect(c.metadata.turnDates).toEqual(expect.objectContaining({ mode: 'all', question: 'dated', undated: true }));
+    }
+    const legacy = path.join(tmp, 'legacy.json');
+    const source = JSON.parse(await fs.readFile(k2m.file, 'utf8'));
+    for (const c of source.cases) delete c.metadata.turnDates;
+    await fs.writeFile(legacy, JSON.stringify(source));
+    const fromLegacy = await row('F-legacy', '--driver', 'agent', '--agent-memory', 'frozen', '--frozen-from', legacy);
+    for (const c of fromLegacy.run.cases) {
+      expect(c.metadata.frozenTurnDates).toEqual(expect.objectContaining({ mode: 'off' }));
+      expect(c.metadata.turnDates.undated).toBe(true);
+    }
+    // A block from a run dated as this one is: the case stays dated.
+    const dated = await row('K2m-all', '--driver', 'gmi', '--agent-memory', 'on', '--keep-prompts');
+    const fromDated = await row('F-all', '--driver', 'agent', '--agent-memory', 'frozen', '--frozen-from', dated.file);
+    for (const c of fromDated.run.cases) {
+      expect(c.metadata.frozenTurnDates).toEqual(expect.objectContaining({ mode: 'all', undated: false }));
+      expect(c.metadata.turnDates).toEqual(expect.objectContaining({ mode: 'all', undated: false }));
+    }
+    // Under off the run is not a dated read, whatever its block's dating.
+    const offTarget = await row('F-target-off', '--driver', 'agent', '--agent-memory', 'frozen', '--frozen-from', dated.file, '--turn-dates', 'off');
+    for (const c of offTarget.run.cases) expect(c.metadata.turnDates).toEqual(expect.objectContaining({ mode: 'off', undated: false }));
   }, TIMEOUT);
 
   it('F refuses a case the K2m run kept no request for, and a run file of another driver', async () => {

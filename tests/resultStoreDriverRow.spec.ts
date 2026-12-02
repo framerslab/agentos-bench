@@ -151,4 +151,59 @@ describe('a driver run in the summary', () => {
     expect(Object.keys(latest)).toEqual(['longmemeval-s|gpt-4o|full-cognitive|observe']);
     expect(latest['longmemeval-s|gpt-4o|full-cognitive|observe']!.accuracy).toBe(1);
   });
+
+  // A driver row saved before the drivers dated their turns was answered with no time on any turn: it is the
+  // `--turn-dates off` row, and keeps its place beside a dated run's rather than sharing its key.
+  it('reads a driver row saved before --turn-dates as the off row, and keeps it beside a dated run', async () => {
+    const legacyKey = 'longmemeval-s|gpt-4o|full-cognitive|observe|gmi';
+    const offKey = 'longmemeval-s|gpt-4o|full-cognitive|observe|gmi-turn-dates-off';
+    const benchKey = 'longmemeval-s|gpt-4o|full-cognitive|observe';
+    const entry = (driver: string | undefined, totalCases: number, runFile: string) => ({
+      runFile,
+      benchmarkId: 'longmemeval-s',
+      benchmarkVersion: '1.0.0',
+      reader: 'gpt-4o',
+      memoryMode: 'full-cognitive',
+      replayMode: 'observe',
+      ...(driver ? { driver } : {}),
+      totalCases,
+      accuracy: 0.4,
+      avgScore: 0.4,
+      avgLatencyMs: 100,
+      totalUsd: 0,
+      costPerCorrect: 0,
+      startedAt: '2026-11-01T10:00:00.000Z',
+    });
+    await fs.writeFile(
+      path.join(tmp, 'summary.json'),
+      JSON.stringify({
+        updatedAt: '2026-11-01T10:00:00.000Z',
+        latest: {
+          [legacyKey]: entry('gmi', 500, 'runs/legacy--gmi.json'),
+          [benchKey]: entry(undefined, 500, 'runs/legacy.json'),
+        },
+      }),
+    );
+    const store = new ResultStore(tmp);
+    // Read as the off row before anything is saved.
+    const before = await store.readSummary();
+    expect(Object.keys(before.latest).sort()).toEqual([benchKey, offKey]);
+    expect(before.latest[offKey]).toEqual({ ...entry('gmi-turn-dates-off', 500, 'runs/legacy--gmi.json'), turnDates: 'off' });
+    expect(before.latest[benchKey]).toEqual(entry(undefined, 500, 'runs/legacy.json'));
+
+    // A dated run with fewer cases takes the row its label names, and the 500-case off row stays.
+    await store.save(buildResult(DRIVER, 1, '2026-11-02T10:00:00.000Z'), 'external');
+    const { latest } = await store.readSummary();
+    expect(Object.keys(latest).sort()).toEqual([benchKey, legacyKey, offKey]);
+    expect(latest[legacyKey]!.accuracy).toBe(1);
+    expect(latest[legacyKey]!.driver).toBe('gmi');
+    expect(latest[legacyKey]!.turnDates).toBe('all');
+    expect(latest[offKey]!.totalCases).toBe(500);
+    expect(latest[offKey]!.runFile).toBe('runs/legacy--gmi.json');
+    expect(latest[offKey]!.turnDates).toBe('off');
+
+    // An off run of fewer cases does not replace the larger off row, as any row's N guard holds.
+    await store.save(buildResult({ ...DRIVER, turnDates: 'off' }, 0, '2026-11-03T10:00:00.000Z'), 'external');
+    expect((await store.readSummary()).latest[offKey]!.totalCases).toBe(500);
+  });
 });
