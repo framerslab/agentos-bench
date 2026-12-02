@@ -31,7 +31,7 @@ import { Cache } from './Cache.js';
 import { CostTracker } from './CostTracker.js';
 import { DEFAULT_SMALL_MODEL, UNTAGGED_CACHE_MODEL } from './defaultModels.js';
 import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION, SOULED_DRIVER_VERSION } from '../drivers/constants.js';
-import { AGENT_MEMORY_MODES, SOULED_MODES, agentMemoryOf, namedStoreRecallLimit, souledModeOf } from '../drivers/agentMemory.js';
+import { AGENT_MEMORY_MODES, SOULED_MODES, agentMemoryOf, namedStoreRecallLimit, souledAgentosProblem, souledModeOf } from '../drivers/agentMemory.js';
 import { TURN_DATES_MODES, turnDatesAgentosProblem, turnDatesOf } from '../drivers/turnDates.js';
 import { MEMORY_FRAMINGS, memoryFramingOf } from '../drivers/memoryFraming.js';
 import { WIRE_MEMORY_VERSION } from '../drivers/wireMemory.js';
@@ -1232,6 +1232,11 @@ export class BenchmarkRunner {
       }
       if (config.souledMode !== undefined && !SOULED_MODES.includes(config.souledMode)) {
         throw new Error(`--souled-mode must be 'legacy' | 'gmi' | 'gmi-memory', got '${String(config.souledMode)}'`);
+      }
+      // A release older than the souledAgent() the driver was written against builds another agent under the label.
+      if (config.driver === 'souled') {
+        const releaseProblem = souledAgentosProblem();
+        if (releaseProblem) throw new Error(`--driver souled: ${releaseProblem}`);
       }
       // Cognitive memory's recall settings act on --driver gmi's memory alone; a souled row is the library's.
       if (config.driver === 'souled' && config.gmiRecall !== undefined && Object.keys(config.gmiRecall).length > 0) {

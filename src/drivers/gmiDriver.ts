@@ -82,10 +82,14 @@ export function gmiRecallCapture(installed: string = AGENTOS_VERSION): 'metadata
  * (`rerank`) as `memory.recall` takes them. A field the run leaves unset is not passed, so the library's default
  * applies.
  */
-export function gmiMemoryOption(config: Pick<RunConfig, 'gmiRecall' | 'embedderModel'>, storePath?: string): MemoryOption {
+export function gmiMemoryOption(
+  config: Pick<RunConfig, 'gmiRecall' | 'embedderModel'>,
+  storePath?: string,
+  label = '--driver gmi',
+): MemoryOption {
   const recall = config.gmiRecall ?? {};
   return {
-    embedding: { provider: 'openai', model: embedderModelOf(config) },
+    embedding: { provider: 'openai', model: embedderModelOf(config, label) },
     recall: {
       capture: gmiRecallCapture(),
       ...(recall.budgetTokens !== undefined ? { budget: { totalTokens: recall.budgetTokens } } : {}),
@@ -247,11 +251,29 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
   if (mode !== 'off' && replayed && (replayed.mode !== mode || replayed.undated)) turnDates.undated = true;
   let question = '';
   let a: DriverAgent | undefined;
+  // Whether the case itself failed: a close() that rejects after it never takes the place of its error.
+  let failed = false;
   try {
-    a = await spec.build({ key, baseUrl: proxy.url, storePath });
+    try {
+      a = await spec.build({ key, baseUrl: proxy.url, storePath });
+    } catch (err: unknown) {
+      // A build depends on the run's settings alone (the reader, the memory option, the scratch folder, the installed
+      // release), never on the case, so every later case would fail the same way: the run's setup.
+      if (err instanceof SetupFaultError) throw err;
+      const name = (err as { name?: unknown } | null)?.name;
+      throw new SetupFaultError(`${label}: the case's agent could not be built (${typeof name === 'string' ? name : 'error'})`, { cause: err });
+    }
     // One session per case, under one user: every line it files stays in scope for the question.
     const session = a.session(key, { userId: key });
     await fileHaystack(c, session, script, ingest, filingMap, plan.sessionAt, filedTurns, sent);
+    // A side the memory failed to write leaves the haystack short of it: the question is not asked, so the case is
+    // never scored on a haystack missing its evidence. The case fails, and a later attempt files it again.
+    if (ingest.writes.failed > 0) {
+      const n = ingest.writes.failed;
+      throw new Error(
+        `${label}: ${n} filed side${n === 1 ? '' : 's'} of the haystack failed to write to the agent's memory; the question was not asked`,
+      );
+    }
 
     script.forward();
     const asked = Date.now();
@@ -320,6 +342,7 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
       },
     };
   } catch (err: unknown) {
+    failed = true;
     // A failed case whose forwarded requests the provider refused for the key or the organisation is a setup fault.
     throw replayRefusalFault(script.refusals()) ?? err;
   } finally {
@@ -336,6 +359,9 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     }
     try {
       await a?.close();
+    } catch (closeErr: unknown) {
+      // A case that answered fails on its close(); a case that failed keeps its own error.
+      if (!failed) throw closeErr;
     } finally {
       script.done();
       await spec.done?.();

@@ -6,6 +6,8 @@
  */
 import type { MemoryFraming } from './memoryFraming.js';
 import { STORE_RECALL_LIMIT } from './storeProvider.js';
+import { AGENTOS_VERSION, SOULED_AGENTOS_VERSION } from './constants.js';
+import { atLeastRelease } from './turnDates.js';
 
 /**
  * The recall limit a run names apart from the store's own: the one given, unless it is the store's own limit (8), which
@@ -56,6 +58,19 @@ export function parseSouledMode(value: string): SouledMode {
     throw new Error(`--souled-mode must be 'legacy' | 'gmi' | 'gmi-memory', got '${value}'`);
   }
   return value as SouledMode;
+}
+
+/**
+ * Why `--driver souled` cannot run on the installed release, or null: a release older than {@link SOULED_AGENTOS_VERSION}
+ * would build another agent than the row names (0.19.3's `souledAgent()` takes no `runtime` and hands its options to
+ * `agent()`).
+ */
+export function souledAgentosProblem(installed: string = AGENTOS_VERSION): string | null {
+  if (atLeastRelease(installed, SOULED_AGENTOS_VERSION)) return null;
+  return (
+    `the souled driver builds souledAgent() as @framers/agentos ${SOULED_AGENTOS_VERSION} or newer does; ` +
+    `the installed release is ${installed}. Install ${SOULED_AGENTOS_VERSION} or newer`
+  );
 }
 
 /** The mode a souled run answers as: the one given, else `gmi`, `souledAgent()`'s own runtime with cognitive memory off. */

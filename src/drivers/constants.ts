@@ -38,6 +38,13 @@ export const AGENTOS_VERSION: string = (() => {
  */
 export const TURN_DATES_AGENTOS_VERSION = '0.21.7';
 
+/**
+ * The first `@framers/agentos` release whose `souledAgent()` the souled driver was written against: it takes `runtime`
+ * and `compile`, files through the soul's store on both runtimes, and exports `./api/souledAgent`. An older release
+ * builds another agent under the same row's label, so `--driver souled` is refused on one, whatever `--turn-dates`.
+ */
+export const SOULED_AGENTOS_VERSION = '0.21.7';
+
 /** The system instructions of the agent that answers each case, under every driver (a souled agent's SOUL.md body). */
 export const GMI_DRIVER_INSTRUCTIONS =
   'You are an assistant with a memory of earlier conversations with this user. Answer the question from what you remember of them, in one or two sentences. If your memory does not hold the answer, say that you do not know.';

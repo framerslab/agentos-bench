@@ -15,13 +15,15 @@
  * Every mode names its runtime, so a release that moves `souledAgent()`'s default does not move a row. The wiki is
  * never compiled (`compile: false`): close() makes no model call. The haystack is filed through the agent's session as
  * under the other drivers (filing.ts), through `runDriverCase`. A soul that does not load makes `souledAgent()` build a
- * plain agent in its place: the case is then a setup fault, never scored as souled.
+ * plain agent in its place: the case is then a setup fault, never scored as souled. So is any other failure to build
+ * the agent (the workspace, the import, an option `souledAgent()` refuses): the build depends on the run alone.
+ * `@framers/agentos` 0.21.7 or newer is required (`souledAgentosProblem`).
  */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { BenchCase, BenchContext, CaseRun } from '../core/IBenchmark.js';
 import { SetupFaultError } from '../core/setupFault.js';
-import { souledModeOf, type SouledMode } from './agentMemory.js';
+import { souledAgentosProblem, souledModeOf, type SouledMode } from './agentMemory.js';
 import { GMI_DRIVER_INSTRUCTIONS, SOULED_DRIVER_VERSION } from './constants.js';
 import { gmiRecallStages } from './evidence.js';
 import { gmiMemoryOption, runDriverCase, type DriverAgent } from './gmiDriver.js';
@@ -58,7 +60,10 @@ export async function runSouledCase(c: BenchCase, ctx: BenchContext): Promise<Ca
   const runtime = SOULED_RUNTIME[mode];
   const memoryOn = mode === 'gmi-memory';
   // The memory option, read before the case takes a key: a refused embedder fails the case before anything is sent.
-  const memory = memoryOn ? gmiMemoryOption({ embedderModel: ctx.config.embedderModel }) : undefined;
+  // A release older than the souledAgent() the driver was written against is refused before anything is made.
+  const releaseProblem = souledAgentosProblem();
+  if (releaseProblem) throw new Error(`--driver souled: ${releaseProblem}`);
+  const memory = memoryOn ? gmiMemoryOption({ embedderModel: ctx.config.embedderModel }, undefined, '--driver souled') : undefined;
   let workspace: string | undefined;
   let candidates: SouledCandidates = 'not resolved';
 
