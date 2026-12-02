@@ -90,6 +90,8 @@ describe("the agent driver's memory controls", () => {
   let dataDir: string;
   let resultsDir: string;
   let stub: OpenAiStub;
+  /** Chat requests the stub fails with a 500 before it answers again, as a provider's passing error. */
+  let failures = 0;
   const saved: Record<string, string | undefined> = {};
 
   const cli = (...args: string[]) =>
@@ -146,7 +148,14 @@ describe("the agent driver's memory controls", () => {
     resultsDir = path.join(tmp, 'results');
     await fs.mkdir(path.join(dataDir, 'longmemeval'), { recursive: true });
     await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify(CASES));
-    stub = await startOpenAiStub(() => 'An oat flat white.');
+    failures = 0;
+    stub = await startOpenAiStub(() => 'An oat flat white.', {
+      error: () => {
+        if (failures === 0) return undefined;
+        failures -= 1;
+        return { status: 500, code: 'server_error', message: 'The server had an error.' };
+      },
+    });
     for (const name of ['OPENAI_API_KEY', 'OPENAI_BASE_URL']) saved[name] = process.env[name];
     process.env.OPENAI_API_KEY = 'stub-upstream-key';
     process.env.OPENAI_BASE_URL = stub.url;
@@ -203,6 +212,25 @@ describe("the agent driver's memory controls", () => {
     const again = await row('K1m-strip-again', '--driver', 'agent', '--agent-memory', 'on', '--memory-framing', 'strip-datamark');
     expect(again.chat).toEqual([]);
     expect(again.run.cases[0].answerFrom).toBe('cache');
+  }, TIMEOUT);
+
+  it('strip-datamark records the blocks and marks of the request that answered, not of every attempt', async () => {
+    // The question's first attempt fails and the agent sends it again: two forwarded requests, one block answered.
+    failures = 1;
+    const stripped = await row('K1m-strip-retry', '--driver', 'agent', '--agent-memory', 'on', '--memory-framing', 'strip-datamark');
+    expect(failures).toBe(0);
+    expect(stripped.chat).toHaveLength(2);
+    expect(stripped.chat[1]!.raw).toBe(stripped.chat[0]!.raw);
+    expect(stripped.run.cases[0].error).toBeUndefined();
+    expect(stripped.run.cases[0].metadata.forwardedRequests).toBe(2);
+    const production = await row('K1m', '--driver', 'agent', '--agent-memory', 'on');
+    const sentProduction = production.chat[0]!.raw;
+    const sentStripped = stripped.chat[1]!.raw;
+    expect(sentStripped.length).toBe(sentProduction.length);
+    let changed = 0;
+    for (let i = 0; i < sentProduction.length; i += 1) if (sentProduction.charAt(i) !== sentStripped.charAt(i)) changed += 1;
+    expect(changed).toBeGreaterThan(10);
+    expect(stripped.run.cases[0].metadata.memoryFraming).toEqual({ mode: 'strip-datamark', strippedBlocks: 1, strippedMarks: changed });
   }, TIMEOUT);
 
   it('strip-datamark sends the gold sessions with spaces where production sends marks', async () => {
@@ -270,6 +298,10 @@ describe("the agent driver's memory controls", () => {
     // The GMI runtime's note, its frame line included
     const note = gmi.chat[0]!.body.messages.flatMap((m) => (m.role === 'user' ? textParts(m.content) : [])).find((part) => part.startsWith(NOTE_FRAME));
     expect(note).toBeDefined();
+    // The question is a part of its own, never counted with the note
+    expect(note).not.toContain('What is my coffee order?');
+    const userParts = gmi.chat[0]!.body.messages.flatMap((m) => (m.role === 'user' ? textParts(m.content) : []));
+    expect(userParts.filter((part) => part.includes('What is my coffee order?') && !part.startsWith(NOTE_FRAME))).toHaveLength(1);
     expect(gmi.run.cases[0].metadata.wireMemory).toEqual({ encoding: 'o200k_base', blocks: 1, chars: note!.length, tokens: tokens(note!) });
   }, TIMEOUT);
 
@@ -292,6 +324,14 @@ describe("the agent driver's memory controls", () => {
     );
     expect((await refused('--driver', 'agent', '--agent-memory', 'on', '--store-recall-limit', '0')).errors).toMatch(/positive integer/);
     expect((await refused('--driver', 'agent', '--agent-memory', 'on', '--agent-memory-budget', '0')).errors).toMatch(/positive integer/);
+    // A value that is not a whole number written in digits is refused, never read by its numeric prefix
+    for (const flag of ['--store-recall-limit', '--agent-memory-budget']) {
+      for (const value of ['6e3', '2.5', '08x']) {
+        expect((await refused('--driver', 'agent', '--agent-memory', 'on', flag, value)).errors).toContain(
+          `${flag} must be a positive integer (>= 1), got '${value}'`,
+        );
+      }
+    }
     expect((await refused('--driver', 'agent', '--agent-memory', 'on', '--memory-framing', 'plain')).errors).toMatch(
       /--memory-framing must be 'production' \| 'strip-datamark'/,
     );

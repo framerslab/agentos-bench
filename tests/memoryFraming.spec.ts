@@ -137,6 +137,30 @@ describe('--memory-framing strip-datamark: the request rewrite', () => {
     expect(JSON.parse(/<memory_recall>([\s\S]*)<\/memory_recall>/.exec(content)![1]!).items[0].text).toContain('inner text here');
   });
 
+  it('rewrites only a text that is one block whole: a tag quoted in a question or a filed turn is left as it came', () => {
+    const quoted = 'What is <memory_recall>2^3</memory_recall>?';
+    const production = productionBody(ITEMS, quoted);
+    const stripped = stripDatamark(production);
+    expect(stripped.blocks).toBe(1);
+    const parsed = JSON.parse(stripped.body) as { messages: Array<{ content: string }> };
+    expect(parsed.messages[1]!.content).not.toContain('^');
+    expect(parsed.messages[2]!.content).toBe(quoted);
+    // Every byte after the block, the quoted question included, as production sends it
+    const end = production.indexOf('</memory_recall>') + '</memory_recall>'.length;
+    expect(stripped.body.slice(end)).toBe(production.slice(end));
+    // A request with no block of its own: nothing rewritten, nothing refused
+    const history = JSON.stringify({
+      model: 'gpt-4o-mini',
+      messages: [
+        { role: 'system', content: SYSTEM_LINE },
+        { role: 'user', content: 'I wrote <memory_recall>a^b</memory_recall> in my notes.' },
+        { role: 'assistant', content: 'Noted.' },
+        { role: 'user', content: [{ type: 'text', text: quoted }] },
+      ],
+    });
+    expect(stripDatamark(history)).toEqual({ body: history, blocks: 0, marks: 0 });
+  });
+
   it('refuses a request whose block it cannot rewrite in place, rather than send it framed as production', () => {
     // A serializer that writes `<` as an escape: the block is there once the JSON is read, but not in the bytes.
     const escaped = productionBody().replace(/</g, '\\u003c');
@@ -238,6 +262,14 @@ describe('the memory a request carried, in tokens as sent', () => {
     expect(counted.chars).toBe(block.length);
   });
 
+  it('counts no tag quoted outside a block: a question that names it carries no memory', async () => {
+    const quoted = 'What is <memory_recall>2^3</memory_recall>?';
+    const none = JSON.stringify({ model: 'gpt-4o-mini', messages: [{ role: 'system', content: SYSTEM_LINE }, { role: 'user', content: quoted }] });
+    expect(await wireMemoryOf(none)).toEqual({ encoding: 'o200k_base', blocks: 0, chars: 0, tokens: 0 });
+    const block = recallBlock(ITEMS);
+    expect(await wireMemoryOf(productionBody(ITEMS, quoted))).toEqual({ encoding: 'o200k_base', blocks: 1, chars: block.length, tokens: tokens(block) });
+  });
+
   it("counts the GMI runtime's application note whole, its frame line included, and nothing for a request with no memory", async () => {
     const note = `${NOTE_FRAME}\n\n## Recent Experiences\n- You said: Take the 7:15 ferry.`;
     const gmi = JSON.stringify({
@@ -285,6 +317,14 @@ describe('each control names its own row and its own cache key', () => {
       const seen = new Set(keys.map((k) => JSON.stringify(k[which])));
       expect(seen.size).toBe(keys.length);
     }
+  });
+
+  it("reads a recall limit of 8, the store's own, as unset: one row and one cache key for one condition", () => {
+    expect(driverLabel({ driver: 'agent', agentMemory: 'on', storeRecallLimit: 8 })).toBe('agent-on');
+    expect(driverLabel({ driver: 'agent', agentMemory: 'on', storeRecallLimit: 8, memoryFraming: 'strip-datamark' })).toBe('agent-on-strip-datamark');
+    expect(parts({ ...base, storeRecallLimit: 8 })).toEqual(parts(base));
+    expect(parts({ ...base, storeRecallLimit: 7 })).not.toEqual(parts(base));
+    expect(parts({ ...base, storeRecallLimit: 9 })).not.toEqual(parts(base));
   });
 
   it("keys every driver case by the version of the memory-token record, so an answer cached before it is asked again", () => {
