@@ -171,8 +171,11 @@ export interface DriverCaseSpec {
    * of the body as sent. Unset: sent as written.
    */
   rewrite?: (body: string) => string;
-  /** Metadata the driver adds once the question is answered. */
-  metadata?: () => Record<string, unknown>;
+  /**
+   * Metadata the driver adds once the question is answered, given the body of the forwarded request whose reply is the
+   * answer ({@link answeringExchange}, as sent; undefined when none was answered).
+   */
+  metadata?: (o: { answeringBody?: string }) => Record<string, unknown>;
   /** Called once the haystack is filed, just before the question is sent. */
   asking?: () => void;
   /**
@@ -281,7 +284,8 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     const latencyMs = Date.now() - start;
     const questionMs = Date.now() - asked;
     // The memory the answering request carried, as sent: the rows of a table are matched on what the reader received.
-    const wireMemory = await wireMemoryOf(answeringExchange(exchanges, result.text)?.body);
+    const answeringBody = answeringExchange(exchanges, result.text)?.body;
+    const wireMemory = await wireMemoryOf(answeringBody);
     return {
       caseId: c.id,
       actualOutput: result.text,
@@ -311,7 +315,7 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
         modelListReads: script.counts().modelReads,
         returnedModels,
         upstream,
-        ...(spec.metadata?.() ?? {}),
+        ...(spec.metadata?.({ answeringBody }) ?? {}),
         ...(ctx.config.keepPrompts ? { keptRequests: script.kept() } : {}),
       },
     };

@@ -32,8 +32,13 @@ export function memoryFramingOf(config: { memoryFraming?: MemoryFraming }): Memo
 
 /** A JSON string literal as written: a quote, then characters and escapes, then a quote. */
 const JSON_STRING = /"(?:[^"\\]|\\[\s\S])*"/g;
-/** One recall block, from its opening tag to the first closing tag after it. */
-const RECALL_BLOCK = /<memory_recall>[\s\S]*?<\/memory_recall>/g;
+/**
+ * A recall block as `agent()` sends one: a message's whole text (or a whole text part), from its opening tag to its
+ * closing tag. A tag quoted inside other text (a question, a filed turn, the system line) is no block.
+ */
+export const RECALL_BLOCK_TEXT = /^<memory_recall>[\s\S]*<\/memory_recall>$/;
+/** A JSON string literal whose text, as written in the body's bytes, is one recall block whole. */
+const RECALL_BLOCK_LITERAL = /^"<memory_recall>[\s\S]*<\/memory_recall>"$/;
 
 /** What {@link stripDatamark} sent: the body, and how many blocks and marks it rewrote. */
 export interface StrippedRequest {
@@ -42,13 +47,9 @@ export interface StrippedRequest {
   marks: number;
 }
 
-/** The marks left inside the recall blocks of every string a JSON value holds, read as a parser reads them. */
+/** The marks left in every string a JSON value holds that is one recall block whole, read as a parser reads them. */
 function marksLeft(value: unknown): number {
-  if (typeof value === 'string') {
-    let left = 0;
-    for (const [block] of value.matchAll(RECALL_BLOCK)) left += block.split('^').length - 1;
-    return left;
-  }
+  if (typeof value === 'string') return RECALL_BLOCK_TEXT.test(value) ? value.split('^').length - 1 : 0;
   if (Array.isArray(value)) return value.reduce((sum: number, entry) => sum + marksLeft(entry), 0);
   if (value !== null && typeof value === 'object') return Object.values(value).reduce((sum: number, entry) => sum + marksLeft(entry), 0);
   return 0;
@@ -57,9 +58,10 @@ function marksLeft(value: unknown): number {
 /**
  * A request body as `--memory-framing strip-datamark` sends it: inside each `<memory_recall>` block, every `^` written
  * as a space; every other byte as it came. The rewrite works on the body's own bytes, one JSON string literal at a time,
- * so a block is read within the message text that holds it (the system line names the opening tag and no block starts
- * there), a mark takes one byte and a space one, and nothing is parsed and written again. A caret the text held before
- * it was marked reads as a space too: the marked text cannot tell the two apart.
+ * and rewrites a literal only when its text is one block whole, as `agent()` sends a block (a user message, or a text
+ * part, of its own): the system line names the opening tag, and a question or a filed turn may quote the tags, and
+ * each goes out as it came. A mark takes one byte and a space one, and nothing is parsed and written again. A caret the
+ * text held before it was marked reads as a space too: the marked text cannot tell the two apart.
  *
  * A request whose block is in it once the JSON is read, but whose bytes write the block otherwise (a serializer that
  * escapes `<`), would go out with its marks: it is refused, with nothing sent. A body that is not JSON is sent as it
@@ -68,17 +70,14 @@ function marksLeft(value: unknown): number {
 export function stripDatamark(body: string): StrippedRequest {
   let blocks = 0;
   let marks = 0;
-  const rewritten = body.replace(JSON_STRING, (literal) =>
-    literal.includes('<memory_recall>')
-      ? literal.replace(RECALL_BLOCK, (block) => {
-          blocks += 1;
-          return block.replace(/\^/g, () => {
-            marks += 1;
-            return ' ';
-          });
-        })
-      : literal,
-  );
+  const rewritten = body.replace(JSON_STRING, (literal) => {
+    if (!RECALL_BLOCK_LITERAL.test(literal)) return literal;
+    blocks += 1;
+    return literal.replace(/\^/g, () => {
+      marks += 1;
+      return ' ';
+    });
+  });
   let parsed: unknown;
   try {
     parsed = JSON.parse(rewritten);

@@ -10,6 +10,7 @@
  * Kept apart from the drivers so it loads without the agent runtime.
  */
 import { APPLICATION_NOTE_FRAME } from './constants.js';
+import { RECALL_BLOCK_TEXT } from './memoryFraming.js';
 
 /**
  * The version of the record, part of every driver case's cache key: an answer cached before the record existed carries
@@ -32,8 +33,6 @@ export interface WireMemory {
   tokens: number;
 }
 
-const RECALL_BLOCK = /<memory_recall>[\s\S]*?<\/memory_recall>/g;
-
 /** A chat message's text parts, in order: a string as it is, text parts one by one. */
 function textParts(content: unknown): string[] {
   if (typeof content === 'string') return [content];
@@ -47,7 +46,9 @@ function textParts(content: unknown): string[] {
 
 /**
  * The memory a request body carried, as the model received it: a text that opens with the application note's frame
- * line, whole; otherwise each `<memory_recall>` block in a text, whole. A body that is not a chat request carries none.
+ * line, whole; a text that is one `<memory_recall>` block, whole, as `agent()` sends a block (a message or a text part
+ * of its own). A tag quoted in other text (a question, a filed turn) is no memory. A body that is not a chat request
+ * carries none.
  */
 export function wireMemoryPieces(body: string | undefined): string[] {
   if (!body) return [];
@@ -59,7 +60,7 @@ export function wireMemoryPieces(body: string | undefined): string[] {
   }
   if (!Array.isArray(messages)) return [];
   return messages.flatMap((m: { content?: unknown } | null) =>
-    textParts(m?.content).flatMap((text) => (text.startsWith(APPLICATION_NOTE_FRAME) ? [text] : [...text.matchAll(RECALL_BLOCK)].map((match) => match[0]))),
+    textParts(m?.content).filter((text) => text.startsWith(APPLICATION_NOTE_FRAME) || RECALL_BLOCK_TEXT.test(text)),
   );
 }
 

@@ -5,6 +5,15 @@
  * agent runtime.
  */
 import type { MemoryFraming } from './memoryFraming.js';
+import { STORE_RECALL_LIMIT } from './storeProvider.js';
+
+/**
+ * The recall limit a run names apart from the store's own: the one given, unless it is the store's own limit (8), which
+ * is the run that names none. Undefined then, so an explicit 8 shares the row and the cache key of `agent-on`.
+ */
+export function namedStoreRecallLimit(config: { storeRecallLimit?: number }): number | undefined {
+  return config.storeRecallLimit === STORE_RECALL_LIMIT ? undefined : config.storeRecallLimit;
+}
 
 /**
  * `--agent-memory`:
@@ -43,7 +52,8 @@ export function agentMemoryOf(config: { driver?: 'gmi' | 'agent'; agentMemory?: 
  * sets follow, in this order: `--store-recall-limit` (`-recall-limit-<n>`), `--agent-memory-budget`
  * (`-memory-budget-<tokens>`) and `--memory-framing strip-datamark` (`-strip-datamark`); then a `--turn-dates` mode
  * other than `all` (`gmi-turn-dates-filed`, `agent-on-strip-datamark-turn-dates-off`), so no two rows of a table share
- * a summary row or a file. A run that sets none of them keeps the label it always had.
+ * a summary row or a file. A run that sets none of them keeps the label it always had, and so does one that names a
+ * control's default (`--memory-framing production`, `--store-recall-limit 8`).
  */
 export function driverLabel(config: {
   driver?: 'gmi' | 'agent';
@@ -56,7 +66,8 @@ export function driverLabel(config: {
   if (!config.driver) return undefined;
   const mode = agentMemoryOf(config);
   const parts = [config.driver === 'gmi' && mode === 'on' ? 'gmi' : `${config.driver}-${mode}`];
-  if (config.storeRecallLimit !== undefined) parts.push(`recall-limit-${config.storeRecallLimit}`);
+  const recallLimit = namedStoreRecallLimit(config);
+  if (recallLimit !== undefined) parts.push(`recall-limit-${recallLimit}`);
   if (config.agentMemoryBudget !== undefined) parts.push(`memory-budget-${config.agentMemoryBudget}`);
   if (config.memoryFraming === 'strip-datamark') parts.push('strip-datamark');
   const dates = config.turnDates ?? 'all';

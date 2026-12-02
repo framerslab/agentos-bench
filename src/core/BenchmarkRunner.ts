@@ -31,7 +31,7 @@ import { Cache } from './Cache.js';
 import { CostTracker } from './CostTracker.js';
 import { DEFAULT_SMALL_MODEL, UNTAGGED_CACHE_MODEL } from './defaultModels.js';
 import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION } from '../drivers/constants.js';
-import { AGENT_MEMORY_MODES, agentMemoryOf } from '../drivers/agentMemory.js';
+import { AGENT_MEMORY_MODES, agentMemoryOf, namedStoreRecallLimit } from '../drivers/agentMemory.js';
 import { TURN_DATES_MODES, turnDatesAgentosProblem, turnDatesOf } from '../drivers/turnDates.js';
 import { MEMORY_FRAMINGS, memoryFramingOf } from '../drivers/memoryFraming.js';
 import { WIRE_MEMORY_VERSION } from '../drivers/wireMemory.js';
@@ -477,10 +477,11 @@ export function computeCaseRunKeyParts(
     runKeyParts.push(`turn-dates:${turnDatesOf(config)}`);
     resultKeyParts.push(`turn-dates:${turnDatesOf(config)}`);
     // The agent driver's memory controls change what the model reads. Conditional, so a run that sets none keeps the
-    // keys it had: production framing, the store's own limit and the library's budget.
+    // keys it had: production framing, the store's own limit (named or not) and the library's budget.
+    const recallLimit = namedStoreRecallLimit(config);
     const controls = [
       ...(memoryFramingOf(config) === 'strip-datamark' ? ['memory-framing:strip-datamark'] : []),
-      ...(config.storeRecallLimit !== undefined ? [`store-recall-limit:${config.storeRecallLimit}`] : []),
+      ...(recallLimit !== undefined ? [`store-recall-limit:${recallLimit}`] : []),
       ...(config.agentMemoryBudget !== undefined ? [`agent-memory-budget:${config.agentMemoryBudget}`] : []),
     ];
     runKeyParts.push(...controls);

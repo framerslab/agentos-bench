@@ -296,7 +296,8 @@ export interface RunConfig {
   /**
    * `driver: 'agent'` only: how the recalled memory reaches the model (`--memory-framing`; drivers/memoryFraming.ts).
    * `production` (unset): as `agent()` sends it, each item's text datamarked; `strip-datamark`: the same request with
-   * every `^` inside each `<memory_recall>` block read back as a space, nothing else changed. `strip-datamark` needs a
+   * every `^` inside each `<memory_recall>` block (a message text that is one block whole) read back as a space,
+   * nothing else changed. `strip-datamark` needs a
    * memory mode that sends a block (`on`, `frozen`, `gold`). Named in the driver's label and part of the case-run cache
    * key when `strip-datamark`.
    */
@@ -304,7 +305,8 @@ export interface RunConfig {
 
   /**
    * `driver: 'agent'`, `agentMemory: 'on'` only: how many traces the memory store's recall reads (`--store-recall-limit`;
-   * 8 when unset). Named in the driver's label and part of the case-run cache key when set.
+   * 8 when unset). Named in the driver's label and part of the case-run cache key when set to another value than 8, the
+   * store's own: a run that names 8 is the run that names none.
    */
   storeRecallLimit?: number;
 

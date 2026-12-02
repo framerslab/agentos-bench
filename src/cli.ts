@@ -608,6 +608,18 @@ function parsePositiveInteger(v: string): number {
   return n;
 }
 
+/**
+ * A flag's value as a whole number of 1 or more, written in digits alone: `6e3`, `2.5` and `08x` are refused rather
+ * than read by their numeric prefix, so a run is never labelled and keyed by a value the operator did not type.
+ */
+function strictPositiveInteger(flag: string): (v: string) => number {
+  return (v: string): number => {
+    const n = /^[1-9]\d*$/.test(v) ? Number(v) : Number.NaN;
+    if (!Number.isSafeInteger(n)) throw new Error(`${flag} must be a positive integer (>= 1), got '${v}'`);
+    return n;
+  };
+}
+
 function parseFloatArg(v: string): number {
   const n = Number.parseFloat(v);
   if (!Number.isFinite(n) || n < 0) throw new Error(`Expected non-negative number, got ${v}`);
@@ -861,13 +873,13 @@ export function buildCli(): Command {
     )
     .option(
       '--store-recall-limit <n>',
-      'With --driver agent --agent-memory on: how many traces the memory store recalls for a turn (>= 1). Unset: 8.',
-      parsePositiveInteger
+      'With --driver agent --agent-memory on: how many traces the memory store recalls for a turn, a whole number >= 1. Unset: 8, the store\'s own (an explicit 8 is that same run).',
+      strictPositiveInteger('--store-recall-limit')
     )
     .option(
       '--agent-memory-budget <tokens>',
-      "With --driver agent --agent-memory on: the memory provider's token budget, memoryProviderOptions.tokenBudget (>= 1). Unset: the library default.",
-      parsePositiveInteger
+      "With --driver agent --agent-memory on: the memory provider's token budget, memoryProviderOptions.tokenBudget, a whole number >= 1. Unset: the library default.",
+      strictPositiveInteger('--agent-memory-budget')
     )
     .option(
       '--keep-prompts',

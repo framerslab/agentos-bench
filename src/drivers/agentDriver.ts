@@ -130,15 +130,16 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
   let memory: { close(): Promise<void> } | undefined;
   let provided: Record<string, unknown> = {};
 
-  // Under strip-datamark each forwarded request goes with its block's marks read back as spaces, counted here.
+  // Under strip-datamark each forwarded request goes with its block's marks read back as spaces. What the rewrite
+  // changed is kept by the body it sent, so the case records the request that answered, once, however often a failed
+  // attempt was sent again.
   const framing = memoryFramingOf(ctx.config);
-  const stripped = { blocks: 0, marks: 0 };
+  const strippedBySent = new Map<string, { blocks: number; marks: number }>();
   const rewrite =
     framing === 'strip-datamark'
       ? (body: string): string => {
           const sent = stripDatamark(body);
-          stripped.blocks += sent.blocks;
-          stripped.marks += sent.marks;
+          strippedBySent.set(sent.body, { blocks: sent.blocks, marks: sent.marks });
           return sent.body;
         }
       : undefined;
@@ -216,12 +217,15 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
       }
       return agent(base(key, baseUrl)) as unknown as DriverAgent;
     },
-    metadata: () => ({
-      ...provided,
-      memoryFraming: { mode: framing, strippedBlocks: stripped.blocks, strippedMarks: stripped.marks },
-      ...(mode === 'on' ? { storeRecalls: recalls } : {}),
-      ...(frozenTurnDates ? { frozenTurnDates } : {}),
-    }),
+    metadata: ({ answeringBody }) => {
+      const stripped = (answeringBody !== undefined ? strippedBySent.get(answeringBody) : undefined) ?? { blocks: 0, marks: 0 };
+      return {
+        ...provided,
+        memoryFraming: { mode: framing, strippedBlocks: stripped.blocks, strippedMarks: stripped.marks },
+        ...(mode === 'on' ? { storeRecalls: recalls } : {}),
+        ...(frozenTurnDates ? { frozenTurnDates } : {}),
+      };
+    },
     asking: () => {
       questionCall = recallCalls.count;
     },
