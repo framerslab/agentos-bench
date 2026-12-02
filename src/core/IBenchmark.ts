@@ -278,9 +278,11 @@ export interface RunConfig {
    * Driver runs only: the time each turn is sent at (`--turn-dates`; drivers/turnDates.ts). `all` (unset): each filed
    * turn at its session's date, the k-th filed user turn of a session 10 seconds after the one before, and the question
    * at the question's date; `filed`: the filed turns dated, the question sent with no time; `off`: no time on any turn.
-   * A session or a question whose date does not parse goes with no time, and the case is marked undated
-   * (`metadata.turnDates.undated`). A dated mode needs the installed `@framers/agentos` at
-   * `TURN_DATES_AGENTOS_VERSION` or newer. Part of the case-run cache key, and named in the driver's label unless `all`.
+   * A session or a question whose date does not parse, or whose time AgentOS would refuse (more than a day after the
+   * wall clock), goes with no time, and the case is marked undated (`metadata.turnDates.undated`), as it is when a
+   * filed turn lies after the question's time. A dated mode needs the installed `@framers/agentos` at
+   * `TURN_DATES_AGENTOS_VERSION` or a later release. Part of the case-run cache key, and named in the driver's label
+   * unless `all`.
    */
   turnDates?: 'all' | 'filed' | 'off';
 

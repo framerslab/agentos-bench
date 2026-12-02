@@ -6,7 +6,7 @@
  * - `default`: no memory at all (`agent()` ignores `memory` and takes `memoryProvider`, so none is passed);
  * - `on`: a `Memory` store of the case's own, filed and recalled as a souled agent's provider does (storeProvider.ts);
  * - `frozen`: the memory block a `--driver gmi` run delivered on the same case, from that run's file
- *   (`--frozen-from`, made with `--keep-prompts`), whole;
+ *   (`--frozen-from`, made with `--keep-prompts`), whole, with how that run dated the case (`metadata.frozenTurnDates`);
  * - `gold`: the case's gold sessions, whole.
  *
  * The haystack is filed through the agent's own session as under `--driver gmi` (filing.ts); `frozen` and `gold` file
@@ -19,6 +19,7 @@ import type { BenchCase, BenchContext, CaseRun } from '../core/IBenchmark.js';
 import { agentMemoryOf } from './agentMemory.js';
 import { AGENT_DRIVER_VERSION, GMI_DRIVER_INSTRUCTIONS } from './constants.js';
 import { runDriverCase, type DriverAgent } from './gmiDriver.js';
+import { turnDatesRecordOf, type TurnDatesRecord } from './turnDates.js';
 import {
   STORE_RECALL_LIMIT,
   frozenProvider,
@@ -63,15 +64,25 @@ export function gmiMemoryBlockOf(request: unknown): string | null {
   return null;
 }
 
+/**
+ * A frozen case's block and how its source run dated the case: the source case's `metadata.turnDates`, read as `off`
+ * for a run file saved before the drivers dated their turns.
+ */
+export interface FrozenBlock {
+  block: string | null;
+  turnDates: TurnDatesRecord;
+}
+
 /** Frozen blocks by run file and the digest the run expects, read once a run. */
-const frozenRuns = new Map<string, Promise<Map<string, string | null>>>();
+const frozenRuns = new Map<string, Promise<Map<string, FrozenBlock>>>();
 
 /**
  * The block each case of a `--driver gmi` run file delivered at its question, by case id: the last kept request's
- * memory block. A case kept no request (it errored, or the run was made without `--keep-prompts`) maps to nothing.
- * With `sha256`, the file's bytes must have that digest (the one the run's cache keys name), else it is refused.
+ * memory block, with the case's dating. A case kept no request (it errored, or the run was made without
+ * `--keep-prompts`) maps to nothing. With `sha256`, the file's bytes must have that digest (the one the run's cache
+ * keys name), else it is refused.
  */
-export function frozenBlocks(file: string, sha256?: string): Promise<Map<string, string | null>> {
+export function frozenBlocks(file: string, sha256?: string): Promise<Map<string, FrozenBlock>> {
   const slot = `${file}\n${sha256 ?? ''}`;
   let read = frozenRuns.get(slot);
   if (!read) {
@@ -82,16 +93,16 @@ export function frozenBlocks(file: string, sha256?: string): Promise<Map<string,
       }
       const run = JSON.parse(bytes.toString('utf8')) as {
         config?: { driver?: string; agentMemory?: string };
-        cases?: Array<{ caseId: string; error?: string; metadata?: { keptRequests?: Array<{ request: unknown }> } }>;
+        cases?: Array<{ caseId: string; error?: string; metadata?: { keptRequests?: Array<{ request: unknown }>; turnDates?: unknown } }>;
       };
       if (run.config?.driver !== 'gmi' || (run.config.agentMemory !== undefined && run.config.agentMemory !== 'on')) {
         throw new Error(`--frozen-from must be a --driver gmi run with memory on, got driver '${run.config?.driver}'`);
       }
-      const blocks = new Map<string, string | null>();
+      const blocks = new Map<string, FrozenBlock>();
       for (const c of run.cases ?? []) {
         const kept = c.metadata?.keptRequests ?? [];
         if (c.error || kept.length === 0) continue;
-        blocks.set(c.caseId, gmiMemoryBlockOf(kept[kept.length - 1]!.request));
+        blocks.set(c.caseId, { block: gmiMemoryBlockOf(kept[kept.length - 1]!.request), turnDates: turnDatesRecordOf(c.metadata?.turnDates) });
       }
       return blocks;
     })();
@@ -114,11 +125,13 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
 
   // The block F replays is read before the case takes a key: a case K2m left no block for fails here, sending nothing.
   let frozen: string | undefined;
+  let frozenTurnDates: TurnDatesRecord | undefined;
   if (mode === 'frozen') {
     if (!ctx.config.frozenFrom) throw new Error('--agent-memory frozen needs --frozen-from <a --driver gmi run file>');
-    const block = (await frozenBlocks(ctx.config.frozenFrom, ctx.frozenFromSha256)).get(c.id);
-    if (block === undefined) throw new Error(`--agent-memory frozen: the --frozen-from run kept no request for case ${c.id}`);
-    frozen = block ?? '';
+    const kept = (await frozenBlocks(ctx.config.frozenFrom, ctx.frozenFromSha256)).get(c.id);
+    if (kept === undefined) throw new Error(`--agent-memory frozen: the --frozen-from run kept no request for case ${c.id}`);
+    frozen = kept.block ?? '';
+    frozenTurnDates = kept.turnDates;
   }
 
   const base = (key: string, baseUrl: string) => ({
@@ -134,6 +147,9 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
   return runDriverCase(c, ctx, {
     driver: 'agent',
     driverVersion: AGENT_DRIVER_VERSION,
+    forwardsAt: true,
+    // The block's lines were dated by the source run: a block dated otherwise than this run marks a dated case.
+    ...(frozenTurnDates ? { replayedTurnDates: frozenTurnDates } : {}),
     // The Memory store recalls by keyword (FTS5) with no embedder; frozen and gold recall nothing.
     embeds: false,
     usesStore: mode === 'on',
@@ -175,7 +191,11 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
       }
       return agent(base(key, baseUrl)) as unknown as DriverAgent;
     },
-    metadata: () => ({ ...provided, ...(mode === 'on' ? { storeRecalls: recalls } : {}) }),
+    metadata: () => ({
+      ...provided,
+      ...(mode === 'on' ? { storeRecalls: recalls } : {}),
+      ...(frozenTurnDates ? { frozenTurnDates } : {}),
+    }),
     done: async () => {
       await memory?.close().catch(() => undefined);
     },

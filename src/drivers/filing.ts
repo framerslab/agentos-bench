@@ -3,14 +3,14 @@
  * @description How a driver files a case's haystack through its agent's own session: each user turn is sent, the
  * replay proxy answers it with the dataset's own assistant turn (`Noted.` when it has none), the first turn of a
  * session opens `(Conversation of <date>)`, and the history is cleared after each session. Under a dated
- * `--turn-dates` mode each user turn is also sent at its session's date (turnDates.ts): the k-th filed user turn of a
- * session at that time plus k × 10 seconds, and a session whose date does not parse with no time. A turn whose result
- * carries `memoryWrite` is waited for before the next is sent (it settles once the turn's writes have), and each
- * written trace is mapped to the dataset session it came from.
+ * `--turn-dates` mode each user turn is also sent at the time the case's plan gives its session (turnDates.ts): the
+ * k-th filed user turn of a session at that time plus k × 10 seconds, and a session the plan gives no time with none.
+ * A turn whose result carries `memoryWrite` is waited for before the next is sent (it settles once the turn's writes
+ * have), and each written trace is mapped to the dataset session it came from.
  */
 import type { BenchCase } from '../core/IBenchmark.js';
 import type { ReplayScript } from './replayProxy.js';
-import { filedTurnAt, parseDatasetDate, type TurnDatesRecord } from './turnDates.js';
+import { filedTurnAt, isFiledTurn } from './turnDates.js';
 
 /** What a session turn of a driver's agent answers: the parts of `GenerateTextResult` the drivers read. */
 export interface DriverTurnResult {
@@ -25,7 +25,10 @@ export interface FilingSendOptions {
   at?: number;
 }
 
-/** What a driver's session needs: `send` and `clear`. */
+/**
+ * What a driver's session needs: `send` and `clear`. A session that does not pass `options.at` on to the agent sends
+ * every turn with no time: a driver says whether its sessions do (`DriverCaseSpec.forwardsAt`).
+ */
 export interface FilingSession {
   send(text: string, options?: FilingSendOptions): Promise<DriverTurnResult>;
   clear(): void;
@@ -65,9 +68,9 @@ export function emptyFiling(): FilingCounts {
 
 /**
  * Files `c`'s haystack through `session`, filling `counts` as it goes (so a case that fails partway still reports
- * what it filed) and `filingMap` with each written trace's dataset session id. With `turnDates` under a mode other
- * than `off`, each user turn is sent at its session's date plus 10 seconds a turn before it, and each session that
- * filed a turn is counted as dated or undated there.
+ * what it filed) and `filingMap` with each written trace's dataset session id. With `sessionAt` (the case's plan,
+ * `planTurnDates`, by haystack index), each user turn of a session the plan gives a time is sent at that time plus 10
+ * seconds a turn before it; every other turn goes with no time.
  */
 export async function fileHaystack(
   c: BenchCase,
@@ -75,20 +78,19 @@ export async function fileHaystack(
   script: ReplayScript,
   counts: FilingCounts,
   filingMap: Record<string, string>,
-  turnDates?: TurnDatesRecord,
+  sessionAt: ReadonlyArray<number | undefined> = [],
 ): Promise<void> {
   const start = Date.now();
-  const dating = turnDates !== undefined && turnDates.mode !== 'off';
-  for (const haystackSession of c.haystack) {
+  for (const [index, haystackSession] of c.haystack.entries()) {
     let first = true;
-    // The k-th filed user turn of the session goes k × 10 seconds after the session's time; no time when its date
-    // does not parse.
-    const sessionAt = dating ? parseDatasetDate(haystackSession.date) : undefined;
+    // The k-th filed user turn of the session goes k × 10 seconds after the session's planned time; no time when the
+    // plan gives it none.
+    const at0 = sessionAt[index];
     let filed = 0;
     const turns = haystackSession.turns;
     for (let i = 0; i < turns.length; i += 1) {
       const turn = turns[i]!;
-      if (turn.role !== 'user' || !turn.content.trim()) {
+      if (!isFiledTurn(turn)) {
         counts.skippedTurns += 1;
         continue;
       }
@@ -98,7 +100,7 @@ export async function fileHaystack(
       const text = first && haystackSession.date ? `(Conversation of ${haystackSession.date})\n${turn.content}` : turn.content;
       first = false;
       script.reply(replyText);
-      const at = sessionAt !== undefined ? filedTurnAt(sessionAt, filed) : undefined;
+      const at = at0 !== undefined ? filedTurnAt(at0, filed) : undefined;
       filed += 1;
       const result = await (at !== undefined ? session.send(text, { at }) : session.send(text));
       counts.userTurns += 1;
@@ -117,10 +119,6 @@ export async function fileHaystack(
     // The reader's context at the question holds no haystack turn: what it knows of the haystack is what recall finds.
     session.clear();
     counts.sessions += 1;
-    if (turnDates && dating && filed > 0) {
-      if (sessionAt !== undefined) turnDates.datedSessions += 1;
-      else turnDates.undatedSessions += 1;
-    }
   }
   counts.extraModelRequests = script.counts().extra;
   counts.ms = Date.now() - start;
