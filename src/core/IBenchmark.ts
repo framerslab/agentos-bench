@@ -294,6 +294,28 @@ export interface RunConfig {
   turnDates?: 'all' | 'filed' | 'off';
 
   /**
+   * `driver: 'agent'` only: how the recalled memory reaches the model (`--memory-framing`; drivers/memoryFraming.ts).
+   * `production` (unset): as `agent()` sends it, each item's text datamarked; `strip-datamark`: the same request with
+   * every `^` inside each `<memory_recall>` block read back as a space, nothing else changed. `strip-datamark` needs a
+   * memory mode that sends a block (`on`, `frozen`, `gold`). Named in the driver's label and part of the case-run cache
+   * key when `strip-datamark`.
+   */
+  memoryFraming?: 'production' | 'strip-datamark';
+
+  /**
+   * `driver: 'agent'`, `agentMemory: 'on'` only: how many traces the memory store's recall reads (`--store-recall-limit`;
+   * 8 when unset). Named in the driver's label and part of the case-run cache key when set.
+   */
+  storeRecallLimit?: number;
+
+  /**
+   * `driver: 'agent'`, `agentMemory: 'on'` only: the memory provider's token budget, `memoryProviderOptions.tokenBudget`
+   * (`--agent-memory-budget`; the library's default when unset). Named in the driver's label and part of the case-run
+   * cache key when set.
+   */
+  agentMemoryBudget?: number;
+
+  /**
    * Keep what the model saw: under a driver, each forwarded request's body and the model its response named
    * (`metadata.keptRequests`); on the bench's own path, the reader's system and user text (`metadata.keptPrompt`).
    * Set by `--keep-prompts`. A kept request holds the question and the memory block, so run files grow.
@@ -1038,6 +1060,9 @@ export const OPTIONAL_RUN_CONFIG_KEYS = [
   'keepPrompts',
   'spendStop',
   'turnDates',
+  'memoryFraming',
+  'storeRecallLimit',
+  'agentMemoryBudget',
 ] as const;
 /**
  * Compile-time guard: ensure every entry in {@link OPTIONAL_RUN_CONFIG_KEYS}

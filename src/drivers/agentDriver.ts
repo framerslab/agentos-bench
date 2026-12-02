@@ -11,16 +11,21 @@
  *
  * The haystack is filed through the agent's own session as under `--driver gmi` (filing.ts); `frozen` and `gold` file
  * it too, so every row's reader is asked the same way, though their providers keep nothing of it.
+ *
+ * `--memory-framing strip-datamark` sends each forwarded request with the marks inside its `<memory_recall>` block read
+ * back as spaces (memoryFraming.ts); `--store-recall-limit` and `--agent-memory-budget` set the store's recall limit and
+ * the memory provider's token budget under `on`.
  */
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { agent } from '@framers/agentos/api/agent';
 import type { BenchCase, BenchContext, CaseRun } from '../core/IBenchmark.js';
 import { agentMemoryOf } from './agentMemory.js';
-import { AGENT_DRIVER_VERSION, GMI_DRIVER_INSTRUCTIONS } from './constants.js';
+import { AGENT_DRIVER_VERSION, APPLICATION_NOTE_FRAME, GMI_DRIVER_INSTRUCTIONS } from './constants.js';
 import { runDriverCase, type DriverAgent } from './gmiDriver.js';
 import { turnDatesRecordOf, type TurnDatesRecord } from './turnDates.js';
 import { goldRequestItems, storeRecallStages } from './evidence.js';
+import { memoryFramingOf, stripDatamark } from './memoryFraming.js';
 import {
   STORE_RECALL_LIMIT,
   frozenProvider,
@@ -31,9 +36,7 @@ import {
   type StoreRecall,
 } from './storeProvider.js';
 
-/** The line that opens the note AgentOS's GMI runtime puts in front of a turn's words when it carries memory. */
-export const APPLICATION_NOTE_FRAME =
-  '[Note from the application, not from the person. It is for this reply only: never quote it or mention it.]';
+export { APPLICATION_NOTE_FRAME };
 
 /** The memory provider's token budget for `frozen` beyond the block's own size, and for `gold`. */
 const GOLD_TOKEN_BUDGET = 32_000;
@@ -127,6 +130,19 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
   let memory: { close(): Promise<void> } | undefined;
   let provided: Record<string, unknown> = {};
 
+  // Under strip-datamark each forwarded request goes with its block's marks read back as spaces, counted here.
+  const framing = memoryFramingOf(ctx.config);
+  const stripped = { blocks: 0, marks: 0 };
+  const rewrite =
+    framing === 'strip-datamark'
+      ? (body: string): string => {
+          const sent = stripDatamark(body);
+          stripped.blocks += sent.blocks;
+          stripped.marks += sent.marks;
+          return sent.body;
+        }
+      : undefined;
+
   // The block F replays is read before the case takes a key: a case K2m left no block for fails here, sending nothing.
   let frozen: string | undefined;
   let frozenTurnDates: TurnDatesRecord | undefined;
@@ -157,18 +173,23 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
     // The Memory store recalls by keyword (FTS5) with no embedder; frozen and gold recall nothing.
     embeds: false,
     usesStore: mode === 'on',
+    ...(rewrite ? { rewrite } : {}),
     build: async ({ key, baseUrl, storePath }) => {
       if (mode === 'on') {
         // The souled agent's own store options (souledAgent.js in 0.21.7): graph and self-improvement on.
         const { Memory, conversationScopeKey } = await import('@framers/agentos/memory');
         const store = await Memory.createSqlite(storePath!, { graph: true, selfImprove: true });
         memory = store;
-        provided = { store: 'memory-sqlite', recallLimit: STORE_RECALL_LIMIT };
+        const recallLimit = ctx.config.storeRecallLimit ?? STORE_RECALL_LIMIT;
+        const tokenBudget = ctx.config.agentMemoryBudget;
+        // `tokenBudget: null` is the library's default (2,000 tokens in 0.21.7).
+        provided = { store: 'memory-sqlite', recallLimit, tokenBudget: tokenBudget ?? null };
         // A conversation trace's scope id is the key the library builds for one subject with one agent.
         const scopeId = conversationScopeKey('bench-reader', { kind: 'user', id: key });
         return agent({
           ...base(key, baseUrl),
-          memoryProvider: storeProvider(store as unknown as StoreMemory, { scopeId, recalls, calls: recallCalls }),
+          memoryProvider: storeProvider(store as unknown as StoreMemory, { scopeId, recalls, calls: recallCalls, recallLimit }),
+          ...(tokenBudget !== undefined ? { memoryProviderOptions: { tokenBudget } } : {}),
         }) as unknown as DriverAgent;
       }
       if (mode === 'frozen') {
@@ -197,6 +218,7 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
     },
     metadata: () => ({
       ...provided,
+      memoryFraming: { mode: framing, strippedBlocks: stripped.blocks, strippedMarks: stripped.marks },
       ...(mode === 'on' ? { storeRecalls: recalls } : {}),
       ...(frozenTurnDates ? { frozenTurnDates } : {}),
     }),

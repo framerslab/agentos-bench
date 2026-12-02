@@ -38,3 +38,10 @@ export const TURN_DATES_AGENTOS_VERSION = '0.21.7';
 /** The system instructions of the agent that answers each case, under either driver. */
 export const GMI_DRIVER_INSTRUCTIONS =
   'You are an assistant with a memory of earlier conversations with this user. Answer the question from what you remember of them, in one or two sentences. If your memory does not hold the answer, say that you do not know.';
+
+/**
+ * The line that opens the note AgentOS's GMI runtime puts in front of a turn's words when it carries memory
+ * (`APPLICATION_NOTE_FRAME` in `core/llm/PromptEngine`, 0.21.7).
+ */
+export const APPLICATION_NOTE_FRAME =
+  '[Note from the application, not from the person. It is for this reply only: never quote it or mention it.]';

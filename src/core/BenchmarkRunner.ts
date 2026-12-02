@@ -33,6 +33,8 @@ import { DEFAULT_SMALL_MODEL, UNTAGGED_CACHE_MODEL } from './defaultModels.js';
 import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION } from '../drivers/constants.js';
 import { AGENT_MEMORY_MODES, agentMemoryOf } from '../drivers/agentMemory.js';
 import { TURN_DATES_MODES, turnDatesAgentosProblem, turnDatesOf } from '../drivers/turnDates.js';
+import { MEMORY_FRAMINGS, memoryFramingOf } from '../drivers/memoryFraming.js';
+import { WIRE_MEMORY_VERSION } from '../drivers/wireMemory.js';
 import { SetupFaultError, setupFaultOf } from './setupFault.js';
 import { JUDGE_SNAPSHOT_CHECKED_TAG, isDatedSnapshot } from './snapshots.js';
 import { gmiNamedUpstreamProblem, gmiRunRefusal, gmiUpstreamEndpoint } from '../drivers/upstream.js';
@@ -232,6 +234,10 @@ export function resolveRunConfig(cfg: RunConfig): BenchContext['config'] {
     spendStop: cfg.spendStop,
     // The time each driver turn is sent at (--turn-dates).
     turnDates: cfg.turnDates,
+    // The agent driver's memory controls (--memory-framing, --store-recall-limit, --agent-memory-budget).
+    memoryFraming: cfg.memoryFraming,
+    storeRecallLimit: cfg.storeRecallLimit,
+    agentMemoryBudget: cfg.agentMemoryBudget,
     // Per-category reader-tier router preset. Loadbearing for cache
     // fingerprint partitioning - different reader presets dispatch
     // different reader models per case, so cached case-runs MUST
@@ -297,6 +303,37 @@ export function redactSecretsFromConfig(cfg: RunConfig): RunConfig {
  *        the K=10 baseline reflect post-revert code accurately).
  */
 const CASE_RUN_SCHEMA_VERSION = 'v8';
+
+/**
+ * Why a run's agent driver memory controls cannot act, or null: `--memory-framing` is the agent driver's, and
+ * `strip-datamark` needs a memory mode that sends a block (`on`, `frozen`, `gold`); `--store-recall-limit` and
+ * `--agent-memory-budget` bound the memory store's recall, which only `--driver agent --agent-memory on` has, and each
+ * is a whole number of 1 or more.
+ */
+export function agentMemoryControlProblem(
+  config: Pick<RunConfig, 'driver' | 'agentMemory' | 'memoryFraming' | 'storeRecallLimit' | 'agentMemoryBudget'>,
+): string | null {
+  if (config.memoryFraming !== undefined) {
+    if (!MEMORY_FRAMINGS.includes(config.memoryFraming)) {
+      return `--memory-framing must be 'production' | 'strip-datamark', got '${String(config.memoryFraming)}'`;
+    }
+    if (config.driver !== 'agent') return '--memory-framing sets how the agent driver sends its memory: it takes effect only with --driver agent';
+    if (config.memoryFraming === 'strip-datamark' && agentMemoryOf(config) === 'default') {
+      return '--memory-framing strip-datamark rewrites the memory block, which only --agent-memory on, frozen or gold sends';
+    }
+  }
+  for (const [flag, value] of [
+    ['--store-recall-limit', config.storeRecallLimit],
+    ['--agent-memory-budget', config.agentMemoryBudget],
+  ] as const) {
+    if (value === undefined) continue;
+    if (config.driver !== 'agent' || agentMemoryOf(config) !== 'on') {
+      return '--store-recall-limit and --agent-memory-budget bound the memory store\'s recall, which only --driver agent --agent-memory on has';
+    }
+    if (!Number.isInteger(value) || value < 1) return `${flag} must be a whole number of 1 or more, got ${String(value)}`;
+  }
+  return null;
+}
 
 /**
  * Fixed context needed for a case-run cache key beyond `RunConfig`:
@@ -439,6 +476,19 @@ export function computeCaseRunKeyParts(
     // another. Unset is `all`, keyed as `all`.
     runKeyParts.push(`turn-dates:${turnDatesOf(config)}`);
     resultKeyParts.push(`turn-dates:${turnDatesOf(config)}`);
+    // The agent driver's memory controls change what the model reads. Conditional, so a run that sets none keeps the
+    // keys it had: production framing, the store's own limit and the library's budget.
+    const controls = [
+      ...(memoryFramingOf(config) === 'strip-datamark' ? ['memory-framing:strip-datamark'] : []),
+      ...(config.storeRecallLimit !== undefined ? [`store-recall-limit:${config.storeRecallLimit}`] : []),
+      ...(config.agentMemoryBudget !== undefined ? [`agent-memory-budget:${config.agentMemoryBudget}`] : []),
+    ];
+    runKeyParts.push(...controls);
+    resultKeyParts.push(...controls);
+    // Every driver case records the memory tokens its answering request carried: an answer cached before the record
+    // existed has none, so it is asked again.
+    runKeyParts.push(WIRE_MEMORY_VERSION);
+    resultKeyParts.push(WIRE_MEMORY_VERSION);
     // Conditional, so the keys of a run that pins no snapshot stay as they were.
     if (config.readerSnapshot) {
       runKeyParts.push(`snapshot:${config.readerSnapshot}`);
@@ -1174,6 +1224,10 @@ export class BenchmarkRunner {
       const datesProblem = turnDatesAgentosProblem(turnDatesOf(config));
       if (datesProblem) throw new Error(`--driver ${config.driver}: ${datesProblem}`);
     }
+    // The agent driver's memory controls act only where the run has what they control; elsewhere a row would be
+    // labelled and keyed by a control that changed nothing.
+    const controlProblem = agentMemoryControlProblem(config);
+    if (controlProblem) throw new Error(controlProblem);
     // Checked once, before anything is created: a run whose blocks come from another kind replays nothing a table
     // can use. The digest is the one the case keys name; the driver replays blocks only from bytes with it.
     let frozenDigest: string | undefined;

@@ -5,8 +5,9 @@
  * - {@link storeProvider}: a `Memory` store, filed and recalled as a souled agent's own provider does
  *   (`souledAgent.js` in `@framers/agentos` 0.21.7): each side of a turn is remembered as an episodic trace of the
  *   conversation's scope with its speaker in the metadata, at the time the turn names (`context.at`), and a turn
- *   recalls at most 8 traces of that scope at its time, each a line `[<speaker>, <age>] <text on one line>` with the
- *   age measured from that time, best first, while they fit the token budget. No soul, no wiki pages, no policy hook.
+ *   recalls at most 8 traces of that scope at its time (`--store-recall-limit` sets another limit), each a line
+ *   `[<speaker>, <age>] <text on one line>` with the age measured from that time, best first, while they fit the token
+ *   budget. No soul, no wiki pages, no policy hook.
  *   It records every candidate a recall ranked, kept or cut, by trace id.
  * - {@link frozenProvider}: one fixed text as the whole recall (another run's memory block, replayed).
  * - {@link goldProvider}: a case's gold sessions, whole, one record each.
@@ -14,7 +15,7 @@
 import type { AgentMemoryProvider } from '@framers/agentos';
 import type { BenchCase } from '../core/IBenchmark.js';
 
-/** How many traces a recall reads: the souled provider's `RECALL_LIMIT`. */
+/** How many traces a recall reads unless the run sets a limit (`--store-recall-limit`): the souled provider's `RECALL_LIMIT`. */
 export const STORE_RECALL_LIMIT = 8;
 /** The hooks' default token budget (`DEFAULT_MEMORY_TOKEN_BUDGET`). */
 const DEFAULT_TOKEN_BUDGET = 2000;
@@ -182,8 +183,8 @@ function speakerIn(metadata: unknown): 'user' | 'assistant' | undefined {
 
 /**
  * A memory provider over `memory`, under one conversation scope (`scopeId`). Each `observe` remembers one side of a
- * turn and resolves `{ role, outcome: 'written', traceId }`; each `getContext` recalls at most 8 traces and records
- * its candidates in `recalls`. A turn that names its time (`context.at`, the `at` its `send` named) is filed at it, and
+ * turn and resolves `{ role, outcome: 'written', traceId }`; each `getContext` recalls at most `recallLimit` traces
+ * ({@link STORE_RECALL_LIMIT} unless given) and records its candidates in `recalls`. A turn that names its time (`context.at`, the `at` its `send` named) is filed at it, and
  * its recall is made at it, each line's age measured from it, as a souled agent's own provider does
  * (`dist/api/souledAgent.js`, 0.21.7). A turn that names none is filed at the time of the call, and its lines are
  * dated from `now`, which defaults to the wall clock at recall; the agent driver keeps the default, so a store row's
@@ -193,9 +194,10 @@ function speakerIn(metadata: unknown): 'user' | 'assistant' | undefined {
  */
 export function storeProvider(
   memory: StoreMemory,
-  options: { scopeId: string; recalls: StoreRecall[]; now?: () => number; calls?: { count: number } },
+  options: { scopeId: string; recalls: StoreRecall[]; now?: () => number; calls?: { count: number }; recallLimit?: number },
 ): AgentMemoryProvider {
   const now = options.now ?? Date.now;
+  const limit = options.recallLimit ?? STORE_RECALL_LIMIT;
   const calls = options.calls ?? { count: 0 };
   return {
     observe: async (role, text, context) => {
@@ -216,7 +218,7 @@ export function storeProvider(
       const recalled = await memory.recall(text, {
         scope: 'conversation',
         scopeId: options.scopeId,
-        limit: STORE_RECALL_LIMIT,
+        limit,
         ...(turnAt !== undefined ? { at: turnAt } : {}),
       });
       const rank = (score: unknown): number => (typeof score === 'number' && Number.isFinite(score) ? score : 0);

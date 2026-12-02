@@ -93,15 +93,23 @@ function requestText(body: string, question: string): string {
 const replyKey = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /**
- * The text of the request that produced `answer`: of the forwarded requests the provider answered, the last whose
- * reply is the answer (the agent's own steps before it, a tool call say, are not), else the last answered one; a
- * request the provider refused is never read. Empty when none was answered.
+ * The forwarded request that produced `answer`: of the requests the provider answered, the last whose reply is the
+ * answer (the agent's own steps before it, a tool call say, are not), else the last answered one; a request the
+ * provider refused is never chosen. Undefined when none was answered.
  */
-export function answeringRequestText(exchanges: readonly ForwardedExchange[], answer: string, question: string): string {
+export function answeringExchange(exchanges: readonly ForwardedExchange[], answer: string): ForwardedExchange | undefined {
   const answered = exchanges.filter((e) => e.ok);
   const key = replyKey(answer);
   const byReply = [...answered].reverse().find((e) => e.reply !== null && replyKey(e.reply) === key);
-  const chosen = byReply ?? answered[answered.length - 1];
+  return byReply ?? answered[answered.length - 1];
+}
+
+/**
+ * The text of the request that produced `answer` ({@link answeringExchange}), its framing read and the question taken
+ * out. Empty when none was answered.
+ */
+export function answeringRequestText(exchanges: readonly ForwardedExchange[], answer: string, question: string): string {
+  const chosen = answeringExchange(exchanges, answer);
   return chosen ? requestText(chosen.body, question) : '';
 }
 
