@@ -166,6 +166,8 @@ export interface DriverCaseSpec {
   usesStore: boolean;
   /** Metadata the driver adds once the question is answered. */
   metadata?: () => Record<string, unknown>;
+  /** Called once the haystack is filed, just before the question is sent. */
+  asking?: () => void;
   /**
    * The items of the delivered-evidence record's stages, once the question is answered: the ranked candidates
    * (`selection`) and the records the answering request carried (`request`), each naming its dataset turn where the
@@ -243,6 +245,7 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     question = c.questionDate ? `(Today is ${c.questionDate}.)\n${c.question}` : c.question;
     // Under `all` the question goes at its planned date, or with no time; under `filed` and `off`, with none.
     const questionAt = plan.questionAt;
+    spec.asking?.();
     const result = await (questionAt !== undefined ? session.send(question, { at: questionAt }) : session.send(question));
     const tokensIn = result.usage.promptTokens;
     const tokensOut = result.usage.completionTokens;

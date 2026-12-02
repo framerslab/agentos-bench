@@ -55,6 +55,19 @@ export interface StoreRecall {
   keptTokens: number;
 }
 
+/** What a recall answered, beside its record and out of the run file: the call's number, and each kept line's text. */
+export interface StoreRecallDetail {
+  call: number;
+  lines: ReadonlyMap<string, string>;
+}
+
+const recallDetails = new WeakMap<StoreRecall, StoreRecallDetail>();
+
+/** The call a recall answered and the text of each line it kept, by trace id; undefined for a record made elsewhere. */
+export function storeRecallDetail(recall: StoreRecall): StoreRecallDetail | undefined {
+  return recallDetails.get(recall);
+}
+
 const estimateTokens = (text: string): number => Math.ceil(text.length / CHARS_PER_TOKEN);
 
 const MINUTE_MS = 60_000;
@@ -174,13 +187,16 @@ function speakerIn(metadata: unknown): 'user' | 'assistant' | undefined {
  * its recall is made at it, each line's age measured from it, as a souled agent's own provider does
  * (`dist/api/souledAgent.js`, 0.21.7). A turn that names none is filed at the time of the call, and its lines are
  * dated from `now`, which defaults to the wall clock at recall; the agent driver keeps the default, so a store row's
- * lines read as a souled agent's do.
+ * lines read as a souled agent's do. Each `getContext` call takes the next number of `calls` as it starts, so a recall
+ * that completes is known by the call it answered ({@link storeRecallDetail}), and one that never completes records
+ * nothing.
  */
 export function storeProvider(
   memory: StoreMemory,
-  options: { scopeId: string; recalls: StoreRecall[]; now?: () => number },
+  options: { scopeId: string; recalls: StoreRecall[]; now?: () => number; calls?: { count: number } },
 ): AgentMemoryProvider {
   const now = options.now ?? Date.now;
+  const calls = options.calls ?? { count: 0 };
   return {
     observe: async (role, text, context) => {
       const at = context?.at;
@@ -194,6 +210,8 @@ export function storeProvider(
       return { role, outcome: 'written', traceId: trace.id };
     },
     getContext: async (text, opts) => {
+      const call = calls.count;
+      calls.count += 1;
       const turnAt = opts?.context?.at;
       const recalled = await memory.recall(text, {
         scope: 'conversation',
@@ -219,7 +237,7 @@ export function storeProvider(
       );
       const kept = fitLines(lines, opts?.tokenBudget ?? DEFAULT_TOKEN_BUDGET);
       const keptIds = new Set(kept.map((line) => line.id));
-      options.recalls.push({
+      const recall: StoreRecall = {
         candidates: scored.map(({ trace, score }, i) => ({
           traceId: trace.id,
           rank: i + 1,
@@ -227,7 +245,9 @@ export function storeProvider(
           kept: keptIds.has(trace.id),
         })),
         keptTokens: estimateTokens(kept.map((line) => `${line.prefix}${line.content}`).join('\n')),
-      });
+      };
+      recallDetails.set(recall, { call, lines: new Map(kept.map((line) => [line.id, line.content])) });
+      options.recalls.push(recall);
       if (kept.length === 0) return null;
       return {
         contextText: kept.map((line) => `${line.prefix}${line.content}`).join('\n'),

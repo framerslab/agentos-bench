@@ -16,7 +16,7 @@ import type { BenchCase } from '../core/IBenchmark.js';
 import { normaliseEvidenceText, type DeliveredItem } from '../core/metrics/computeEvidenceDelivery.js';
 import type { FiledTurn, SentSide } from './filing.js';
 import type { ForwardedExchange } from './replayProxy.js';
-import { goldSessionBlocks, type StoreRecall } from './storeProvider.js';
+import { goldSessionBlocks, storeRecallDetail, type StoreRecall } from './storeProvider.js';
 
 /** The agent's recall block tag and its datamark (`memoryDataBlock.ts` in `@framers/agentos` 0.21.7). */
 const RECALL_BLOCK = '<memory_recall>([\\s\\S]*?)</memory_recall>';
@@ -117,20 +117,36 @@ function filedItem(traceId: string, filedTurns: ReadonlyMap<string, FiledTurn>, 
 }
 
 /**
- * The memory store's recall at the question (the last recall of the case) as the record's two stages: every ranked
- * candidate (selection), and the ones whose lines the block kept (request). Undefined when the store recalled
- * nothing.
+ * The memory store's recall at the question as the record's two stages: every ranked candidate (selection), and the
+ * ones whose lines the block kept (request). With `asked`, the recall read is the question's own (the store's call
+ * numbered `asked.call`), and a kept line counts in the request only when the answering request's text
+ * (`asked.requestText`, its framing read) holds it: a question whose recall did not complete records no store stages,
+ * never an earlier turn's, and a recall that came back after the answer went out names no request item. Without it,
+ * the last recall of the case, as kept. Undefined when there is no such recall.
  */
 export function storeRecallStages(
   recalls: readonly StoreRecall[],
   filedTurns: ReadonlyMap<string, FiledTurn>,
   filingMap: Readonly<Record<string, string>> = {},
+  asked?: { call: number; requestText: string },
 ): { selection: DeliveredItem[]; request: DeliveredItem[] } | undefined {
-  const atQuestion = recalls[recalls.length - 1];
+  const atQuestion = asked
+    ? recalls.find((recall) => storeRecallDetail(recall)?.call === asked.call)
+    : recalls[recalls.length - 1];
   if (!atQuestion) return undefined;
+  const lines = asked ? storeRecallDetail(atQuestion)?.lines : undefined;
+  const carried = asked ? normaliseEvidenceText(asked.requestText) : '';
+  // A line goes out with each run of whitespace datamarked, and is read back with a space for each mark.
+  const inRequest = (traceId: string): boolean => {
+    if (!asked) return true;
+    const line = lines?.get(traceId);
+    return line !== undefined && carried.includes(normaliseEvidenceText(line.replace(/\^/g, ' ')));
+  };
   return {
     selection: atQuestion.candidates.map((c) => filedItem(c.traceId, filedTurns, filingMap)),
-    request: atQuestion.candidates.filter((c) => c.kept).map((c) => filedItem(c.traceId, filedTurns, filingMap)),
+    request: atQuestion.candidates
+      .filter((c) => c.kept && inRequest(c.traceId))
+      .map((c) => filedItem(c.traceId, filedTurns, filingMap)),
   };
 }
 

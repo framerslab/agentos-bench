@@ -153,7 +153,9 @@ export function exactMcNemarPValue(b: number, c: number): number {
     logChoose += Math.log((n - i + 1) / i);
     logTerms.push(logChoose + logHalfN);
   }
-  const top = Math.max(...logTerms);
+  // A loop, not a spread: a spread passes every term as an argument, and a million terms overflow the stack.
+  let top = -Infinity;
+  for (const term of logTerms) if (term > top) top = term;
   let scaled = 0;
   for (const term of logTerms) scaled += Math.exp(term - top);
   return Math.min(1, Math.exp(Math.LN2 + top + Math.log(scaled)));
