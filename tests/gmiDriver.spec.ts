@@ -925,7 +925,8 @@ describe('run --driver gmi', () => {
       ],
     });
     /** Runs `c` through a driver agent that answers every turn and records each send's text and options. */
-    const sendsOf = async (c: BenchCase, turnDates?: 'all' | 'filed' | 'off', forwardsAt: boolean | undefined = true) => {
+    /** `forwardsAt: 'unset'` leaves the spec's opt-in out, as a driver written before it would. */
+    const sendsOf = async (c: BenchCase, turnDates?: 'all' | 'filed' | 'off', forwardsAt: boolean | 'unset' = true) => {
       const sends: Array<{ text: string; options: unknown }> = [];
       const ctx = {
         config: resolveRunConfig({
@@ -945,7 +946,7 @@ describe('run --driver gmi', () => {
         driverVersion: 'test',
         embeds: false,
         usesStore: false,
-        ...(forwardsAt === undefined ? {} : { forwardsAt }),
+        ...(forwardsAt === 'unset' ? {} : { forwardsAt }),
         build: async () => ({
           session: () => ({
             send: async (text: string, ...options: unknown[]) => {
@@ -1048,11 +1049,11 @@ describe('run --driver gmi', () => {
     });
 
     it('a driver whose agent has not said it forwards a turn\'s time keeps sending none, and a dated mode named for it is refused', async () => {
-      const { sends, turnDates } = await sendsOf(steps(), undefined, undefined);
+      const { sends, turnDates } = await sendsOf(steps(), undefined, 'unset');
       expect(sends.map((s) => s.options)).toEqual([undefined, undefined, undefined, undefined, undefined]);
       expect(turnDates).toEqual({ mode: 'off', datedSessions: 0, undatedSessions: 0, question: 'off', afterQuestion: 0, undated: false });
       for (const mode of ['all', 'filed'] as const) {
-        await expect(sendsOf(steps(), mode, undefined)).rejects.toThrow(/forwardsAt/);
+        await expect(sendsOf(steps(), mode, 'unset')).rejects.toThrow(/forwardsAt/);
         await expect(sendsOf(steps(), mode, false)).rejects.toThrow(/forwardsAt/);
       }
       expect((await sendsOf(steps(), 'off', false)).turnDates).toEqual(expect.objectContaining({ mode: 'off' }));
