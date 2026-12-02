@@ -145,8 +145,8 @@ export interface DriverAgent {
 
 /** What a driver builds for one case and adds to its metadata. */
 export interface DriverCaseSpec {
-  /** `gmi` or `agent`: the driver's name in messages and in each case's metadata. */
-  driver: 'gmi' | 'agent';
+  /** `gmi`, `agent` or `souled`: the driver's name in messages and in each case's metadata. */
+  driver: 'gmi' | 'agent' | 'souled';
   driverVersion: string;
   /** Builds the case's agent against the replay proxy under the case's own key. */
   build(o: { key: string; baseUrl: string; storePath?: string }): Promise<DriverAgent>;

@@ -99,6 +99,7 @@ const SAMPLES: Record<(typeof OPTIONAL_RUN_CONFIG_KEYS)[number], unknown> = {
   entityLinking: 0.5,
   typedNetwork: 'minimal',
   driver: 'gmi',
+  souledMode: 'legacy',
   gmiRecall: { budgetTokens: 600, store: 'sqlite' },
   caseIdsFile: '/tmp/ids.json',
   gmiUpstream: 'http://127.0.0.1:4010/v1',

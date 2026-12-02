@@ -93,7 +93,7 @@ export function gmiUpstreamProblem(baseUrl: string, dryRun: boolean): string | n
  * refused cases is not saved as a run of zeros.
  */
 export function gmiRunRefusal(
-  config: { gmiUpstream?: string; embedderModel?: string; driver?: 'gmi' | 'agent' },
+  config: { gmiUpstream?: string; embedderModel?: string; driver?: 'gmi' | 'agent' | 'souled' },
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
   const problem =

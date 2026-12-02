@@ -30,8 +30,8 @@ import { OM_PROMPT_HASH } from '../observational-memory/prompts.js';
 import { Cache } from './Cache.js';
 import { CostTracker } from './CostTracker.js';
 import { DEFAULT_SMALL_MODEL, UNTAGGED_CACHE_MODEL } from './defaultModels.js';
-import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION } from '../drivers/constants.js';
-import { AGENT_MEMORY_MODES, agentMemoryOf, namedStoreRecallLimit } from '../drivers/agentMemory.js';
+import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION, SOULED_DRIVER_VERSION } from '../drivers/constants.js';
+import { AGENT_MEMORY_MODES, SOULED_MODES, agentMemoryOf, namedStoreRecallLimit, souledModeOf } from '../drivers/agentMemory.js';
 import { TURN_DATES_MODES, turnDatesAgentosProblem, turnDatesOf } from '../drivers/turnDates.js';
 import { MEMORY_FRAMINGS, memoryFramingOf } from '../drivers/memoryFraming.js';
 import { WIRE_MEMORY_VERSION } from '../drivers/wireMemory.js';
@@ -217,6 +217,8 @@ export function resolveRunConfig(cfg: RunConfig): BenchContext['config'] {
     // one is kept in the form the CLI writes (scheme, host, port and base
     // path), so the run file and the cache key carry that form alone.
     driver: cfg.driver,
+    // The souled driver's row (--souled-mode).
+    souledMode: cfg.souledMode,
     gmiRecall: cfg.gmiRecall,
     gmiUpstream:
       cfg.gmiUpstream !== undefined
@@ -458,7 +460,8 @@ export function computeCaseRunKeyParts(
   // AgentOS defaults can change between releases on either path.
   // Driver keys also partition by driver version, upstream, and recall.
   if (config.driver) {
-    const version = config.driver === 'agent' ? AGENT_DRIVER_VERSION : GMI_DRIVER_VERSION;
+    const version =
+      config.driver === 'agent' ? AGENT_DRIVER_VERSION : config.driver === 'souled' ? SOULED_DRIVER_VERSION : GMI_DRIVER_VERSION;
     const driverTag = `driver:${config.driver}:${version}:agentos@${AGENTOS_VERSION}:${config.gmiUpstream ?? ''}:${JSON.stringify(config.gmiRecall ?? {})}`;
     runKeyParts.push(driverTag);
     resultKeyParts.push(driverTag);
@@ -467,6 +470,11 @@ export function computeCaseRunKeyParts(
     if (mode !== agentMemoryOf({ driver: config.driver })) {
       runKeyParts.push(`agent-memory:${mode}`);
       resultKeyParts.push(`agent-memory:${mode}`);
+    }
+    // A souled run's row: its runtime and whether cognitive memory runs. Unset is `gmi`, keyed as `gmi`.
+    if (config.driver === 'souled') {
+      runKeyParts.push(`souled-mode:${souledModeOf(config)}`);
+      resultKeyParts.push(`souled-mode:${souledModeOf(config)}`);
     }
     if (mode === 'frozen') {
       runKeyParts.push(`frozen-from:${keyCtx.frozenFromSha256 ?? config.frozenFrom ?? ''}`);
@@ -1209,6 +1217,10 @@ export class BenchmarkRunner {
     // that drops them.
     const namedProblem = gmiNamedUpstreamProblem(config.gmiUpstream);
     if (namedProblem) throw new Error(`--driver gmi: ${namedProblem}`);
+    // A souled row named for another driver, or for none, would be a row that changed nothing.
+    if (config.souledMode !== undefined && config.driver !== 'souled') {
+      throw new Error(`--souled-mode picks a souled agent's row: it takes effect only with --driver souled`);
+    }
     // A memory mode the driver has no use for would run as another mode under this one's label and keys.
     if (config.driver) {
       const mode = agentMemoryOf(config);
@@ -1217,6 +1229,13 @@ export class BenchmarkRunner {
       }
       if ((mode === 'frozen') !== (config.frozenFrom !== undefined)) {
         throw new Error('--agent-memory frozen and --frozen-from <a --driver gmi run file> go together');
+      }
+      if (config.souledMode !== undefined && !SOULED_MODES.includes(config.souledMode)) {
+        throw new Error(`--souled-mode must be 'legacy' | 'gmi' | 'gmi-memory', got '${String(config.souledMode)}'`);
+      }
+      // Cognitive memory's recall settings act on --driver gmi's memory alone; a souled row is the library's.
+      if (config.driver === 'souled' && config.gmiRecall !== undefined && Object.keys(config.gmiRecall).length > 0) {
+        throw new Error(`--driver souled: --budget, --gmi-store, --recall and --rerank set cognitive memory's recall, which only --driver gmi with memory on has`);
       }
       if (config.turnDates !== undefined && !TURN_DATES_MODES.includes(config.turnDates)) {
         throw new Error(`--turn-dates must be 'all' | 'filed' | 'off', got '${String(config.turnDates)}'`);

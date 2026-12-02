@@ -56,7 +56,7 @@ import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstrea
 import { parseGmiRecallMode, parseGmiRerank, type GmiRerank } from './drivers/recall.js';
 import { readCaseIds } from './core/caseIds.js';
 import { isDatedSnapshot } from './core/snapshots.js';
-import { AGENT_MEMORY_MODES, parseAgentMemory, type AgentMemoryMode } from './drivers/agentMemory.js';
+import { AGENT_MEMORY_MODES, parseAgentMemory, parseSouledMode, type AgentMemoryMode, type DriverName, type SouledMode } from './drivers/agentMemory.js';
 import { parseTurnDates, turnDatesAgentosProblem, turnDatesOf, type TurnDatesMode } from './drivers/turnDates.js';
 import { TURN_DATES_AGENTOS_VERSION } from './drivers/constants.js';
 import { parseMemoryFraming, type MemoryFraming } from './drivers/memoryFraming.js';
@@ -71,6 +71,7 @@ import { agentMemoryControlProblem } from './core/BenchmarkRunner.js';
  */
 const GMI_DRIVER_OPTIONS: ReadonlySet<string> = new Set([
   'driver',
+  'souledMode',
   'readerSnapshot',
   'agentMemory',
   'frozenFrom',
@@ -846,11 +847,18 @@ export function buildCli(): Command {
     )
     .option(
       '--driver <name>',
-      "Answer through an AgentOS agent instead of the bench's own reader path. 'gmi': agent({ runtime: 'gmi' }) with cognitive memory; 'agent': agent() on its default runtime, with what --agent-memory gives it. Each haystack is filed through the agent's session and the case keeps the turn's recall record. LongMemEval only; OpenAI readers only; the options of the bench's own retrieval and reading are refused. Reads OPENAI_API_KEY, and OPENAI_BASE_URL may name only https://api.openai.com or a stub on this machine.",
+      "Answer through an AgentOS agent instead of the bench's own reader path. 'gmi': agent({ runtime: 'gmi' }) with cognitive memory; 'agent': agent() on its default runtime, with what --agent-memory gives it; 'souled': souledAgent() with a workspace soul of the case's own, as --souled-mode picks. Each haystack is filed through the agent's session and the case keeps the turn's recall record. LongMemEval only; OpenAI readers only; the options of the bench's own retrieval and reading are refused. Reads OPENAI_API_KEY, and OPENAI_BASE_URL may name only https://api.openai.com or a stub on this machine.",
       (value: string) => {
-        if (value !== 'gmi' && value !== 'agent') throw new Error(`--driver must be 'gmi' | 'agent', got '${value}'`);
+        if (value !== 'gmi' && value !== 'agent' && value !== 'souled') {
+          throw new Error(`--driver must be 'gmi' | 'agent' | 'souled', got '${value}'`);
+        }
         return value;
       }
+    )
+    .option(
+      '--souled-mode <mode>',
+      "With --driver souled: the row. 'legacy': souledAgent({ runtime: 'legacy' }), the soul's store recalled by keyword; 'gmi' (the default, the library's own): souledAgent({ runtime: 'gmi' }) with cognitive memory off, the soul's store recalled by keyword; 'gmi-memory': souledAgent({ runtime: 'gmi', memory }), cognitive memory over the soul's store, embedding with --embedder-model.",
+      parseSouledMode
     )
     .option(
       '--agent-memory <mode>',
@@ -1217,8 +1225,8 @@ export function buildCli(): Command {
       // `local:<model>@<revision>`), so `--rerank cohere` is refused before
       // the Cohere block below reads a key.
       let gmiRerank: GmiRerank | undefined;
-      if (opts.driver === 'gmi' || opts.driver === 'agent') {
-        const driver = opts.driver as 'gmi' | 'agent';
+      if (opts.driver === 'gmi' || opts.driver === 'agent' || opts.driver === 'souled') {
+        const driver = opts.driver as DriverName;
         const refuse = (message: string): void => {
           console.error(`[cli] --driver ${driver}: ${message}`);
           process.exitCode = 2;
@@ -1243,6 +1251,13 @@ export function buildCli(): Command {
         const agentMemory = (opts.agentMemory as AgentMemoryMode | undefined) ?? (driver === 'gmi' ? 'on' : 'default');
         if (!AGENT_MEMORY_MODES[driver].includes(agentMemory)) {
           return refuse(`--agent-memory '${agentMemory}' is not a mode of this driver (${AGENT_MEMORY_MODES[driver].join(' | ')})`);
+        }
+        // The souled driver's memory is the soul's: --souled-mode picks its row, and no other driver has one.
+        if (driver === 'souled' && opts.agentMemory !== undefined) {
+          return refuse("--agent-memory is not a setting of this driver: --souled-mode picks the runtime and the memory");
+        }
+        if (driver !== 'souled' && opts.souledMode !== undefined) {
+          return refuse('--souled-mode picks a souled agent\'s row: it takes effect only with --driver souled');
         }
         const recallSet = ['budget', 'gmiStore', 'recall', 'rerank'].filter((name) => opts[name] !== undefined);
         if (recallSet.length > 0 && !(driver === 'gmi' && agentMemory === 'on')) {
@@ -1291,6 +1306,7 @@ export function buildCli(): Command {
         opts.recall !== undefined ||
         opts.readerSnapshot !== undefined ||
         opts.agentMemory !== undefined ||
+        opts.souledMode !== undefined ||
         opts.frozenFrom !== undefined ||
         opts.turnDates !== undefined ||
         opts.memoryFraming !== undefined ||
@@ -1298,7 +1314,7 @@ export function buildCli(): Command {
         opts.agentMemoryBudget !== undefined
       ) {
         console.error(
-          '[cli] --budget, --gmi-store, --recall, --reader-snapshot, --agent-memory, --frozen-from, --turn-dates, --memory-framing, --store-recall-limit and --agent-memory-budget take effect only with --driver gmi or --driver agent.'
+          '[cli] --budget, --gmi-store, --recall, --reader-snapshot, --agent-memory, --souled-mode, --frozen-from, --turn-dates, --memory-framing, --store-recall-limit and --agent-memory-budget take effect only with --driver gmi, --driver agent or --driver souled.'
         );
         process.exitCode = 2;
         return;
@@ -1453,7 +1469,8 @@ export function buildCli(): Command {
         // stays off and existing cached results are reusable.
         typedNetwork: opts.typedNetwork as 'minimal' | 'full' | 'production' | undefined,
         // --driver gmi and its recall settings; --case-ids for any run.
-        driver: opts.driver as 'gmi' | 'agent' | undefined,
+        driver: opts.driver as DriverName | undefined,
+        souledMode: opts.souledMode as SouledMode | undefined,
         agentMemory: opts.agentMemory as AgentMemoryMode | undefined,
         frozenFrom: typeof opts.frozenFrom === 'string' ? path.resolve(opts.frozenFrom) : undefined,
         turnDates: opts.turnDates as TurnDatesMode | undefined,
