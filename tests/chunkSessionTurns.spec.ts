@@ -5,7 +5,10 @@
  * failures, so assertions here are explicit enough that a future
  * refactor that flattens the grouping shows up as a test break. Also pins
  * the dataset turns each chunk, and each embedding-safe piece of a chunk,
- * holds: the provenance the delivered-evidence record reads.
+ * holds: the provenance the delivered-evidence record reads. A piece names
+ * a turn only for the turn's own words it holds (the whole of a short turn,
+ * or 127 characters of a long one), never for its speaker label, a sliver
+ * of its opening, or a prefix such as the session's context summary.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -14,6 +17,7 @@ import {
   chunkSessionTurns,
   chunkSessionTurnsWithRefs,
   splitChunkWithTurns,
+  turnChunk,
 } from '../src/benchmarks/longmemeval/LongMemEvalS.js';
 
 describe('chunkSessionTurns', () => {
@@ -92,11 +96,14 @@ describe('chunkSessionTurns', () => {
       { role: 'user' as const, content: 'a lone question' },
     ];
     const chunks = chunkSessionTurnsWithRefs(turns);
-    expect(chunks.map((c) => c.text)).toEqual(chunkSessionTurns(turns));
+    const expected = ['user: first', 'user: second without assistant in between\nassistant: response', 'user: a lone question'];
+    expect(chunks.map((c) => c.text)).toEqual(expected);
+    expect(chunkSessionTurns(turns)).toEqual(expected);
     expect(chunks.map((c) => c.turns.map((t) => t.index))).toEqual([[0], [1, 2], [3]]);
-    // Each turn's span is its line in the chunk's text.
+    // Each turn's span is its line in the chunk's text, and its words start after the speaker label.
     const [, pair] = chunks;
     expect(pair!.text.slice(pair!.turns[1]!.start, pair!.turns[1]!.end)).toBe('assistant: response');
+    expect(pair!.text.slice(pair!.turns[1]!.contentStart, pair!.turns[1]!.end)).toBe('response');
   });
 
   it("keeps each embedding-safe piece's turns when a dated chunk is split", () => {
@@ -111,6 +118,43 @@ describe('chunkSessionTurns', () => {
     expect(pieces.map((p) => p.piece).join('')).toBe(dated);
     expect(pieces[0]!.turns).toEqual([0, 1]);
     expect(pieces[pieces.length - 1]!.turns).toEqual([1]);
+  });
+
+  // A user turn of 3000 characters, then a reply of 4004: the split lands at the reply's first space, which with no
+  // newline near the middle of the chunk is the one after its speaker label, or the one after its first word.
+  const labelSplit = (reply: string) =>
+    chunkSessionTurnsWithRefs([
+      { role: 'user', content: 'x'.repeat(3000) },
+      { role: 'assistant', content: reply },
+    ])[0]!;
+
+  it("never names a turn for its speaker label alone", () => {
+    const chunk = labelSplit('y'.repeat(4004));
+    const pieces = splitChunkWithTurns(chunk.text, chunk);
+    expect(pieces).toHaveLength(2);
+    expect(pieces[0]!.piece.endsWith('assistant: ')).toBe(true);
+    expect(pieces[0]!.turns).toEqual([0]);
+    expect(pieces[1]!.turns).toEqual([1]);
+  });
+
+  it('never names a long turn for a sliver of its words', () => {
+    const chunk = labelSplit(`Sure ${'y'.repeat(3999)}`);
+    const pieces = splitChunkWithTurns(chunk.text, chunk);
+    expect(pieces).toHaveLength(2);
+    expect(pieces[0]!.piece.endsWith('assistant: Sure ')).toBe(true);
+    expect(pieces[0]!.turns).toEqual([0]);
+    expect(pieces[1]!.turns).toEqual([1]);
+  });
+
+  it("names no turn for a piece that holds only the session's context summary", () => {
+    const turn = { role: 'user' as const, content: 'The ferry leaves at 7:15 from pier two.' };
+    const chunk = turnChunk(turn, 3);
+    expect(chunk).toEqual({ text: 'user: The ferry leaves at 7:15 from pier two.', turns: [{ index: 3, start: 0, contentStart: 6, end: 45 }] });
+    const full = `[Session context] ${'A long talk about island ferries and timetables. '.repeat(150)}\n${chunk.text}`;
+    const pieces = splitChunkWithTurns(full, chunk);
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(pieces[0]!.turns).toEqual([]);
+    expect(pieces[pieces.length - 1]!.turns).toEqual([3]);
   });
 
   it('gives an unsplit chunk all its turns', () => {

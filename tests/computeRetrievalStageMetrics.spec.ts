@@ -2,9 +2,11 @@
  * @file computeRetrievalStageMetrics.spec.ts
  * @description Regression tests for per-stage Recall@K / NDCG@K / MRR
  * for the hybrid retrieval pipeline (dense → sparse → merged → reranked → final).
- * Pins that a stage with an empty list is reported as not run, that an id
- * with no session keeps its rank slot, and that precision counts retrieved
- * items as the case-level score does.
+ * Pins that a stage the diagnostics leave out, and an empty merge or rerank
+ * (stages the retriever skips), are reported as not run, while an empty
+ * dense, sparse or final list is a stage that ran and found nothing (0);
+ * that an id with no session keeps its rank slot; and that precision counts
+ * retrieved items as the case-level score does.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -79,17 +81,29 @@ describe('computeRetrievalStageMetrics', () => {
     const m = computeRetrievalStageMetrics(stages, new Set(['a', 'b', 'c', 'd']), 2);
     expect(m.final.ndcgAtK).toBeCloseTo(1, 3);
   });
-  it('reports a stage with an empty list as not run, never as 0', () => {
+  it('reports a skipped rerank or merge as not run, never as 0', () => {
     const stages: StageRankedIds = {
       dense: ['a', 'x'],
       sparse: ['a'],
-      merged: ['a', 'x'],
+      merged: [],
       reranked: [],
       final: ['a', 'x'],
     };
     const m = computeRetrievalStageMetrics(stages, new Set(['a']), 2);
     expect(m.reranked).toBeNull();
+    expect(m.merged).toBeNull();
     expect(m.final!.recallAtK).toBe(1);
+  });
+
+  it('scores a stage that ran and found nothing as 0, and one the diagnostics leave out as not run', () => {
+    const m = computeRetrievalStageMetrics({ dense: [], sparse: [], final: [] }, new Set(['a']), 2);
+    expect(m.final).toMatchObject({ recallAtK: 0, precisionAtK: 0, ndcgAtK: 0, mrr: 0, hits: 0, goldSessionsHit: 0 });
+    expect(m.dense).toMatchObject({ recallAtK: 0 });
+    expect(m.sparse).toMatchObject({ recallAtK: 0 });
+    expect(m.merged).toBeNull();
+    expect(m.reranked).toBeNull();
+    // Left out altogether: not run.
+    expect(computeRetrievalStageMetrics({ final: ['a'] }, new Set(['a']), 2).dense).toBeNull();
   });
 
   it('keeps the rank slot of an id that maps to no session', () => {

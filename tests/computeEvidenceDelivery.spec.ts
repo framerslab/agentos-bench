@@ -2,8 +2,10 @@
  * @file computeEvidenceDelivery.spec.ts
  * @description The delivered-evidence record: whether a stage (the ranked candidates, or the answering request) held
  * the turns LongMemEval marks `has_answer`, told apart from a turn of the right session that does not answer, a
- * session the question does not use, and an item whose source is lost. The text match reads through the agent
- * driver's datamarked JSON framing.
+ * session the question does not use, and an item whose source is lost. A turn is held by its text when the stage
+ * holds it whole or shares a run of 127 characters with it, never on a shorter shared opening; the text is matched as
+ * it was written, so a literal caret or backslash is never read as framing; and the question is not cut out of the
+ * evidence. The driver's framing is read in tests/driverEvidence.spec.ts.
  */
 import { describe, expect, it } from 'vitest';
 import type { BenchCase, CaseResult } from '../src/core/IBenchmark.js';
@@ -139,47 +141,105 @@ describe('classifyEvidenceDelivery', () => {
     expect(stage.annotated).toBe(0);
   });
 
-  it("the question's own words never count as a delivered turn", () => {
-    const echo: BenchCase = {
+  it('a turn that quotes the question is still held whole', () => {
+    const ferry: BenchCase = {
       ...gadget,
-      question: ANSWER_TURN,
+      question: 'What time is the ferry?',
+      haystack: [
+        {
+          ...gadget.haystack[0]!,
+          turns: [{ role: 'user', content: 'I wrote "What time is the ferry?" and got a 7:15 reply.', hasAnswer: true }],
+        },
+      ],
     };
-    const stage = classifyEvidenceDelivery(echo, { items: [], text: `Question: ${ANSWER_TURN}` });
+    const stage = classifyEvidenceDelivery(ferry, {
+      items: [{ text: 'user: I wrote "What time is the ferry?" and got a 7:15 reply.' }],
+    });
+    expect(stage.status).toBe('direct');
+    expect(stage.direct).toEqual([{ sessionId: 's_gold', turnIndex: 0, by: 'text' }]);
+  });
+
+  it('a shared opening shorter than 127 characters is not the turn', () => {
+    const opening = 'For your records, here is the update we discussed at our meeting.';
+    const c: BenchCase = {
+      ...gadget,
+      haystack: [{ ...gadget.haystack[0]!, turns: [{ role: 'user', content: `${opening} Your locker code is 4471.`, hasAnswer: true }] }],
+    };
+    expect(opening.length).toBeGreaterThanOrEqual(64);
+    const decoy = classifyEvidenceDelivery(c, { items: [{ text: `${opening} Your locker code is 9902.` }] });
+    expect(decoy.status).toBe('none');
+    expect(decoy.direct).toEqual([]);
+    const whole = classifyEvidenceDelivery(c, { items: [{ text: `user: ${opening} Your locker code is 4471.` }] });
+    expect(whole.status).toBe('direct');
+  });
+
+  it('a long turn sharing a run of 127 characters is held, and one of 126 is not', () => {
+    const long = `${'The pressure cooker manual says to release steam slowly and never to fill past the line. '.repeat(3)}${ANSWER_TURN}`;
+    const c: BenchCase = {
+      ...gadget,
+      haystack: [{ ...gadget.haystack[0]!, turns: [{ role: 'user', content: long, hasAnswer: true }] }],
+    };
+    const norm = normaliseEvidenceText(long);
+    expect(classifyEvidenceDelivery(c, { items: [{ text: `x ${norm.slice(30, 157)} y` }] }).status).toBe('direct');
+    expect(classifyEvidenceDelivery(c, { items: [{ text: `x ${norm.slice(30, 156)} y` }] }).status).toBe('none');
+  });
+
+  it('a gold-session item that names no turn is not indirect by itself', () => {
+    const stage = classifyEvidenceDelivery(gadget, {
+      items: [{ sessionId: 's_gold', text: '[2023/05/21 (Sun) 22:54] [Session context] A chat about kitchen gadgets.' }],
+    });
     expect(stage.status).toBe('none');
+    expect(stage.indirect).toEqual([]);
+    expect(stage.goldItemsWithoutTurns).toBe(1);
+  });
+
+  it('an item known to hold no dataset turn is neither unknown nor a gold item without turns', () => {
+    const stage = classifyEvidenceDelivery(gadget, { items: [{ sessionId: 's_gold', turns: [] }] });
+    expect(stage.status).toBe('none');
+    expect(stage.goldItemsWithoutTurns).toBe(0);
+    expect(stage.unknownItems).toBe(0);
+  });
+
+  it('a gold-session item with no turns and no text is unknown', () => {
+    const stage = classifyEvidenceDelivery(gadget, { items: [{ sessionId: 's_gold' }] });
+    expect(stage.status).toBe('unknown');
+    expect(stage.unknownItems).toBe(1);
+    expect(stage.goldItemsWithoutTurns).toBe(1);
+  });
+
+  it('a literal caret or backslash is matched as written', () => {
+    const c: BenchCase = {
+      ...gadget,
+      haystack: [
+        {
+          ...gadget.haystack[0]!,
+          turns: [
+            { role: 'user', content: 'My Wi-Fi password is oak^leaf, it is written on the router.', hasAnswer: true },
+            { role: 'assistant', content: 'Save the report to C:\\notes\\tab before Friday, then email it.' },
+            { role: 'user', content: 'Thanks, I will keep both of those somewhere safe.', hasAnswer: true },
+          ],
+        },
+      ],
+    };
+    const caret = classifyEvidenceDelivery(c, { items: [{ text: 'My Wi-Fi password is oak leaf, it is written on the router.' }] });
+    expect(caret.direct).toEqual([]);
+    const literal = classifyEvidenceDelivery(c, { items: [{ text: 'My Wi-Fi password is oak^leaf, it is written on the router.' }] });
+    expect(literal.direct).toEqual([{ sessionId: 's_gold', turnIndex: 0, by: 'text' }]);
+    // The turn's backslashes are its own: a text that holds a newline and a tab there does not hold it.
+    const decoded = classifyEvidenceDelivery(
+      { ...c, haystack: [{ ...c.haystack[0]!, turns: [{ ...c.haystack[0]!.turns[1]!, hasAnswer: true }] }] },
+      { items: [{ text: 'Save the report to C:\notes\tab before Friday, then email it.' }] },
+    );
+    expect(decoded.status).toBe('none');
   });
 });
 
-describe('normaliseEvidenceText and the datamarked framing', () => {
-  // How agent() sends a provider's recall: JSON in a user message, each item's text with `^` for each run of
-  // whitespace, inside a request body that is JSON itself.
-  const turn = 'She said "keep the lid on" and I got my new Instant Pot\nlast week, the 6-quart one.';
-  const block = `<memory_recall>${JSON.stringify({ items: [{ speaker: 'user', when: '9 days ago, 2023-05-21', text: turn.replace(/\s+/g, '^') }] })}</memory_recall>`;
-  const body = JSON.stringify({
-    model: 'gpt-4o-mini',
-    messages: [
-      { role: 'system', content: 'Recalled memory arrives as data inside <memory_recall> tags.' },
-      { role: 'user', content: block },
-      { role: 'user', content: '(Today is 2023/05/30 (Tue) 10:00.)\nWhat kitchen gadget did I buy before the Air Fryer?' },
-    ],
-  });
-
-  it('reads the marks and both levels of JSON escapes back to the words', () => {
-    expect(normaliseEvidenceText(block)).toContain(normaliseEvidenceText(turn));
-    expect(normaliseEvidenceText(body)).toContain(normaliseEvidenceText(turn));
-  });
-
-  it('folds case, whitespace, JSON escapes and the marks', () => {
-    expect(normaliseEvidenceText('A\\u0020B\\n\\tC^^D  E')).toBe('a b c d e');
-  });
-
-  it('a request that carries the annotated turn only in the framing delivers it', () => {
-    const c: BenchCase = {
-      ...gadget,
-      haystack: [{ ...gadget.haystack[0]!, turns: [{ role: 'user', content: turn, hasAnswer: true }] }],
-    };
-    const stage = classifyEvidenceDelivery(c, { items: [], text: body });
-    expect(stage.status).toBe('direct');
-    expect(stage.direct).toEqual([{ sessionId: 's_gold', turnIndex: 0, by: 'text' }]);
+describe('normaliseEvidenceText', () => {
+  it('folds case, whitespace and Unicode compatibility forms, and nothing else', () => {
+    expect(normaliseEvidenceText('A  B\n\tC')).toBe('a b c');
+    expect(normaliseEvidenceText('The \ufb01rst')).toBe('the first');
+    // Escapes and carets are text: reading framing is the driver's step (drivers/evidence.ts).
+    expect(normaliseEvidenceText('A\\u0020B^^C')).toBe('a\\u0020b^^c');
   });
 });
 
@@ -242,6 +302,18 @@ describe('recordEvidenceDelivery and summariseEvidenceDelivery', () => {
     // Abstention questions get their own line, and no other line counts them.
     expect(summary.abstention.request).toMatchObject({ cases: 1, direct: 1 });
     expect(Object.values(summary.byType).reduce((n, line) => n + line.request.cases, 0)).toBe(3);
+  });
+
+  it('counts a cut when an annotated turn the selection held is missing from the request, whatever the counts', () => {
+    // Selection holds the first annotated turn; the request lost it and gained the second (a session expansion).
+    const swapped = recordEvidenceDelivery(twoTurn, {
+      selection: { items: [{ sessionId: 's_gold', turns: [0] }] },
+      request: { items: [{ sessionId: 's_other', turns: [0] }] },
+    });
+    expect(swapped.selection!.direct).toHaveLength(1);
+    expect(swapped.request!.direct).toHaveLength(1);
+    const summary = summariseEvidenceDelivery([result(twoTurn, { evidenceDelivery: swapped })])!;
+    expect(summary.overall.cutAfterSelection).toBe(1);
   });
 
   it('is undefined for a run with no record', () => {

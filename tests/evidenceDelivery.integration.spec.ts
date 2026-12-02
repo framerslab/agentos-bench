@@ -4,9 +4,10 @@
  * flags; a full-cognitive run carries each retrieved chunk's dataset turns into its record, at selection and at the
  * reader's prompt, and its run sums the records per question type with abstention questions on their own line; the
  * reader's prompt names the session date the way its excerpts write it; a scored case keeps the rank slot of a stage
- * id with no session, reports a stage that did not run as not run, and credits no trace for an abstention that
- * repeats the question; and each driver records what its answering request carried, through the agent driver's
- * datamarked framing and the GMI runtime's application note.
+ * id with no session, reports a stage that did not run as not run and one that ran and found nothing as 0, and
+ * credits no trace for an abstention that repeats the question; the run's stage means count the cases each stage ran
+ * in; and each driver records what its answering request carried, through the agent driver's datamarked framing and
+ * the GMI runtime's application note, with the gold sessions and the GMI runtime's shown memories named by source.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { promises as fs } from 'node:fs';
@@ -55,7 +56,7 @@ const GADGET = [
     haystack_sessions: [
       [
         { role: 'user', content: ANSWER_TURN },
-        { role: 'assistant', content: 'Rice in a pressure cooker is quick: one cup of rice to one cup of water.' },
+        { role: 'assistant', content: 'Rice in a pressure cooker is quick: one cup of rice to one cup of water.', has_answer: false },
       ],
     ],
   },
@@ -81,6 +82,12 @@ describe('delivered evidence on the bench path', () => {
     expect(turns[0]).toEqual({ role: 'user', content: ANSWER_TURN, hasAnswer: true });
     expect(turns[1]!.hasAnswer).toBeUndefined();
     expect(cases[1]!.haystack[0]!.turns.some((t) => t.hasAnswer)).toBe(false);
+    // An explicit false is the dataset's label too, and is kept as given.
+    expect(cases[1]!.haystack[0]!.turns[1]).toEqual({
+      role: 'assistant',
+      content: 'Rice in a pressure cooker is quick: one cup of rice to one cup of water.',
+      hasAnswer: false,
+    });
   });
 
   it("records a full-cognitive case's delivered evidence, sums it per type, and names the excerpts' date as written", async () => {
@@ -132,7 +139,7 @@ describe('delivered evidence on the bench path', () => {
     expect(result.evidenceDelivery!.notRecorded).toBe(0);
   }, TIMEOUT);
 
-  it('keeps an unmapped stage slot, reports an empty stage as not run, and credits no trace for an echoing abstention', async () => {
+  it('keeps an unmapped stage slot, tells a stage that did not run from one that found nothing, and credits no trace for an echoing abstention', async () => {
     const judge = new LongMemEvalJudge({
       reader: new MockReader('gpt-4o').on(
         () => true,
@@ -185,6 +192,42 @@ describe('delivered evidence on the bench path', () => {
     expect(stages.final!.precisionAtK).toBe(scored.retrievalMetrics!.precisionAtK);
     // The abstention shares only the question's words with the recipe.
     expect(scored.answerOverlap).toBeNull();
+
+    // A case whose final list came back empty: its retrieval ran and found nothing, which scores 0. The merge and the
+    // rerank it skipped (and a stage its diagnostics leave out) did not run.
+    const emptyRun: CaseRun = {
+      ...run,
+      caseId: 'fryer-2',
+      metadata: {
+        ...run.metadata,
+        retrievedEvidence: [],
+        retrieveDiagnostics: {
+          totalTimeMs: 1,
+          vectorSearchTimeMs: 1,
+          scoringTimeMs: 1,
+          stageIds: { dense: [], sparse: [], merged: [], reranked: [], final: [] },
+        },
+      },
+    };
+    const empty = await new LongMemEvalS({ reader: new MockReader('gpt-4o-mini'), variant: 's' }).scoreCase(
+      { ...c, id: 'fryer-2' },
+      emptyRun,
+      ctx,
+    );
+    expect(empty.retrievalStageMetrics!.final).toMatchObject({ recallAtK: 0, ndcgAtK: 0, mrr: 0, precisionAtK: 0 });
+    expect(empty.retrievalStageMetrics!.dense).toMatchObject({ recallAtK: 0 });
+    expect(empty.retrievalStageMetrics!.merged).toBeNull();
+    expect(empty.retrievalStageMetrics!.reranked).toBeNull();
+
+    // The run's means: the final stage over both cases (one hit, one empty), the rerank over none. A mean names the
+    // cases it counts, and no gold count, which a mean over cases does not have.
+    const bench = new LongMemEvalS({ reader: new MockReader('gpt-4o-mini'), variant: 's' });
+    const aggregated = bench.aggregate([scored, empty], ctx);
+    const means = aggregated.retrievalStageMetrics!;
+    expect(means.final!.recallAtK).toBeCloseTo(0.5, 10);
+    expect(means.final!.cases).toBe(2);
+    expect(means.final).not.toHaveProperty('goldCount');
+    expect(means.reranked).toBeNull();
   });
 });
 
@@ -225,6 +268,23 @@ const KINDS = [
     ],
     haystack_dates: ['2026-04-03'],
     haystack_session_ids: ['s2'],
+  },
+  {
+    // Turns too short to be found by their text: the gold sessions and the GMI runtime's shown memories name them.
+    question_id: 'kind-3',
+    question_type: 'single-session-assistant',
+    question: 'Which sailing did you suggest?',
+    answer: '7:15',
+    question_date: '2026-04-18',
+    answer_session_ids: ['s3'],
+    haystack_sessions: [
+      [
+        { role: 'user', content: 'Which sailing?' },
+        { role: 'assistant', content: '7:15', has_answer: true },
+      ],
+    ],
+    haystack_dates: ['2026-04-05'],
+    haystack_session_ids: ['s3'],
   },
 ];
 
@@ -280,15 +340,15 @@ describe('delivered evidence under the drivers', () => {
     process.exitCode = 0;
   });
 
-  it('gold: the request carries both annotated turns, found through the datamarked framing', async () => {
+  it('gold: the request carries every annotated turn, named by the gold sessions it carried, short turns too', async () => {
     const run = await row('G', '--driver', 'agent', '--agent-memory', 'gold');
     for (const c of run.cases) {
       expect(c.error).toBeUndefined();
       expect(c.metadata.evidenceDelivery.selection).toBeUndefined();
       expect(c.metadata.evidenceDelivery.request.status).toBe('direct');
-      expect(c.metadata.evidenceDelivery.request.direct[0].by).toBe('text');
+      expect(c.metadata.evidenceDelivery.request.direct[0].by).toBe('source');
     }
-    expect(run.evidenceDelivery.overall.request).toMatchObject({ cases: 2, direct: 2 });
+    expect(run.evidenceDelivery.overall.request).toMatchObject({ cases: 3, direct: 3 });
   }, TIMEOUT);
 
   it("on: the store's ranked candidates name the annotated turn by its filed trace", async () => {
@@ -302,11 +362,16 @@ describe('delivered evidence under the drivers', () => {
     expect(coffee.metadata.evidenceDelivery.request.status).toBe('direct');
   }, TIMEOUT);
 
-  it("gmi: candidates named by memory id alone are unknown; the request's application note is read by its text", async () => {
+  it("gmi: a shown memory names the side it was filed as; the request's application note is read by its text", async () => {
     const run = await row('K2m', '--driver', 'gmi', '--agent-memory', 'on');
     const coffee = run.cases.find((c: { caseId: string }) => c.caseId === 'kind-1');
     expect(coffee.error).toBeUndefined();
-    expect(coffee.metadata.evidenceDelivery.selection.status).toBe('unknown');
     expect(coffee.metadata.evidenceDelivery.request.status).toBe('direct');
+    // The short annotated reply: shown to the model, and named by the side it was filed as, never left to its text.
+    const sailing = run.cases.find((c: { caseId: string }) => c.caseId === 'kind-3');
+    expect(sailing.error).toBeUndefined();
+    expect(sailing.metadata.evidenceDelivery.request.status).toBe('direct');
+    expect(sailing.metadata.evidenceDelivery.request.direct).toEqual([{ sessionId: 's3', turnIndex: 1, by: 'source' }]);
+    expect(sailing.metadata.evidenceDelivery.selection.direct).toEqual([{ sessionId: 's3', turnIndex: 1, by: 'source' }]);
   }, TIMEOUT);
 });

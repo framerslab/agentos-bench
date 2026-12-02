@@ -6,11 +6,13 @@
  * the correction clipped at zero when b = c (statistic 0, p 1),
  * significance declaration at p<0.05 on obvious disparities, the exact
  * binomial p-value against known values, the paired difference with its
- * Agresti-Min interval, and the cases each run holds alone.
+ * Agresti-Min interval, the cases each run holds alone, an exact p-value
+ * too small for the terms of its sum but not for a double, and a case id
+ * a run holds twice, left out of the pairing and reported.
  */
 
 import { describe, it, expect } from 'vitest';
-import { computePairedMcNemar } from '../src/core/metrics/computePairedMcNemar.js';
+import { computePairedMcNemar, exactMcNemarPValue } from '../src/core/metrics/computePairedMcNemar.js';
 import type { BenchResult, CaseResult } from '../src/core/IBenchmark.js';
 
 function caseOf(caseId: string, pass: 0 | 1): CaseResult {
@@ -211,13 +213,45 @@ describe('computePairedMcNemar', () => {
     expect(result.difference!.ci).toBe(0.95);
     expect(result.difference!.ciLo).toBeCloseTo(0.032388, 5);
     expect(result.difference!.ciHi).toBeCloseTo(0.348564, 5);
-    expect(result.exclusions).toEqual({ onlyInA: ['a-only'], onlyInB: ['b-only'] });
+    expect(result.exclusions).toEqual({ onlyInA: ['a-only'], onlyInB: ['b-only'], duplicated: [] });
+  });
+
+  it('keeps an exact p-value whose terms each underflow above zero', () => {
+    // 2 × (1 + 1086) × 2^-1086 = 1087 × 2^-1085, about 0.53 of the smallest double: it rounds to that, not to 0.
+    const p = exactMcNemarPValue(1, 1085);
+    expect(p).toBeGreaterThan(0);
+    expect(p).toBe(Number.MIN_VALUE);
+    expect(exactMcNemarPValue(1085, 1)).toBe(p);
+  });
+
+  it('leaves a case id a run holds twice out of the pairing, whatever the order of its rows, and reports it', () => {
+    const a = build([
+      { caseId: 'x', pass: 1 },
+      { caseId: 'x', pass: 0 },
+      { caseId: 'y', pass: 1 },
+    ]);
+    const b = build([
+      { caseId: 'x', pass: 0 },
+      { caseId: 'x', pass: 1 },
+      { caseId: 'y', pass: 0 },
+    ]);
+    const reordered = build([
+      { caseId: 'x', pass: 0 },
+      { caseId: 'x', pass: 1 },
+      { caseId: 'y', pass: 1 },
+    ]);
+    for (const result of [computePairedMcNemar(a, b), computePairedMcNemar(reordered, b)]) {
+      expect(result.totalPaired).toBe(1);
+      expect(result.bCount).toBe(1);
+      expect(result.cCount).toBe(0);
+      expect(result.exclusions).toEqual({ onlyInA: [], onlyInB: [], duplicated: ['x'] });
+    }
   });
 
   it('reports no difference for runs that share no case', () => {
     const result = computePairedMcNemar(build([{ caseId: '1', pass: 1 }]), build([{ caseId: '2', pass: 0 }]));
     expect(result.totalPaired).toBe(0);
     expect(result.difference).toBeNull();
-    expect(result.exclusions).toEqual({ onlyInA: ['1'], onlyInB: ['2'] });
+    expect(result.exclusions).toEqual({ onlyInA: ['1'], onlyInB: ['2'], duplicated: [] });
   });
 });

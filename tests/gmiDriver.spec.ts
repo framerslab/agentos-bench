@@ -16,7 +16,7 @@ import { readCaseIds } from '../src/core/caseIds.js';
 import { CostTracker } from '../src/core/CostTracker.js';
 import type { BenchCase, BenchContext, RunConfig } from '../src/core/IBenchmark.js';
 import { driverLabel } from '../src/drivers/agentMemory.js';
-import { gmiMemoryOption, gmiUpstreamProblem, parseGmiRerank, resetGmiDriver, runDriverCase } from '../src/drivers/gmiDriver.js';
+import { gmiMemoryOption, gmiRecallCapture, gmiUpstreamProblem, parseGmiRerank, resetGmiDriver, runDriverCase } from '../src/drivers/gmiDriver.js';
 import { LongMemEvalJudge, LongMemEvalS, MockReader } from '../src/index.js';
 import { startOpenAiStub, type OpenAiStub } from './helpers/openaiStub.js';
 
@@ -535,18 +535,27 @@ describe('run --driver gmi', () => {
 
   it('the recall mode and the reranker reach the memory option', () => {
     const rerank = { kind: 'local' as const, model: LOCAL_MODEL, revision: LOCAL_REVISION };
+    const capture = gmiRecallCapture();
     expect(gmiMemoryOption({ gmiRecall: { retrieval: 'hybrid', rerank }, embedderModel: undefined }).recall).toEqual({
-      capture: 'metadata',
+      capture,
       retrieval: 'hybrid',
       rerank,
     });
     expect(gmiMemoryOption({ gmiRecall: { retrieval: 'dense', rerank: 'none' }, embedderModel: undefined }).recall).toEqual({
-      capture: 'metadata',
+      capture,
       retrieval: 'dense',
       rerank: 'none',
     });
     // Unset, neither is passed: the library's default applies.
-    expect(gmiMemoryOption({ gmiRecall: {}, embedderModel: undefined }).recall).toEqual({ capture: 'metadata' });
+    expect(gmiMemoryOption({ gmiRecall: {}, embedderModel: undefined }).recall).toEqual({ capture });
+  });
+
+  it("asks for the shown memories' text on a release that returns it, and the capture alone before it", () => {
+    // The delivered-evidence record names a shown memory by the side it was filed as (drivers/evidence.ts).
+    expect(gmiRecallCapture('0.21.7')).toBe('metadata+text');
+    expect(gmiRecallCapture('0.20.0')).toBe('metadata+text');
+    expect(gmiRecallCapture('0.19.11')).toBe('metadata');
+    expect(gmiRecallCapture('unknown')).toBe('metadata');
   });
 
   it.each([

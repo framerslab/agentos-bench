@@ -9,6 +9,11 @@
  *   (b) Cache-key divergence: distinct readerTopK values produce
  *       distinct case-run cache keys for the same case.
  *   (c) An unset readerTopK adds no part to the cache key.
+ *
+ * Also pins that a LongMemEval case-result key on every memory mode names
+ * the version of the scores it carries (the answer overlap, the stage
+ * scores), so a result scored before them is scored again, while its
+ * case-run key, and the keys of other benchmarks, stay as they were.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -19,6 +24,7 @@ import {
 import type { RunConfig } from '../src/core/IBenchmark.js';
 import { hashKey } from '../src/core/Cache.js';
 import { AGENTOS_VERSION } from '../src/drivers/constants.js';
+import { LONGMEMEVAL_CASE_SCORES_TAG } from '../src/core/BenchmarkRunner.js';
 
 const baseConfig: RunConfig = {
   reader: 'gpt-5-mini',
@@ -89,8 +95,23 @@ describe('readerTopK propagation + cache-key invariants', () => {
     // An empty placeholder would also change the cache hash. A full-cognitive LongMemEval key also names the reader
     // prompt's version and the delivered-evidence record's version.
     expect(runKeyParts).toHaveLength(16);
-    expect(resultKeyParts).toHaveLength(18);
+    expect(resultKeyParts).toHaveLength(19);
     expect(runKeyParts).toEqual(expect.arrayContaining(['reader-prompt:v10', 'evidence-delivery/1']));
     expect(resultKeyParts).toEqual(expect.arrayContaining(['reader-prompt:v10', 'evidence-delivery/1']));
+  });
+});
+
+describe('the LongMemEval case-result key names the scores it carries', () => {
+  it.each(['full-cognitive', 'base-memory', 'none'] as const)('on %s', (memoryMode) => {
+    const config = resolveRunConfig({ ...baseConfig, memoryMode });
+    const { runKeyParts, resultKeyParts } = computeCaseRunKeyParts(config, fixture);
+    expect(resultKeyParts).toContain(LONGMEMEVAL_CASE_SCORES_TAG);
+    expect(runKeyParts).not.toContain(LONGMEMEVAL_CASE_SCORES_TAG);
+  });
+
+  it('not on another benchmark', () => {
+    const config = resolveRunConfig({ ...baseConfig, memoryMode: 'base-memory' });
+    const { resultKeyParts } = computeCaseRunKeyParts(config, { ...fixture, benchmarkId: 'locomo' });
+    expect(resultKeyParts).not.toContain(LONGMEMEVAL_CASE_SCORES_TAG);
   });
 });
