@@ -46,9 +46,9 @@ describe('computeTokenRetention integration smoke against legacy run JSON', () =
     expect(result).toBeDefined();
     expect(result.perCategory).toBeDefined();
     expect(result.overall).toBeDefined();
-    expect(result.overall.e2eRetention).toBeDefined();
-    expect(typeof result.overall.e2eRetention.n).toBe('number');
-    expect(typeof result.overall.e2eRetention.retention.value).toBe('number');
+    expect(result.overall.answerRetention).toBeDefined();
+    expect(typeof result.overall.answerRetention.n).toBe('number');
+    expect(typeof result.overall.answerRetention.retention.value).toBe('number');
     expect(Array.isArray(result.excluded)).toBe(true);
   });
 
@@ -64,7 +64,7 @@ describe('computeTokenRetention integration smoke against legacy run JSON', () =
 
     const totalCases = run.cases.length;
     const includedCases = Object.values(result.perCategory).reduce(
-      (sum, cat) => sum + (cat.e2eRetention.n ?? 0),
+      (sum, cat) => sum + (cat.answerRetention.n ?? 0),
       0,
     );
     const excludedCases = result.excluded.length;

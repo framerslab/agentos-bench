@@ -103,8 +103,8 @@ describe('computeTokenRetention', () => {
       }),
     ];
     const result = computeTokenRetention({ cases, bootstrapResamples: 100, seed: 42 });
-    expect(result.overall.e2eRetention.retention.value).toBe(1);
-    expect(result.overall.e2eRetention.n).toBe(2);
+    expect(result.overall.answerRetention.retention.value).toBe(1);
+    expect(result.overall.answerRetention.n).toBe(2);
   });
 
   it('handles cases with neither omFinalLog nor retrievedEvidence (e2e only)', () => {
@@ -117,7 +117,7 @@ describe('computeTokenRetention', () => {
       }),
     ];
     const result = computeTokenRetention({ cases, bootstrapResamples: 100, seed: 42 });
-    expect(result.perCategory['single-session-user'].e2eRetention.retention.value).toBe(1);
+    expect(result.perCategory['single-session-user'].answerRetention.retention.value).toBe(1);
     expect(result.perCategory['single-session-user'].rawToObserver).toBeUndefined();
     expect(result.perCategory['single-session-user'].rawToRetrieved).toBeUndefined();
   });
@@ -150,11 +150,11 @@ describe('computeTokenRetention', () => {
     });
     expect(result.perCorrectness).toBeDefined();
     const ku = result.perCorrectness!.perCategory['knowledge-update'];
-    expect(ku.whenCorrect.e2eRetention.n).toBe(1);
-    expect(ku.whenWrong.e2eRetention.n).toBe(1);
+    expect(ku.whenCorrect.answerRetention.n).toBe(1);
+    expect(ku.whenWrong.answerRetention.n).toBe(1);
     // Correct case has the gold tokens in the answer; wrong case doesn't.
-    expect(ku.whenCorrect.e2eRetention.retention.value).toBeGreaterThan(
-      ku.whenWrong.e2eRetention.retention.value,
+    expect(ku.whenCorrect.answerRetention.retention.value).toBeGreaterThan(
+      ku.whenWrong.answerRetention.retention.value,
     );
   });
 
@@ -182,7 +182,7 @@ describe('computeTokenRetention', () => {
     // the per-correctness split. When ALL cases in a category are
     // passed=true, the whenWrong bucket has no data; the aggregator
     // returns an empty-bucket sentinel (n=0, e2e=0) rather than
-    // undefined or NaN, so consumers can index `.whenWrong.e2eRetention`
+    // undefined or NaN, so consumers can index `.whenWrong.answerRetention`
     // without null checks.
     const cases = [
       makeCase({
@@ -203,18 +203,18 @@ describe('computeTokenRetention', () => {
     const result = computeTokenRetention({ cases, bootstrapResamples: 100, seed: 42 });
     expect(result.perCorrectness).toBeDefined();
     const ku = result.perCorrectness!.perCategory['knowledge-update'];
-    expect(ku.whenCorrect.e2eRetention.n).toBe(2);
-    expect(ku.whenCorrect.e2eRetention.retention.value).toBe(1);
+    expect(ku.whenCorrect.answerRetention.n).toBe(2);
+    expect(ku.whenCorrect.answerRetention.retention.value).toBe(1);
     // Empty-bucket sentinel contract: n=0, retention.value=0, no per-stage rates.
-    expect(ku.whenWrong.e2eRetention.n).toBe(0);
-    expect(ku.whenWrong.e2eRetention.retention.value).toBe(0);
+    expect(ku.whenWrong.answerRetention.n).toBe(0);
+    expect(ku.whenWrong.answerRetention.retention.value).toBe(0);
     expect(ku.whenWrong.rawToObserver).toBeUndefined();
     expect(ku.whenWrong.rawToRetrieved).toBeUndefined();
     expect(ku.whenWrong.observerToReader).toBeUndefined();
     expect(ku.whenWrong.retrievedToReader).toBeUndefined();
     // Overall whenWrong should also be the empty-bucket sentinel.
-    expect(result.perCorrectness!.overall.whenWrong.e2eRetention.n).toBe(0);
-    expect(result.perCorrectness!.overall.whenCorrect.e2eRetention.n).toBe(2);
+    expect(result.perCorrectness!.overall.whenWrong.answerRetention.n).toBe(0);
+    expect(result.perCorrectness!.overall.whenCorrect.answerRetention.n).toBe(2);
   });
 
   it('whenCorrect collapses to empty-bucket sentinel when all cases failed', () => {
@@ -245,15 +245,15 @@ describe('computeTokenRetention', () => {
     const result = computeTokenRetention({ cases, bootstrapResamples: 100, seed: 42 });
     expect(result.perCorrectness).toBeDefined();
     const ms = result.perCorrectness!.perCategory['multi-session'];
-    expect(ms.whenWrong.e2eRetention.n).toBe(2);
+    expect(ms.whenWrong.answerRetention.n).toBe(2);
     // Wrong-case retention is 0 — the answer doesn't contain any gold tokens.
-    expect(ms.whenWrong.e2eRetention.retention.value).toBe(0);
+    expect(ms.whenWrong.answerRetention.retention.value).toBe(0);
     // Empty-bucket sentinel for the absent whenCorrect bucket.
-    expect(ms.whenCorrect.e2eRetention.n).toBe(0);
-    expect(ms.whenCorrect.e2eRetention.retention.value).toBe(0);
+    expect(ms.whenCorrect.answerRetention.n).toBe(0);
+    expect(ms.whenCorrect.answerRetention.retention.value).toBe(0);
     expect(ms.whenCorrect.rawToRetrieved).toBeUndefined();
-    expect(result.perCorrectness!.overall.whenCorrect.e2eRetention.n).toBe(0);
-    expect(result.perCorrectness!.overall.whenWrong.e2eRetention.n).toBe(2);
+    expect(result.perCorrectness!.overall.whenCorrect.answerRetention.n).toBe(0);
+    expect(result.perCorrectness!.overall.whenWrong.answerRetention.n).toBe(2);
   });
 
   it('per-category empty-bucket sentinel applies independently across categories', () => {
@@ -283,14 +283,14 @@ describe('computeTokenRetention', () => {
     const ku = result.perCorrectness!.perCategory['knowledge-update'];
     const ms = result.perCorrectness!.perCategory['multi-session'];
     // KU has only correct: whenWrong is empty sentinel.
-    expect(ku.whenCorrect.e2eRetention.n).toBe(1);
-    expect(ku.whenWrong.e2eRetention.n).toBe(0);
+    expect(ku.whenCorrect.answerRetention.n).toBe(1);
+    expect(ku.whenWrong.answerRetention.n).toBe(0);
     // MS has only wrong: whenCorrect is empty sentinel.
-    expect(ms.whenWrong.e2eRetention.n).toBe(1);
-    expect(ms.whenCorrect.e2eRetention.n).toBe(0);
+    expect(ms.whenWrong.answerRetention.n).toBe(1);
+    expect(ms.whenCorrect.answerRetention.n).toBe(0);
     // Overall: 1 correct (from KU), 1 wrong (from MS).
-    expect(result.perCorrectness!.overall.whenCorrect.e2eRetention.n).toBe(1);
-    expect(result.perCorrectness!.overall.whenWrong.e2eRetention.n).toBe(1);
+    expect(result.perCorrectness!.overall.whenCorrect.answerRetention.n).toBe(1);
+    expect(result.perCorrectness!.overall.whenWrong.answerRetention.n).toBe(1);
   });
 
   it('reads metadata.caseType when metadata.type is absent (legacy alias)', () => {
@@ -320,6 +320,6 @@ describe('computeTokenRetention', () => {
       seed: 42,
     });
     expect(result.perCategory['multi-session']).toBeDefined();
-    expect(result.perCategory['multi-session'].e2eRetention.retention.value).toBe(1);
+    expect(result.perCategory['multi-session'].answerRetention.retention.value).toBe(1);
   });
 });

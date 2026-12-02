@@ -4,7 +4,9 @@
  * Pins: b/c counts on paired cases, degenerate b+c=0 → p=1 non-significant,
  * unmatched caseId skipping, Yates continuity correction at small b+c,
  * the correction clipped at zero when b = c (statistic 0, p 1),
- * significance declaration at p<0.05 on obvious disparities.
+ * significance declaration at p<0.05 on obvious disparities, the exact
+ * binomial p-value against known values, the paired difference with its
+ * Agresti-Min interval, and the cases each run holds alone.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -150,5 +152,72 @@ describe('computePairedMcNemar', () => {
     expect(result.cCount).toBe(0);
     expect(result.significant).toBe(true);
     expect(result.pValue).toBeLessThan(0.05);
+  });
+  /** Paired runs with `b` cases A alone passed, `c` cases B alone passed and `same` cases both passed. */
+  function discordant(b: number, c: number, same = 0) {
+    const aCases: Array<{ caseId: string; pass: 0 | 1 }> = [];
+    const bCases: Array<{ caseId: string; pass: 0 | 1 }> = [];
+    for (let i = 0; i < b; i += 1) {
+      aCases.push({ caseId: `b${i}`, pass: 1 });
+      bCases.push({ caseId: `b${i}`, pass: 0 });
+    }
+    for (let i = 0; i < c; i += 1) {
+      aCases.push({ caseId: `c${i}`, pass: 0 });
+      bCases.push({ caseId: `c${i}`, pass: 1 });
+    }
+    for (let i = 0; i < same; i += 1) {
+      aCases.push({ caseId: `s${i}`, pass: 1 });
+      bCases.push({ caseId: `s${i}`, pass: 1 });
+    }
+    return { aCases, bCases };
+  }
+
+  it.each([
+    // 2 × P(X <= min(b, c)) for X ~ Binomial(b + c, 1/2), capped at 1.
+    [2, 10, (2 * (1 + 12 + 66)) / 4096],
+    [1, 6, 0.125],
+    [0, 5, 0.0625],
+    [6, 1, 0.125],
+    [3, 3, 1],
+    [0, 0, 1],
+  ])('reports the exact two-sided p-value for b = %i, c = %i', (b, c, expected) => {
+    const { aCases, bCases } = discordant(b, c);
+    const result = computePairedMcNemar(build(aCases), build(bCases));
+    expect(result.exactPValue).toBeCloseTo(expected, 10);
+    expect(result.exactSignificant).toBe(expected < 0.05);
+  });
+
+  it('keeps the exact p-value finite for hundreds of discordant pairs', () => {
+    const { aCases, bCases } = discordant(150, 200);
+    const result = computePairedMcNemar(build(aCases), build(bCases));
+    expect(Number.isFinite(result.exactPValue)).toBe(true);
+    expect(result.exactPValue).toBeGreaterThan(0);
+    expect(result.exactPValue).toBeLessThan(0.05);
+  });
+
+  it('reports the paired difference with its Agresti-Min interval and the cases left out', () => {
+    // b = 2, c = 10, 28 concordant: 40 pairs, B ahead by (10 - 2) / 40 = 0.2. Agresti-Min adds one half to each
+    // cell: (10.5 - 2.5) / 42 ± 1.959964 × sqrt(13 - 8² / 42) / 42.
+    const { aCases, bCases } = discordant(2, 10, 28);
+    aCases.push({ caseId: 'a-only', pass: 1 });
+    bCases.push({ caseId: 'b-only', pass: 0 });
+    const result = computePairedMcNemar(build(aCases), build(bCases));
+    expect(result.totalPaired).toBe(40);
+    expect(result.bCount).toBe(2);
+    expect(result.cCount).toBe(10);
+    expect(result.difference).not.toBeNull();
+    expect(result.difference!.value).toBeCloseTo(0.2, 10);
+    expect(result.difference!.method).toBe('agresti-min');
+    expect(result.difference!.ci).toBe(0.95);
+    expect(result.difference!.ciLo).toBeCloseTo(0.032388, 5);
+    expect(result.difference!.ciHi).toBeCloseTo(0.348564, 5);
+    expect(result.exclusions).toEqual({ onlyInA: ['a-only'], onlyInB: ['b-only'] });
+  });
+
+  it('reports no difference for runs that share no case', () => {
+    const result = computePairedMcNemar(build([{ caseId: '1', pass: 1 }]), build([{ caseId: '2', pass: 0 }]));
+    expect(result.totalPaired).toBe(0);
+    expect(result.difference).toBeNull();
+    expect(result.exclusions).toEqual({ onlyInA: ['1'], onlyInB: ['2'] });
   });
 });
