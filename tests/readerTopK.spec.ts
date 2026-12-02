@@ -86,8 +86,11 @@ describe('readerTopK propagation + cache-key invariants', () => {
     const joinedResult = resultKeyParts.map(String).join('|');
     expect(joinedResult).not.toContain('topk:');
 
-    // An empty placeholder would also change the cache hash.
-    expect(runKeyParts).toHaveLength(14);
-    expect(resultKeyParts).toHaveLength(16);
+    // An empty placeholder would also change the cache hash. A full-cognitive LongMemEval key also names the reader
+    // prompt's version and the delivered-evidence record's version.
+    expect(runKeyParts).toHaveLength(16);
+    expect(resultKeyParts).toHaveLength(18);
+    expect(runKeyParts).toEqual(expect.arrayContaining(['reader-prompt:v10', 'evidence-delivery/1']));
+    expect(resultKeyParts).toEqual(expect.arrayContaining(['reader-prompt:v10', 'evidence-delivery/1']));
   });
 });

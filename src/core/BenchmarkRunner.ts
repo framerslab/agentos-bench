@@ -455,7 +455,7 @@ export function computeCaseRunKeyParts(
   // A LongMemEval case answered on a path that records delivered evidence (full-cognitive, either driver) carries
   // the record in its answer's metadata: an answer cached before the record existed would have none, so it is not
   // reused. Conditional, so the keys of the other paths and benchmarks stay as they were.
-  if (keyCtx.benchmarkId.startsWith('longmemeval') && (config.driver || config.memoryMode === 'full-cognitive')) {
+  if (String(keyCtx.benchmarkId ?? '').startsWith('longmemeval') && (config.driver || config.memoryMode === 'full-cognitive')) {
     runKeyParts.push(EVIDENCE_DELIVERY_VERSION);
     resultKeyParts.push(EVIDENCE_DELIVERY_VERSION);
   }
