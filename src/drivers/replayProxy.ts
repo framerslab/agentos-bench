@@ -35,12 +35,23 @@ export interface ReplayScript {
    */
   kept(): Array<{ request: unknown; model: string | null }>;
   /**
-   * Each forwarded chat request's body as sent, in order, kept whether or not `keep` was asked for and never
-   * written to the case's metadata: the delivered-evidence record reads what the answering request carried.
+   * Each forwarded chat request, in order: its body as sent, whether the provider answered it (2xx), and the text of
+   * the reply. Kept whether or not `keep` was asked for and never written to the case's metadata: the
+   * delivered-evidence record reads the request whose reply is the answer.
    */
-  forwardedBodies(): string[];
+  forwardedExchanges(): ForwardedExchange[];
   /** Releases the key. */
   done(): void;
+}
+
+/** One forwarded chat request and what came back. */
+export interface ForwardedExchange {
+  /** The request's body as sent. */
+  body: string;
+  /** Whether the provider answered it (a 2xx status). */
+  ok: boolean;
+  /** The reply's text ({@link responseText}); null for a refused request or a reply with no text. */
+  reply: string | null;
 }
 
 export interface ReplayProxy {
@@ -63,7 +74,7 @@ interface State {
   refusals: Array<{ status: number; code: string | null }>;
   keep: boolean;
   kept: Array<{ request: unknown; model: string | null }>;
-  bodies: string[];
+  exchanges: ForwardedExchange[];
 }
 
 /** The error code of a provider's error body (`{ error: { code } }`), or null. */
@@ -113,6 +124,38 @@ export function responseModel(body: Buffer, contentType: string | null): string 
   }
 }
 
+/**
+ * The text a chat completion's reply carries: the JSON body's first message's, or an event stream's deltas joined.
+ * Null when it carries none (a tool call alone) or does not parse.
+ */
+export function responseText(body: Buffer, contentType: string | null): string | null {
+  const text = body.toString('utf8');
+  if ((contentType ?? '').includes('text/event-stream')) {
+    let joined = '';
+    let any = false;
+    for (const line of text.split('\n')) {
+      const data = /^data:\s*(.+)$/.exec(line.trim())?.[1];
+      if (!data || data === '[DONE]') continue;
+      try {
+        const content = (JSON.parse(data) as { choices?: Array<{ delta?: { content?: unknown } }> } | null)?.choices?.[0]?.delta?.content;
+        if (typeof content === 'string') {
+          joined += content;
+          any = true;
+        }
+      } catch {
+        // A chunk that is not JSON carries no text.
+      }
+    }
+    return any ? joined : null;
+  }
+  try {
+    const content = (JSON.parse(text) as { choices?: Array<{ message?: { content?: unknown } }> } | null)?.choices?.[0]?.message?.content;
+    return typeof content === 'string' ? content : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApiKey: string }): Promise<ReplayProxy> {
   const scripts = new Map<string, State>();
   const json = (res: http.ServerResponse, status: number, body: unknown): void => {
@@ -152,7 +195,6 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
         }
         if (state.mode === 'forward') {
           state.forwarded += 1;
-          state.bodies.push(raw.toString('utf8'));
           const upstream = await fetch(`${o.upstreamBaseUrl}/chat/completions`, {
             method: 'POST',
             redirect: 'error',
@@ -164,6 +206,11 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
           const model = responseModel(forwardedBody, contentType);
           // Only an answered request names the snapshot that answered: a failed one the agent retries is not checked.
           if (upstream.ok) state.models.push(model);
+          state.exchanges.push({
+            body: raw.toString('utf8'),
+            ok: upstream.ok,
+            reply: upstream.ok ? responseText(forwardedBody, contentType) : null,
+          });
           if (state.keep) {
             let request: unknown;
             try {
@@ -217,7 +264,7 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
       if (scripts.has(key)) throw new Error(`replay proxy: key ${key} is already scripted`);
       const state: State = {
         mode: 'replay', text: 'Noted.', sinceReply: 0, replayed: 0, extra: 0, forwarded: 0, modelReads: 0,
-        models: [], refusals: [], keep: Boolean(options.keep), kept: [], bodies: [],
+        models: [], refusals: [], keep: Boolean(options.keep), kept: [], exchanges: [],
       };
       scripts.set(key, state);
       return {
@@ -232,7 +279,7 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
         models: () => [...state.models],
         refusals: () => state.refusals.map((r) => ({ ...r })),
         kept: () => [...state.kept],
-        forwardedBodies: () => [...state.bodies],
+        forwardedExchanges: () => state.exchanges.map((e) => ({ ...e })),
         done: () => {
           scripts.delete(key);
         },

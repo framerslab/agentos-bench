@@ -62,6 +62,7 @@ export type {
 export {
   EVIDENCE_DELIVERY_VERSION,
   EVIDENCE_DELIVERY_STATUSES,
+  SPAN_RUN_MIN_CHARS,
   annotatedTurnsOf,
   classifyEvidenceDelivery,
   normaliseEvidenceText,
@@ -84,9 +85,11 @@ export type {
 export { computeRetrievalStageMetrics, STAGE_NAMES } from './computeRetrievalStageMetrics.js';
 export type {
   RetrievalStageMetrics,
+  RetrievalStageMeans,
   StageName,
   StageRankedIds,
   StageMetric,
+  StageMetricMean,
 } from './computeRetrievalStageMetrics.js';
 
 export { ENGLISH_STOPWORDS, isStopword } from './stopwords.js';

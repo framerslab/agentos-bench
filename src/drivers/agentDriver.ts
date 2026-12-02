@@ -20,7 +20,7 @@ import { agentMemoryOf } from './agentMemory.js';
 import { AGENT_DRIVER_VERSION, GMI_DRIVER_INSTRUCTIONS } from './constants.js';
 import { runDriverCase, type DriverAgent } from './gmiDriver.js';
 import { turnDatesRecordOf, type TurnDatesRecord } from './turnDates.js';
-import { storeRecallStages } from './evidence.js';
+import { goldRequestItems, storeRecallStages } from './evidence.js';
 import {
   STORE_RECALL_LIMIT,
   frozenProvider,
@@ -198,9 +198,14 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
       ...(frozenTurnDates ? { frozenTurnDates } : {}),
     }),
     // The store's recall at the question: its ranked candidates and the lines the block kept, each by the dataset
-    // turn its trace was filed from. A frozen block and the gold sessions rank nothing: their request is read by its
-    // text alone.
-    evidence: mode === 'on' ? ({ filedTurns }) => storeRecallStages(recalls, filedTurns) : undefined,
+    // turn its trace was filed from (a `Noted.` reply's trace by its session alone). The gold sessions rank nothing;
+    // each one the request carried names every turn of it. A frozen block ranks nothing and is read by its text.
+    evidence:
+      mode === 'on'
+        ? ({ filedTurns, filingMap }) => storeRecallStages(recalls, filedTurns, filingMap)
+        : mode === 'gold'
+          ? ({ requestText }) => ({ request: goldRequestItems(c, requestText) })
+          : undefined,
     done: async () => {
       await memory?.close().catch(() => undefined);
     },

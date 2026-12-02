@@ -50,11 +50,14 @@ import {
   computeRetrievalMetrics,
   computeRetrievalStageMetrics,
   STAGE_NAMES,
+  type RetrievalStageMeans,
   type RetrievalStageMetrics,
   type StageMetric,
+  type StageRankedIds,
   computeAnswerOverlap,
   type EvidenceTrace,
   recordEvidenceDelivery,
+  SPAN_RUN_MIN_CHARS,
   type DeliveredItem,
   computeLatencyBreakdown,
   computePolicyRouterStats,
@@ -1312,25 +1315,28 @@ export class LongMemEvalS implements IBenchmark {
     // Translate via md.traceIdToSessionId into the session-ID space the
     // gold set lives in, then compute Recall@K / NDCG@K / MRR per stage.
     // A trace with no session (a reflection, a synthetic fact) keeps its
-    // slot as `undefined`, so the hits behind it keep their ranks.
+    // slot as `undefined`, so the hits behind it keep their ranks. A stage
+    // the diagnostics leave out stays out: it did not run, while an empty
+    // list the retriever emitted is read by computeRetrievalStageMetrics.
+    // Per-case scores here changed with LONGMEMEVAL_CASE_SCORES_TAG
+    // (core/BenchmarkRunner.ts), which keys the cached case results.
     let retrievalStageMetrics: RetrievalStageMetrics | null = null;
     const stageIdsDiag = diagnostics?.stageIds;
     const traceToSession =
       (md.traceIdToSessionId as Record<string, string> | undefined) ?? {};
     if (stageIdsDiag && goldSessionIds.length > 0) {
-      const toSessionIds = (ids: readonly string[] | undefined): Array<string | undefined> =>
-        (ids ?? []).map((id) => {
+      const toSessionIds = (ids: readonly string[] | undefined): Array<string | undefined> | undefined =>
+        ids?.map((id) => {
           const session = traceToSession[id];
           return typeof session === 'string' ? session : undefined;
         });
+      const ranked: StageRankedIds = {};
+      for (const stage of STAGE_NAMES) {
+        const ids = toSessionIds(stageIdsDiag[stage]);
+        if (ids) ranked[stage] = ids;
+      }
       retrievalStageMetrics = computeRetrievalStageMetrics(
-        {
-          dense: toSessionIds(stageIdsDiag.dense),
-          sparse: toSessionIds(stageIdsDiag.sparse),
-          merged: toSessionIds(stageIdsDiag.merged),
-          reranked: toSessionIds(stageIdsDiag.reranked),
-          final: toSessionIds(stageIdsDiag.final),
-        },
+        ranked,
         new Set(goldSessionIds),
         k,
       );
@@ -1418,7 +1424,7 @@ export class LongMemEvalS implements IBenchmark {
     // Each stage's mean counts only the cases in which it ran: a stage
     // that did not run on a case (`null`, an empty list such as no
     // reranker) is left out, never averaged in as 0.
-    const aggregateStageMetrics: RetrievalStageMetrics | undefined =
+    const aggregateStageMetrics: RetrievalStageMeans | undefined =
       stageScored.length === 0
         ? undefined
         : STAGE_NAMES.reduce(
@@ -1435,12 +1441,11 @@ export class LongMemEvalS implements IBenchmark {
                       ndcgAtK: mean(samples.map((s) => s.ndcgAtK)),
                       mrr: mean(samples.map((s) => s.mrr)),
                       k: samples[0]!.k,
-                      goldCount: stageScored.length,
                       cases: samples.length,
                     };
               return acc;
             },
-            {} as RetrievalStageMetrics,
+            {} as RetrievalStageMeans,
           );
 
     // Flatten per-case latency samples into per-op arrays. encodeMs is a
@@ -2582,15 +2587,15 @@ async function replayForCognitive(
       for (const [turnIndex, turn] of session.turns.entries()) {
         turns += 1;
         if (!turn.content.trim()) continue;
-        const full = sessionContext
-          ? `[Session context] ${sessionContext}\n${turn.role}: ${turn.content}`
-          : `${turn.role}: ${turn.content}`;
+        const own = turnChunk(turn, turnIndex);
+        const full = sessionContext ? `[Session context] ${sessionContext}\n${own.text}` : own.text;
         // Step 8: skip raw chunk encoding in REPLACEMENT mode.
         // Reflection-derived traces produced via flushReflection below
         // become the only content in MemoryStore and BM25.
         if (!observerReflectorReplaceEnabled) {
-          for (const piece of splitForEmbedding(full)) {
-            const traceId = await timedEncode(piece, [sessionTag], [turnIndex]);
+          // Each piece names the turn only when it holds the turn's words, not the summary before them.
+          for (const { piece, turns: pieceTurns } of splitChunkWithTurns(full, own)) {
+            const traceId = await timedEncode(piece, [sessionTag], pieceTurns);
             // Step 3: also index into BM25 when hybrid retrieval is active.
             if (hybridBm25) {
               hybridBm25.addDocument(traceId, piece, { tag: sessionTag });
@@ -2643,7 +2648,8 @@ async function replayForCognitive(
           const facts = await handle.factExtractor.extract({
             sessionId: session.sessionId,
             date: session.date,
-            turns: session.turns,
+            // Role and content alone: a turn's dataset labels (hasAnswer) never reach the extractor's model.
+            turns: session.turns.map(({ role, content }) => ({ role, content })),
           });
           if (facts.length > 0) {
             handle.factStore.upsert('user', 'bench', facts);
@@ -2774,7 +2780,8 @@ async function replayForCognitive(
           const facts = await handle.factExtractor.extract({
             sessionId: session.sessionId,
             date: session.date,
-            turns: session.turns,
+            // Role and content alone: a turn's dataset labels (hasAnswer) never reach the extractor's model.
+            turns: session.turns.map(({ role, content }) => ({ role, content })),
           });
           if (facts.length > 0) {
             handle.factStore.upsert('user', 'bench', facts);
@@ -2892,12 +2899,23 @@ export function chunkSessionTurns(
 
 /**
  * A chunk of a session's turns: its text (the {@link chunkSessionTurns}
- * text) and each turn it holds, by the turn's index in the session's turns
- * and the span of its `role: content` line in the text (`end` exclusive).
+ * text) and each turn it holds, by the turn's index in the session's turns,
+ * the span of its `role: content` line in the text (`end` exclusive), and
+ * where its words start after the speaker label (`contentStart`).
  */
 export interface ChunkWithTurns {
   text: string;
-  turns: Array<{ index: number; start: number; end: number }>;
+  turns: Array<{ index: number; start: number; contentStart: number; end: number }>;
+}
+
+/** One turn as a chunk of its own: its `role: content` line, the turn at `index`. */
+export function turnChunk(
+  turn: { role: 'user' | 'assistant' | 'system' | 'tool'; content: string },
+  index: number,
+): ChunkWithTurns {
+  const label = `${turn.role}: `;
+  const text = `${label}${turn.content}`;
+  return { text, turns: [{ index, start: 0, contentStart: label.length, end: text.length }] };
 }
 
 /**
@@ -2909,16 +2927,16 @@ export function chunkSessionTurnsWithRefs(
   turns: Array<{ role: 'user' | 'assistant' | 'system' | 'tool'; content: string }>,
 ): ChunkWithTurns[] {
   const chunks: ChunkWithTurns[] = [];
-  let current: Array<{ index: number; line: string }> = [];
+  let current: Array<{ index: number; line: string; label: number }> = [];
   let sawUser = false;
 
   const flush = () => {
     if (current.length === 0) return;
     let at = 0;
-    const spans = current.map(({ index, line }, i) => {
+    const spans = current.map(({ index, line, label }, i) => {
       const start = at + (i > 0 ? 1 : 0);
       at = start + line.length;
-      return { index, start, end: at };
+      return { index, start, contentStart: start + label, end: at };
     });
     chunks.push({ text: current.map(({ line }) => line).join('\n'), turns: spans });
     current = [];
@@ -2927,19 +2945,20 @@ export function chunkSessionTurnsWithRefs(
 
   turns.forEach((turn, index) => {
     const line = `${turn.role}: ${turn.content}`;
+    const label = turn.role.length + 2;
     if (turn.role === 'user') {
       // Starting a fresh user turn → flush the previous exchange.
       if (sawUser) flush();
-      current.push({ index, line });
+      current.push({ index, line, label });
       sawUser = true;
     } else if (turn.role === 'assistant') {
-      current.push({ index, line });
+      current.push({ index, line, label });
       // assistant reply closes a user→assistant pair — flush now so
       // the retrieval unit is exactly one exchange.
       flush();
     } else {
       // system / tool — stick to the in-flight chunk.
-      current.push({ index, line });
+      current.push({ index, line, label });
     }
   });
   flush();
@@ -2948,10 +2967,13 @@ export function chunkSessionTurnsWithRefs(
 
 /**
  * The embedding-safe pieces of a chunk's encoded text ({@link splitForEmbedding})
- * and the dataset turns each piece holds. `encoded` is the text the ingest
- * path encodes: the chunk's text after its prefixes (the session date, the
- * session's context summary), so it ends with `chunk.text`. A piece holds
- * each turn whose line it overlaps; a piece of prefix alone holds none.
+ * and the dataset turns each piece holds. `encoded` is the text a replay
+ * encodes: the chunk's text after its prefixes (the session date, the
+ * session's context summary), so it ends with `chunk.text`. A piece holds a
+ * turn when it holds the turn's words (its line after the speaker label)
+ * whole, or {@link SPAN_RUN_MIN_CHARS} characters of them: the bar the text
+ * match holds a stage to. A speaker label, a sliver of a turn's opening, or
+ * a prefix alone holds none.
  */
 export function splitChunkWithTurns(
   encoded: string,
@@ -2968,7 +2990,13 @@ export function splitChunkWithTurns(
     at += piece.length;
     return {
       piece,
-      turns: chunk.turns.filter((t) => t.start < to && t.end > from).map((t) => t.index),
+      turns: chunk.turns
+        .filter((t) => {
+          const words = t.end - t.contentStart;
+          const held = Math.min(to, t.end) - Math.max(from, t.contentStart);
+          return words > 0 && held >= Math.min(words, SPAN_RUN_MIN_CHARS);
+        })
+        .map((t) => t.index),
     };
   });
 }

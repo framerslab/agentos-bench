@@ -19,6 +19,8 @@ export interface DriverTurnResult {
   text: string;
   usage: { promptTokens: number; completionTokens: number };
   memoryRecall?: unknown;
+  /** The memories the turn showed the model, under the GMI runtime's `recall.capture: 'metadata+text'`. */
+  memoryShown?: unknown;
   memoryWrite?: Promise<{ entries: ReadonlyArray<MemoryWriteEntryLike> }>;
 }
 
@@ -45,6 +47,18 @@ export type MemoryWriteEntryLike =
 export interface FiledTurn {
   sessionId: string;
   turnIndex: number;
+}
+
+/**
+ * One side of a filing turn as it was sent: the user's text (the first of a session after its date line) or the
+ * reply the replay answered with, its dataset session, and its dataset turn (none for a `Noted.` the dataset did not
+ * give). What a kind that reports no writes filed is read back from this.
+ */
+export interface SentSide {
+  sessionId: string;
+  role: 'user' | 'assistant';
+  text: string;
+  turnIndex?: number;
 }
 
 /** The counts a case's `metadata.ingest` records. */
@@ -76,8 +90,9 @@ export function emptyFiling(): FilingCounts {
 
 /**
  * Files `c`'s haystack through `session`, filling `counts` as it goes (so a case that fails partway still reports
- * what it filed), `filingMap` with each written trace's dataset session id, and `filedTurns`, when given, with the
- * dataset turn each written trace holds. With `sessionAt` (the case's plan, `planTurnDates`, by haystack index), each
+ * what it filed), `filingMap` with each written trace's dataset session id, `filedTurns`, when given, with the
+ * dataset turn each written trace holds, and `sent`, when given, with each side as it was sent. With `sessionAt` (the
+ * case's plan, `planTurnDates`, by haystack index), each
  * user turn of a session the plan gives a time is sent at that time plus 10 seconds a turn before it; every other turn
  * goes with no time.
  */
@@ -89,6 +104,7 @@ export async function fileHaystack(
   filingMap: Record<string, string>,
   sessionAt: ReadonlyArray<number | undefined> = [],
   filedTurns?: Map<string, FiledTurn>,
+  sent?: SentSide[],
 ): Promise<void> {
   const start = Date.now();
   for (const [index, haystackSession] of c.haystack.entries()) {
@@ -113,6 +129,9 @@ export async function fileHaystack(
       script.reply(replyText);
       const at = at0 !== undefined ? filedTurnAt(at0, filed) : undefined;
       filed += 1;
+      const sessionId = String(haystackSession.sessionId);
+      sent?.push({ sessionId, role: 'user', text, turnIndex: userIndex });
+      sent?.push({ sessionId, role: 'assistant', text: replyText, ...(answered ? { turnIndex: userIndex + 1 } : {}) });
       const result = await (at !== undefined ? session.send(text, { at }) : session.send(text));
       counts.userTurns += 1;
       if (answered) {
@@ -128,7 +147,7 @@ export async function fileHaystack(
         filingMap[entry.traceId] = haystackSession.sessionId;
         // The person's side is the user turn; the reply is the dataset's assistant turn, or none for a `Noted.`.
         const turnIndex = entry.role === 'user' ? userIndex : answered ? userIndex + 1 : undefined;
-        if (turnIndex !== undefined) filedTurns?.set(entry.traceId, { sessionId: String(haystackSession.sessionId), turnIndex });
+        if (turnIndex !== undefined) filedTurns?.set(entry.traceId, { sessionId, turnIndex });
       }
     }
     // The reader's context at the question holds no haystack turn: what it knows of the haystack is what recall finds.

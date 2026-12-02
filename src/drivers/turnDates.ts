@@ -224,7 +224,7 @@ function releaseOf(version: string): { parts: [number, number, number]; pre: boo
  * pre-release: one of a later version may be cut from a checkout before `required` (a `0.22.0-dev.0` built before the
  * release that takes a turn's time), so only a release is trusted to carry it.
  */
-function atLeast(installed: string, required: string): boolean {
+export function atLeastRelease(installed: string, required: string): boolean {
   const have = releaseOf(installed);
   const need = releaseOf(required);
   if (!have || !need || have.pre) return false;
@@ -241,7 +241,7 @@ function atLeast(installed: string, required: string): boolean {
  * older.
  */
 export function turnDatesAgentosProblem(mode: TurnDatesMode, installed: string = AGENTOS_VERSION): string | null {
-  if (mode === 'off' || atLeast(installed, TURN_DATES_AGENTOS_VERSION)) return null;
+  if (mode === 'off' || atLeastRelease(installed, TURN_DATES_AGENTOS_VERSION)) return null;
   return (
     `--turn-dates ${mode} sends each turn at its date, which @framers/agentos ${TURN_DATES_AGENTOS_VERSION} or newer takes; ` +
     `the installed release is ${installed}, which would drop each turn's time without a word. ` +

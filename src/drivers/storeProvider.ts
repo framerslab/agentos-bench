@@ -258,14 +258,25 @@ export function goldProvider(c: BenchCase): AgentMemoryProvider {
 
 /** The case's gold sessions as {@link goldProvider} sends them; '' when it names none the haystack holds. */
 export function goldText(c: BenchCase): string {
+  return goldSessionBlocks(c)
+    .map((block) => block.text)
+    .join('\n\n');
+}
+
+/**
+ * Each gold session of the case, in haystack order, as {@link goldText} writes it, with its session id and the index
+ * of every turn its text holds (the delivered-evidence record names them by source).
+ */
+export function goldSessionBlocks(c: BenchCase): Array<{ sessionId: string; text: string; turns: number[] }> {
   const gold = new Set(((c.metadata?.answerSessionIds as string[] | undefined) ?? []).map(String));
   return c.haystack
     .filter((session) => gold.has(String(session.sessionId)))
-    .map((session) =>
-      [
+    .map((session) => ({
+      sessionId: String(session.sessionId),
+      text: [
         ...(session.date ? [`(Conversation of ${session.date})`] : []),
         ...session.turns.map((turn) => `${turn.role}: ${turn.content}`),
       ].join('\n'),
-    )
-    .join('\n\n');
+      turns: session.turns.map((_turn, index) => index),
+    }));
 }

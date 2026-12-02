@@ -41,8 +41,11 @@ export interface McNemarResult {
    * Statistics in Medicine, 2005). Null when the runs share no case.
    */
   difference: PairedDifference | null;
-  /** The cases left out of the pairing because only one run holds them, by caseId in run order. */
-  exclusions: { onlyInA: string[]; onlyInB: string[] };
+  /**
+   * The cases left out of the pairing, by caseId in run order: those only one run holds, and those either run holds
+   * more than once, whose rows cannot be paired one to one.
+   */
+  exclusions: { onlyInA: string[]; onlyInB: string[]; duplicated: string[] };
 }
 
 /** A paired difference in accuracy and its interval. */
@@ -74,10 +77,26 @@ const Z_975 = 1.959963984540054;
  * is the exact binomial test, the more accurate one at small b + c.
  */
 export function computePairedMcNemar(a: BenchResult, b: BenchResult): McNemarResult {
-  const aCases = new Map<string, boolean>();
-  for (const c of a.cases ?? []) aCases.set(c.caseId, c.passed);
-  const bCases = new Map<string, boolean>();
-  for (const c of b.cases ?? []) bCases.set(c.caseId, c.passed);
+  // A caseId a run holds more than once has no one row to pair: it is left out of both and reported.
+  const duplicated: string[] = [];
+  const seenTwice = new Set<string>();
+  const byId = (run: BenchResult): Map<string, boolean> => {
+    const cases = new Map<string, boolean>();
+    for (const c of run.cases ?? []) {
+      if (cases.has(c.caseId) && !seenTwice.has(c.caseId)) {
+        seenTwice.add(c.caseId);
+        duplicated.push(c.caseId);
+      }
+      cases.set(c.caseId, c.passed);
+    }
+    return cases;
+  };
+  const aCases = byId(a);
+  const bCases = byId(b);
+  for (const caseId of seenTwice) {
+    aCases.delete(caseId);
+    bCases.delete(caseId);
+  }
 
   let bCount = 0;
   let cCount = 0;
@@ -104,7 +123,7 @@ export function computePairedMcNemar(a: BenchResult, b: BenchResult): McNemarRes
     exactPValue,
     exactSignificant: exactPValue < 0.05,
     difference: pairedDifference(bCount, cCount, totalPaired),
-    exclusions: { onlyInA, onlyInB },
+    exclusions: { onlyInA, onlyInB, duplicated },
   };
   if (discordant === 0) {
     return { ...paired, statistic: 0, pValue: 1, significant: false };
@@ -119,21 +138,25 @@ export function computePairedMcNemar(a: BenchResult, b: BenchResult): McNemarRes
 }
 
 /**
- * The exact two-sided McNemar p-value: 2 × P(X <= min(b, c)) for X ~ Binomial(b + c, 1/2), capped at 1. Summed in
- * log space, so hundreds of discordant pairs neither overflow nor underflow.
+ * The exact two-sided McNemar p-value: 2 × P(X <= min(b, c)) for X ~ Binomial(b + c, 1/2), capped at 1. The terms
+ * are summed in log space (log-sum-exp) and the doubled sum exponentiated once, so neither many discordant pairs nor
+ * terms too small for a double on their own (b = 1, c = 1085) round it to 0 when the value itself is representable.
  */
 export function exactMcNemarPValue(b: number, c: number): number {
   const n = b + c;
   if (n === 0) return 1;
   const k = Math.min(b, c);
   const logHalfN = -n * Math.LN2;
-  let logChoose = 0; // log C(n, 0)
-  let tail = Math.exp(logHalfN);
+  const logTerms: number[] = [logHalfN]; // log C(n, 0) + n log ½
+  let logChoose = 0;
   for (let i = 1; i <= k; i += 1) {
     logChoose += Math.log((n - i + 1) / i);
-    tail += Math.exp(logChoose + logHalfN);
+    logTerms.push(logChoose + logHalfN);
   }
-  return Math.min(1, 2 * tail);
+  const top = Math.max(...logTerms);
+  let scaled = 0;
+  for (const term of logTerms) scaled += Math.exp(term - top);
+  return Math.min(1, Math.exp(Math.LN2 + top + Math.log(scaled)));
 }
 
 /** B's accuracy minus A's over `n` pairs, with its 95 percent Agresti-Min interval; null when n is 0. */

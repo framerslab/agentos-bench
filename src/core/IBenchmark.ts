@@ -118,8 +118,10 @@ export interface Turn {
   /** Optional ISO timestamp — required for temporal-reasoning cases. */
   timestamp?: string;
   /**
-   * LongMemEval's `has_answer`: the turn holds evidence the question needs. Set only on such turns (the dataset
-   * marks no other). Read by the delivered-evidence record (`metadata.evidenceDelivery`).
+   * LongMemEval's `has_answer`: `true` on a turn that holds evidence the question needs, as the dataset gives it
+   * (an explicit `false` is kept too; a turn the dataset does not mark has none). Read by the delivered-evidence
+   * record (`metadata.evidenceDelivery`), which counts only `true`. Never sent to a model or a memory: every path
+   * that sends a turn writes its role and content (and its timestamp) alone.
    */
   hasAnswer?: boolean;
 }
@@ -1316,10 +1318,10 @@ export interface BenchResult {
    * {@link CaseResult.retrievalStageMetrics}. Splits what used to be a
    * single end-to-end metric into dense / sparse / merged / reranked /
    * final. Each stage's mean counts only the cases in which it ran (its
-   * `cases`); a stage that ran in none is `null`. Absent when no case
-   * surfaced stage-level metrics.
+   * `cases`, the mean's sample count); a stage that ran in none is `null`.
+   * Absent when no case surfaced stage-level metrics.
    */
-  retrievalStageMetrics?: import('./metrics/index.js').RetrievalStageMetrics;
+  retrievalStageMetrics?: import('./metrics/index.js').RetrievalStageMeans;
 
   /**
    * Per-stage token retention aggregator (Step 18). Reports the

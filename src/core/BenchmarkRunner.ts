@@ -313,6 +313,14 @@ export interface CaseKeyContext {
 }
 
 /**
+ * The version of the scores a LongMemEval case result carries beside its grade: `answerOverlap` (named
+ * `evidenceUsed` before, with the question's 3-grams now left out) and the stage scores (an unmapped id keeps its
+ * slot, precision counts items, an empty stage that ran scores 0). On every LongMemEval case-result key, whatever the
+ * memory mode, so a result scored before them is scored again; the case-run key, and so the cached answer, stays.
+ */
+export const LONGMEMEVAL_CASE_SCORES_TAG = 'longmemeval-case-scores:2';
+
+/**
  * Build the ordered `runKeyParts` + `resultKeyParts` arrays that
  * `BenchmarkRunner.runOneCase` feeds into {@link hashKey}. Extracted
  * as a standalone helper so `readerTopK.spec.ts` can verify
@@ -458,6 +466,11 @@ export function computeCaseRunKeyParts(
   if (String(keyCtx.benchmarkId ?? '').startsWith('longmemeval') && (config.driver || config.memoryMode === 'full-cognitive')) {
     runKeyParts.push(EVIDENCE_DELIVERY_VERSION);
     resultKeyParts.push(EVIDENCE_DELIVERY_VERSION);
+  }
+  // The scores a LongMemEval result carries changed on every memory mode: its result is scored again, its answer
+  // reused.
+  if (String(keyCtx.benchmarkId ?? '').startsWith('longmemeval')) {
+    resultKeyParts.push(LONGMEMEVAL_CASE_SCORES_TAG);
   }
 
   // Reader-router fingerprint (2026-04-28) — load-bearing because the

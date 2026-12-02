@@ -15,10 +15,10 @@ import { checkReturnedSnapshot, pinnedSnapshot } from '../core/snapshots.js';
 import { SetupFaultError } from '../core/setupFault.js';
 import { AGENTOS_VERSION, GMI_DRIVER_INSTRUCTIONS, GMI_DRIVER_VERSION } from './constants.js';
 import { agentMemoryOf } from './agentMemory.js';
-import { emptyFiling, fileHaystack, type FiledTurn, type FilingCounts, type FilingSession } from './filing.js';
-import { forwardedText, gmiRecallSelection } from './evidence.js';
+import { emptyFiling, fileHaystack, type FiledTurn, type FilingCounts, type FilingSession, type SentSide } from './filing.js';
+import { answeringRequestText, gmiRecallStages } from './evidence.js';
 import { recordEvidenceDelivery, type DeliveredItem } from '../core/metrics/computeEvidenceDelivery.js';
-import { planTurnDates, turnDatesAgentosProblem, turnDatesOf, type TurnDatesMode, type TurnDatesRecord } from './turnDates.js';
+import { atLeastRelease, planTurnDates, turnDatesAgentosProblem, turnDatesOf, type TurnDatesMode, type TurnDatesRecord } from './turnDates.js';
 import { startReplayProxy, type ReplayProxy, type ReplayScript } from './replayProxy.js';
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamMismatch, gmiUpstreamProblem } from './upstream.js';
 
@@ -64,6 +64,18 @@ export async function resetGmiDriver(): Promise<void> {
   await Promise.all(open.map(async (proxy) => (await proxy.catch(() => undefined))?.close()));
 }
 
+/** The first `@framers/agentos` release whose GMI turn returns the memories it showed (`recall.capture: 'metadata+text'`). */
+export const SHOWN_MEMORY_AGENTOS_VERSION = '0.20.0';
+
+/**
+ * The recall capture a GMI case asks for: `metadata+text` on a release that returns the memories each turn showed the
+ * model (`memoryShown`), which the delivered-evidence record names by the side they were filed as; `metadata` before
+ * it, whose candidates are then counted as items whose source is lost. Neither changes what the model is sent.
+ */
+export function gmiRecallCapture(installed: string = AGENTOS_VERSION): 'metadata' | 'metadata+text' {
+  return atLeastRelease(installed, SHOWN_MEMORY_AGENTOS_VERSION) ? 'metadata+text' : 'metadata';
+}
+
 /**
  * The agent's `memory` option for a run's settings: the budget, the recall mode (`retrieval`) and the reranker
  * (`rerank`) as `memory.recall` takes them. A field the run leaves unset is not passed, so the library's default
@@ -74,7 +86,7 @@ export function gmiMemoryOption(config: Pick<RunConfig, 'gmiRecall' | 'embedderM
   return {
     embedding: { provider: 'openai', model: embedderModelOf(config) },
     recall: {
-      capture: 'metadata',
+      capture: gmiRecallCapture(),
       ...(recall.budgetTokens !== undefined ? { budget: { totalTokens: recall.budgetTokens } } : {}),
       ...(recall.retrieval !== undefined ? { retrieval: recall.retrieval } : {}),
       ...(recall.rerank !== undefined ? { rerank: recall.rerank } : {}),
@@ -157,12 +169,17 @@ export interface DriverCaseSpec {
   /**
    * The items of the delivered-evidence record's stages, once the question is answered: the ranked candidates
    * (`selection`) and the records the answering request carried (`request`), each naming its dataset turn where the
-   * filing (`filedTurns`, trace id to turn) or the driver can. The request's text is read from the forwarded request
-   * either way. Unset, or a stage left out: the record has no selection stage, and the request is read by its text.
+   * filing (`filedTurns`, trace id to turn; `filingMap`, trace id to session; `sent`, each side as sent) or the driver
+   * can. The request's text (`requestText`, the forwarded request whose reply is the answer) is read either way.
+   * Unset, or a stage left out: the record has no selection stage, and the request is read by its text.
    */
   evidence?: (o: {
     filedTurns: ReadonlyMap<string, FiledTurn>;
+    filingMap: Readonly<Record<string, string>>;
+    sent: readonly SentSide[];
     memoryRecall: unknown;
+    memoryShown: unknown;
+    requestText: string;
   }) => { selection?: DeliveredItem[]; request?: DeliveredItem[] } | undefined;
   /** Called once the agent is closed, whatever happened. */
   done?: () => Promise<void>;
@@ -207,6 +224,7 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
   const ingest: FilingCounts = emptyFiling();
   const filingMap: Record<string, string> = {};
   const filedTurns = new Map<string, FiledTurn>();
+  const sent: SentSide[] = [];
   const plan = planTurnDates(c, mode);
   const turnDates = { ...plan.record };
   // A replayed block dated otherwise than this run reads its lines' ages from another clock: not a dated read.
@@ -218,7 +236,7 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     a = await spec.build({ key, baseUrl: proxy.url, storePath });
     // One session per case, under one user: every line it files stays in scope for the question.
     const session = a.session(key, { userId: key });
-    await fileHaystack(c, session, script, ingest, filingMap, plan.sessionAt, filedTurns);
+    await fileHaystack(c, session, script, ingest, filingMap, plan.sessionAt, filedTurns, sent);
 
     script.forward();
     const asked = Date.now();
@@ -236,12 +254,14 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     const returnedModels = script.models();
     const pinned = pinnedSnapshot(ctx.config.reader, ctx.config.readerSnapshot);
     for (const returned of returnedModels) checkReturnedSnapshot(pinned, returned, 'subject');
-    // What the answering request carried, read from the request as forwarded, and what recall ranked.
+    // What the answering request carried, read from the forwarded request whose reply is the answer (the question's
+    // own words left out of its message), and what recall ranked.
+    const requestText = answeringRequestText(script.forwardedExchanges(), result.text, c.question);
     const stages: { selection?: DeliveredItem[]; request?: DeliveredItem[] } =
-      spec.evidence?.({ filedTurns, memoryRecall: result.memoryRecall }) ?? {};
+      spec.evidence?.({ filedTurns, filingMap, sent, memoryRecall: result.memoryRecall, memoryShown: result.memoryShown, requestText }) ?? {};
     const evidenceDelivery = recordEvidenceDelivery(c, {
       ...(stages.selection ? { selection: { items: stages.selection } } : {}),
-      request: { items: stages.request ?? [], text: forwardedText(script.forwardedBodies()) },
+      request: { items: stages.request ?? [], text: requestText },
     });
     return {
       caseId: c.id,
@@ -309,13 +329,9 @@ export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseR
     forwardsAt: true,
     embeds: memoryOn,
     usesStore: memoryOn && ctx.config.gmiRecall?.store === 'sqlite',
-    // The capture names its candidates by memory id alone: the selection stage counts them, its source lost.
-    evidence: memoryOn
-      ? ({ memoryRecall }) => {
-          const selection = gmiRecallSelection(memoryRecall);
-          return selection ? { selection } : undefined;
-        }
-      : undefined,
+    // The capture names its candidates by memory id alone; a memory the turn showed carries its text, which names the
+    // side it was filed as. A candidate left out is an item whose source is lost.
+    evidence: memoryOn ? ({ memoryRecall, memoryShown, sent }) => gmiRecallStages(memoryRecall, memoryShown, sent) : undefined,
     build: async ({ key, baseUrl, storePath }) =>
       agent({
         runtime: 'gmi',
