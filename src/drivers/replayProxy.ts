@@ -30,8 +30,8 @@ export interface ReplayScript {
    */
   refusals(): Array<{ status: number; code: string | null }>;
   /**
-   * With `keep`: each forwarded chat request's body, parsed, and the model its response named, in order. Empty
-   * otherwise. A kept body holds what the model saw: the memory block and the question.
+   * With `keep`: each forwarded chat request's body as sent, parsed, and the model its response named, in order.
+   * Empty otherwise. A kept body holds what the model saw: the memory block and the question.
    */
   kept(): Array<{ request: unknown; model: string | null }>;
   /**
@@ -46,7 +46,7 @@ export interface ReplayScript {
 
 /** One forwarded chat request and what came back. */
 export interface ForwardedExchange {
-  /** The request's body as sent. */
+  /** The request's body as sent (after the script's `rewrite`, when it has one). */
   body: string;
   /** Whether the provider answered it (a 2xx status). */
   ok: boolean;
@@ -57,8 +57,12 @@ export interface ForwardedExchange {
 export interface ReplayProxy {
   /** Base URL, ending in `/v1`. */
   url: string;
-  /** A case's script under `key`; `keep` keeps each forwarded request's body (`kept()`). */
-  script(key: string, options?: { keep?: boolean }): ReplayScript;
+  /**
+   * A case's script under `key`; `keep` keeps each forwarded request's body (`kept()`). `rewrite` gives the body each
+   * forwarded chat request is sent with (`--memory-framing strip-datamark`); every record of the request is of the
+   * body as sent. A rewrite that throws sends nothing: the agent's call fails with its message (HTTP 502).
+   */
+  script(key: string, options?: { keep?: boolean; rewrite?: (body: string) => string }): ReplayScript;
   close(): Promise<void>;
 }
 
@@ -73,6 +77,7 @@ interface State {
   models: Array<string | null>;
   refusals: Array<{ status: number; code: string | null }>;
   keep: boolean;
+  rewrite?: (body: string) => string;
   kept: Array<{ request: unknown; model: string | null }>;
   exchanges: ForwardedExchange[];
 }
@@ -194,12 +199,14 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
           return json(res, 404, { error: { message: `replay proxy: no route ${req.method} ${route}` } });
         }
         if (state.mode === 'forward') {
+          // Rewritten before anything is counted or sent: a rewrite that refuses the request sends nothing.
+          const sent = state.rewrite ? state.rewrite(raw.toString('utf8')) : raw.toString('utf8');
           state.forwarded += 1;
           const upstream = await fetch(`${o.upstreamBaseUrl}/chat/completions`, {
             method: 'POST',
             redirect: 'error',
             headers: { 'content-type': 'application/json', authorization: `Bearer ${o.upstreamApiKey}` },
-            body: raw.toString('utf8'),
+            body: sent,
           });
           const contentType = upstream.headers.get('content-type');
           const forwardedBody = Buffer.from(await upstream.arrayBuffer());
@@ -207,16 +214,16 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
           // Only an answered request names the snapshot that answered: a failed one the agent retries is not checked.
           if (upstream.ok) state.models.push(model);
           state.exchanges.push({
-            body: raw.toString('utf8'),
+            body: sent,
             ok: upstream.ok,
             reply: upstream.ok ? responseText(forwardedBody, contentType) : null,
           });
           if (state.keep) {
             let request: unknown;
             try {
-              request = JSON.parse(raw.toString('utf8'));
+              request = JSON.parse(sent);
             } catch {
-              request = raw.toString('utf8');
+              request = sent;
             }
             state.kept.push({ request, model });
           }
@@ -265,6 +272,7 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
       const state: State = {
         mode: 'replay', text: 'Noted.', sinceReply: 0, replayed: 0, extra: 0, forwarded: 0, modelReads: 0,
         models: [], refusals: [], keep: Boolean(options.keep), kept: [], exchanges: [],
+        ...(options.rewrite ? { rewrite: options.rewrite } : {}),
       };
       scripts.set(key, state);
       return {

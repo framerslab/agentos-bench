@@ -16,7 +16,8 @@ import { SetupFaultError } from '../core/setupFault.js';
 import { AGENTOS_VERSION, GMI_DRIVER_INSTRUCTIONS, GMI_DRIVER_VERSION } from './constants.js';
 import { agentMemoryOf } from './agentMemory.js';
 import { emptyFiling, fileHaystack, type FiledTurn, type FilingCounts, type FilingSession, type SentSide } from './filing.js';
-import { answeringRequestText, gmiRecallStages } from './evidence.js';
+import { answeringExchange, answeringRequestText, gmiRecallStages } from './evidence.js';
+import { wireMemoryOf } from './wireMemory.js';
 import { recordEvidenceDelivery, type DeliveredItem } from '../core/metrics/computeEvidenceDelivery.js';
 import { atLeastRelease, planTurnDates, turnDatesAgentosProblem, turnDatesOf, type TurnDatesMode, type TurnDatesRecord } from './turnDates.js';
 import { startReplayProxy, type ReplayProxy, type ReplayScript } from './replayProxy.js';
@@ -164,8 +165,17 @@ export interface DriverCaseSpec {
   replayedTurnDates?: TurnDatesRecord;
   /** A SQLite file of the case's own under the run's scratch directory, removed when the case ends. */
   usesStore: boolean;
-  /** Metadata the driver adds once the question is answered. */
-  metadata?: () => Record<string, unknown>;
+  /**
+   * The body each forwarded chat request is sent with, given the one the agent wrote (`--memory-framing
+   * strip-datamark`). Every record of the request (kept prompts, the delivered-evidence record, the memory tokens) is
+   * of the body as sent. Unset: sent as written.
+   */
+  rewrite?: (body: string) => string;
+  /**
+   * Metadata the driver adds once the question is answered, given the body of the forwarded request whose reply is the
+   * answer ({@link answeringExchange}, as sent; undefined when none was answered).
+   */
+  metadata?: (o: { answeringBody?: string }) => Record<string, unknown>;
   /** Called once the haystack is filed, just before the question is sent. */
   asking?: () => void;
   /**
@@ -221,7 +231,10 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
   const { proxy: proxyStarting, upstream } = replayProxy(spec.driver);
   const proxy = await proxyStarting;
   const key = caseKey(c.id);
-  const script: ReplayScript = proxy.script(key, { keep: Boolean(ctx.config.keepPrompts) });
+  const script: ReplayScript = proxy.script(key, {
+    keep: Boolean(ctx.config.keepPrompts),
+    ...(spec.rewrite ? { rewrite: spec.rewrite } : {}),
+  });
   const storePath = spec.usesStore ? path.join(ctx.scratchDir, `${spec.driver}-${safe(key)}.sqlite`) : undefined;
   const ingest: FilingCounts = emptyFiling();
   const filingMap: Record<string, string> = {};
@@ -259,17 +272,24 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     for (const returned of returnedModels) checkReturnedSnapshot(pinned, returned, 'subject');
     // What the answering request carried, read from the forwarded request whose reply is the answer (the question's
     // own words left out of its message), and what recall ranked.
-    const requestText = answeringRequestText(script.forwardedExchanges(), result.text, c.question);
+    const exchanges = script.forwardedExchanges();
+    const requestText = answeringRequestText(exchanges, result.text, c.question);
     const stages: { selection?: DeliveredItem[]; request?: DeliveredItem[] } =
       spec.evidence?.({ filedTurns, filingMap, sent, memoryRecall: result.memoryRecall, memoryShown: result.memoryShown, requestText }) ?? {};
     const evidenceDelivery = recordEvidenceDelivery(c, {
       ...(stages.selection ? { selection: { items: stages.selection } } : {}),
       request: { items: stages.request ?? [], text: requestText },
     });
+    // Timed before the memory is counted: loading the encoder is no part of the case's latency.
+    const latencyMs = Date.now() - start;
+    const questionMs = Date.now() - asked;
+    // The memory the answering request carried, as sent: the rows of a table are matched on what the reader received.
+    const answeringBody = answeringExchange(exchanges, result.text)?.body;
+    const wireMemory = await wireMemoryOf(answeringBody);
     return {
       caseId: c.id,
       actualOutput: result.text,
-      latencyMs: Date.now() - start,
+      latencyMs,
       tokensIn,
       tokensOut,
       usd,
@@ -289,12 +309,13 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
         filingMap,
         turnDates,
         evidenceDelivery,
-        questionMs: Date.now() - asked,
+        wireMemory,
+        questionMs,
         forwardedRequests: script.counts().forwarded,
         modelListReads: script.counts().modelReads,
         returnedModels,
         upstream,
-        ...(spec.metadata?.() ?? {}),
+        ...(spec.metadata?.({ answeringBody }) ?? {}),
         ...(ctx.config.keepPrompts ? { keptRequests: script.kept() } : {}),
       },
     };

@@ -4,6 +4,16 @@
  * is recorded under. Kept apart from the drivers so the CLI and the result store can read them without loading the
  * agent runtime.
  */
+import type { MemoryFraming } from './memoryFraming.js';
+import { STORE_RECALL_LIMIT } from './storeProvider.js';
+
+/**
+ * The recall limit a run names apart from the store's own: the one given, unless it is the store's own limit (8), which
+ * is the run that names none. Undefined then, so an explicit 8 shares the row and the cache key of `agent-on`.
+ */
+export function namedStoreRecallLimit(config: { storeRecallLimit?: number }): number | undefined {
+  return config.storeRecallLimit === STORE_RECALL_LIMIT ? undefined : config.storeRecallLimit;
+}
 
 /**
  * `--agent-memory`:
@@ -38,18 +48,29 @@ export function agentMemoryOf(config: { driver?: 'gmi' | 'agent'; agentMemory?: 
 /**
  * The label a driver run is recorded under: in its run file's name, its summary row's key and the row's `driver`.
  * `gmi` for `--driver gmi` with memory on (the label such runs have always had); otherwise the driver and its memory
- * mode (`agent-default`, `agent-on`, `agent-frozen`, `agent-gold`, `gmi-default`). A `--turn-dates` mode other than
- * `all` follows (`gmi-turn-dates-filed`, `agent-on-turn-dates-off`), so no two rows of a table share a summary row or a
- * file.
+ * mode (`agent-default`, `agent-on`, `agent-frozen`, `agent-gold`, `gmi-default`). The agent driver's controls a run
+ * sets follow, in this order: `--store-recall-limit` (`-recall-limit-<n>`), `--agent-memory-budget`
+ * (`-memory-budget-<tokens>`) and `--memory-framing strip-datamark` (`-strip-datamark`); then a `--turn-dates` mode
+ * other than `all` (`gmi-turn-dates-filed`, `agent-on-strip-datamark-turn-dates-off`), so no two rows of a table share
+ * a summary row or a file. A run that sets none of them keeps the label it always had, and so does one that names a
+ * control's default (`--memory-framing production`, `--store-recall-limit 8`).
  */
 export function driverLabel(config: {
   driver?: 'gmi' | 'agent';
   agentMemory?: AgentMemoryMode;
   turnDates?: 'all' | 'filed' | 'off';
+  memoryFraming?: MemoryFraming;
+  storeRecallLimit?: number;
+  agentMemoryBudget?: number;
 }): string | undefined {
   if (!config.driver) return undefined;
   const mode = agentMemoryOf(config);
-  const label = config.driver === 'gmi' && mode === 'on' ? 'gmi' : `${config.driver}-${mode}`;
+  const parts = [config.driver === 'gmi' && mode === 'on' ? 'gmi' : `${config.driver}-${mode}`];
+  const recallLimit = namedStoreRecallLimit(config);
+  if (recallLimit !== undefined) parts.push(`recall-limit-${recallLimit}`);
+  if (config.agentMemoryBudget !== undefined) parts.push(`memory-budget-${config.agentMemoryBudget}`);
+  if (config.memoryFraming === 'strip-datamark') parts.push('strip-datamark');
   const dates = config.turnDates ?? 'all';
-  return dates === 'all' ? label : `${label}-turn-dates-${dates}`;
+  if (dates !== 'all') parts.push(`turn-dates-${dates}`);
+  return parts.join('-');
 }

@@ -59,6 +59,8 @@ import { isDatedSnapshot } from './core/snapshots.js';
 import { AGENT_MEMORY_MODES, parseAgentMemory, type AgentMemoryMode } from './drivers/agentMemory.js';
 import { parseTurnDates, turnDatesAgentosProblem, turnDatesOf, type TurnDatesMode } from './drivers/turnDates.js';
 import { TURN_DATES_AGENTOS_VERSION } from './drivers/constants.js';
+import { parseMemoryFraming, type MemoryFraming } from './drivers/memoryFraming.js';
+import { agentMemoryControlProblem } from './core/BenchmarkRunner.js';
 
 /**
  * The `run` options that act under `--driver gmi`, by commander attribute name: the driver's own, the models, the
@@ -73,6 +75,9 @@ const GMI_DRIVER_OPTIONS: ReadonlySet<string> = new Set([
   'agentMemory',
   'frozenFrom',
   'turnDates',
+  'memoryFraming',
+  'storeRecallLimit',
+  'agentMemoryBudget',
   'keepPrompts',
   'spendStop',
   'budget',
@@ -603,6 +608,18 @@ function parsePositiveInteger(v: string): number {
   return n;
 }
 
+/**
+ * A flag's value as a whole number of 1 or more, written in digits alone: `6e3`, `2.5` and `08x` are refused rather
+ * than read by their numeric prefix, so a run is never labelled and keyed by a value the operator did not type.
+ */
+function strictPositiveInteger(flag: string): (v: string) => number {
+  return (v: string): number => {
+    const n = /^[1-9]\d*$/.test(v) ? Number(v) : Number.NaN;
+    if (!Number.isSafeInteger(n)) throw new Error(`${flag} must be a positive integer (>= 1), got '${v}'`);
+    return n;
+  };
+}
+
 function parseFloatArg(v: string): number {
   const n = Number.parseFloat(v);
   if (!Number.isFinite(n) || n < 0) throw new Error(`Expected non-negative number, got ${v}`);
@@ -848,6 +865,21 @@ export function buildCli(): Command {
       '--turn-dates <mode>',
       `With --driver: the time each turn is sent at. 'all' (the default): each filed turn at its session's date (the k-th user turn of a session 10 seconds after the one before) and the question at the question's date; 'filed': the filed turns dated, the question sent with no time, so ages are measured from the run's clock; 'off': no time on any turn, as drivers before gmi-driver/2 and agent-driver/2 sent. The dates stay in the turns' text in every mode. A date that does not parse sends its turn with no time and marks the case undated. 'all' and 'filed' need @framers/agentos ${TURN_DATES_AGENTOS_VERSION} or newer.`,
       parseTurnDates
+    )
+    .option(
+      '--memory-framing <mode>',
+      "With --driver agent: how the recalled memory reaches the model. 'production' (the default): as agent() sends it, a <memory_recall> JSON block with ^ in place of each run of whitespace in each recalled text; 'strip-datamark': the same request with every ^ inside each <memory_recall> block read back as a space, and every other byte as production sends it (needs --agent-memory on, frozen or gold).",
+      parseMemoryFraming
+    )
+    .option(
+      '--store-recall-limit <n>',
+      'With --driver agent --agent-memory on: how many traces the memory store recalls for a turn, a whole number >= 1. Unset: 8, the store\'s own (an explicit 8 is that same run).',
+      strictPositiveInteger('--store-recall-limit')
+    )
+    .option(
+      '--agent-memory-budget <tokens>',
+      "With --driver agent --agent-memory on: the memory provider's token budget, memoryProviderOptions.tokenBudget, a whole number >= 1. Unset: the library default.",
+      strictPositiveInteger('--agent-memory-budget')
     )
     .option(
       '--keep-prompts',
@@ -1221,6 +1253,16 @@ export function buildCli(): Command {
         if ((agentMemory === 'frozen') !== (opts.frozenFrom !== undefined)) {
           return refuse('--agent-memory frozen and --frozen-from <a --driver gmi run file> go together');
         }
+        // The agent driver's memory controls: --memory-framing under --driver agent, strip-datamark only where a block
+        // is sent; the store's limits only under --driver agent --agent-memory on.
+        const controlProblem = agentMemoryControlProblem({
+          driver,
+          agentMemory,
+          memoryFraming: opts.memoryFraming as MemoryFraming | undefined,
+          storeRecallLimit: opts.storeRecallLimit as number | undefined,
+          agentMemoryBudget: opts.agentMemoryBudget as number | undefined,
+        });
+        if (controlProblem) return refuse(controlProblem);
         // An older @framers/agentos drops a turn's time without a word: a dated mode on it would record undated answers.
         const datesProblem = turnDatesAgentosProblem(turnDatesOf({ turnDates: opts.turnDates as TurnDatesMode | undefined }));
         if (datesProblem) return refuse(datesProblem);
@@ -1250,10 +1292,13 @@ export function buildCli(): Command {
         opts.readerSnapshot !== undefined ||
         opts.agentMemory !== undefined ||
         opts.frozenFrom !== undefined ||
-        opts.turnDates !== undefined
+        opts.turnDates !== undefined ||
+        opts.memoryFraming !== undefined ||
+        opts.storeRecallLimit !== undefined ||
+        opts.agentMemoryBudget !== undefined
       ) {
         console.error(
-          '[cli] --budget, --gmi-store, --recall, --reader-snapshot, --agent-memory, --frozen-from and --turn-dates take effect only with --driver gmi or --driver agent.'
+          '[cli] --budget, --gmi-store, --recall, --reader-snapshot, --agent-memory, --frozen-from, --turn-dates, --memory-framing, --store-recall-limit and --agent-memory-budget take effect only with --driver gmi or --driver agent.'
         );
         process.exitCode = 2;
         return;
@@ -1412,6 +1457,9 @@ export function buildCli(): Command {
         agentMemory: opts.agentMemory as AgentMemoryMode | undefined,
         frozenFrom: typeof opts.frozenFrom === 'string' ? path.resolve(opts.frozenFrom) : undefined,
         turnDates: opts.turnDates as TurnDatesMode | undefined,
+        memoryFraming: opts.memoryFraming as MemoryFraming | undefined,
+        storeRecallLimit: opts.storeRecallLimit as number | undefined,
+        agentMemoryBudget: opts.agentMemoryBudget as number | undefined,
         keepPrompts: opts.keepPrompts ? true : undefined,
         spendStop: opts.spendStop as number | undefined,
         gmiRecall:
