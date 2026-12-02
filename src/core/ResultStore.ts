@@ -17,6 +17,7 @@
  */
 
 import { driverLabel } from '../drivers/agentMemory.js';
+import { turnDatesOf } from '../drivers/turnDates.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { BenchResult, BenchmarkFamily, RunConfig } from './IBenchmark.js';
@@ -49,6 +50,11 @@ export interface SummaryEntry {
    * modes as a bench-path run, so this is what tells the two rows apart.
    */
   driver?: string;
+  /**
+   * A driver row's `--turn-dates` mode. A driver row saved before the drivers dated their turns has none: it was
+   * answered with no time on any turn, and {@link ResultStore.readSummary} reads it as the `off` row.
+   */
+  turnDates?: 'all' | 'filed' | 'off';
   totalCases: number;
   accuracy: number;
   avgScore: number;
@@ -137,13 +143,15 @@ export class ResultStore {
   }
 
   /**
-   * Read the rolling summary. Returns an empty summary if none exists yet.
+   * Read the rolling summary. Returns an empty summary if none exists yet. A driver row saved before the drivers
+   * dated their turns ({@link SummaryEntry.turnDates} unset) is read as the `--turn-dates off` row it was, under that
+   * label (`gmi-turn-dates-off`), so a dated run's row never shares its key; the next save writes it back so.
    */
   async readSummary(): Promise<ResultsSummary> {
     const summaryPath = path.join(this.resultsDir, 'summary.json');
     try {
       const raw = await fs.readFile(summaryPath, 'utf8');
-      return JSON.parse(raw) as ResultsSummary;
+      return withLegacyDriverRowsOff(JSON.parse(raw) as ResultsSummary);
     } catch (err: unknown) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         return { updatedAt: new Date().toISOString(), latest: {} };
@@ -218,7 +226,7 @@ export class ResultStore {
       reader: r.config.reader,
       memoryMode: r.config.memoryMode,
       replayMode: r.config.replayMode,
-      ...(r.config.driver ? { driver: driverLabel(r.config) } : {}),
+      ...(r.config.driver ? { driver: driverLabel(r.config), turnDates: turnDatesOf(r.config) } : {}),
       totalCases: r.totalCases,
       accuracy: r.accuracy,
       avgScore: r.avgScore,
@@ -242,6 +250,26 @@ export class ResultStore {
     await fs.mkdir(this.resultsDir, { recursive: true });
     await fs.writeFile(summaryPath, JSON.stringify(summary, null, 2));
   }
+}
+
+/**
+ * `summary` with each driver row saved before the drivers dated their turns moved to the `off` row's key and label.
+ * When an `off` row already stands at that key, the one with more cases stays, as a save's N guard keeps it.
+ */
+function withLegacyDriverRowsOff(summary: ResultsSummary): ResultsSummary {
+  const latest: Record<string, SummaryEntry> = {};
+  const legacy: SummaryEntry[] = [];
+  for (const [key, entry] of Object.entries(summary.latest ?? {})) {
+    if (entry.driver && entry.turnDates === undefined) legacy.push(entry);
+    else latest[key] = entry;
+  }
+  for (const entry of legacy) {
+    const moved: SummaryEntry = { ...entry, driver: `${entry.driver}-turn-dates-off`, turnDates: 'off' };
+    const key = summaryKey(moved);
+    const standing = latest[key];
+    if (!standing || standing.totalCases < moved.totalCases) latest[key] = moved;
+  }
+  return { ...summary, latest };
 }
 
 /** Utility re-export so callers don't have to import separately. */

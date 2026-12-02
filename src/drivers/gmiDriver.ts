@@ -3,6 +3,7 @@
  * @description Answers one case through an AgentOS agent on the GMI runtime: the haystack is filed
  * through the agent's own session (one session per case, its history cleared after each haystack
  * session), the question is asked last, and the turn's recall record goes into the case's metadata.
+ * Each filed turn goes at its session's date and the question at its date (`--turn-dates`, turnDates.ts).
  * See the README, "The GMI driver".
  */
 import { randomBytes } from 'node:crypto';
@@ -15,6 +16,7 @@ import { SetupFaultError } from '../core/setupFault.js';
 import { AGENTOS_VERSION, GMI_DRIVER_INSTRUCTIONS, GMI_DRIVER_VERSION } from './constants.js';
 import { agentMemoryOf } from './agentMemory.js';
 import { emptyFiling, fileHaystack, type FilingCounts, type FilingSession } from './filing.js';
+import { planTurnDates, turnDatesAgentosProblem, turnDatesOf, type TurnDatesMode, type TurnDatesRecord } from './turnDates.js';
 import { startReplayProxy, type ReplayProxy, type ReplayScript } from './replayProxy.js';
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamMismatch, gmiUpstreamProblem } from './upstream.js';
 
@@ -135,6 +137,17 @@ export interface DriverCaseSpec {
   build(o: { key: string; baseUrl: string; storePath?: string }): Promise<DriverAgent>;
   /** Whether the agent embeds what it files (an estimate of that cost is booked, a failed case's too). */
   embeds: boolean;
+  /**
+   * Whether the agent's session passes `send(text, { at })`'s time on to the agent (`agent()`'s sessions do, on
+   * `@framers/agentos` 0.21.7 or newer). A driver that does not say so sends every turn with no time: its cases run as
+   * `--turn-dates off` when the run names no mode, and a run that names a dated mode is refused.
+   */
+  forwardsAt?: boolean;
+  /**
+   * How the memory block the agent replays rather than files was dated (`--agent-memory frozen`: the source run's
+   * case record). A block dated under another mode than this run's, or undated, marks a dated case undated.
+   */
+  replayedTurnDates?: TurnDatesRecord;
   /** A SQLite file of the case's own under the run's scratch directory, removed when the case ends. */
   usesStore: boolean;
   /** Metadata the driver adds once the question is answered. */
@@ -148,12 +161,26 @@ export type KeptRequest = { request: unknown; model: string | null };
 
 /**
  * Answers one case through a driver's agent: the haystack filed through the agent's own session (filing.ts), the
- * question asked last with the replay proxy forwarding, the subject's snapshots checked, the cost booked. A case that
- * fails partway books what it filed: the embedding estimate is booked in a `finally`.
+ * question asked last with the replay proxy forwarding, the subject's snapshots checked, the cost booked. Under
+ * `--turn-dates all` (the default) each filed turn goes at its session's date and the question at its date; `filed`
+ * dates the filed turns alone; `off` sends no time. The times are planned before the case sends anything
+ * (`planTurnDates`), so a date AgentOS would refuse goes with no time and marks the case rather than failing it. A
+ * case that fails partway books what it filed: the embedding estimate is booked in a `finally`.
  */
 export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: DriverCaseSpec): Promise<CaseRun> {
   const start = Date.now();
   const label = `--driver ${spec.driver}`;
+  // A driver that has not said its sessions forward a turn's time sends none: `off` unless the run names a mode, and a
+  // dated mode named for it is refused. An installed release that would drop each turn's time is refused too, before
+  // the case takes a key or sends anything.
+  const mode: TurnDatesMode = spec.forwardsAt ? turnDatesOf(ctx.config) : (ctx.config.turnDates ?? 'off');
+  if (!spec.forwardsAt && mode !== 'off') {
+    throw new Error(
+      `${label}: --turn-dates ${mode} sends each turn at its date, and this driver has not said its sessions pass a turn's time on (forwardsAt); run it with --turn-dates off`,
+    );
+  }
+  const datesProblem = turnDatesAgentosProblem(mode);
+  if (datesProblem) throw new Error(`${label}: ${datesProblem}`);
   // Before the case takes a key, so a refused embedder leaves nothing scripted behind.
   const embedderModel = spec.embeds ? embedderModelOf(ctx.config, label) : undefined;
   // The run file and the cache key name the run's upstream: a case that would send elsewhere is refused before it
@@ -167,18 +194,25 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
   const storePath = spec.usesStore ? path.join(ctx.scratchDir, `${spec.driver}-${safe(key)}.sqlite`) : undefined;
   const ingest: FilingCounts = emptyFiling();
   const filingMap: Record<string, string> = {};
+  const plan = planTurnDates(c, mode);
+  const turnDates = { ...plan.record };
+  // A replayed block dated otherwise than this run reads its lines' ages from another clock: not a dated read.
+  const replayed = spec.replayedTurnDates;
+  if (mode !== 'off' && replayed && (replayed.mode !== mode || replayed.undated)) turnDates.undated = true;
   let question = '';
   let a: DriverAgent | undefined;
   try {
     a = await spec.build({ key, baseUrl: proxy.url, storePath });
     // One session per case, under one user: every line it files stays in scope for the question.
     const session = a.session(key, { userId: key });
-    await fileHaystack(c, session, script, ingest, filingMap);
+    await fileHaystack(c, session, script, ingest, filingMap, plan.sessionAt);
 
     script.forward();
     const asked = Date.now();
     question = c.questionDate ? `(Today is ${c.questionDate}.)\n${c.question}` : c.question;
-    const result = await session.send(question);
+    // Under `all` the question goes at its planned date, or with no time; under `filed` and `off`, with none.
+    const questionAt = plan.questionAt;
+    const result = await (questionAt !== undefined ? session.send(question, { at: questionAt }) : session.send(question));
     const tokensIn = result.usage.promptTokens;
     const tokensOut = result.usage.completionTokens;
     const usd = ctx.costTracker.record({ category: 'reader', model: ctx.config.reader, tokensIn, tokensOut, tag: c.id });
@@ -210,6 +244,7 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
         memoryRecall: result.memoryRecall ?? null,
         ingest,
         filingMap,
+        turnDates,
         questionMs: Date.now() - asked,
         forwardedRequests: script.counts().forwarded,
         modelListReads: script.counts().modelReads,
@@ -250,6 +285,7 @@ export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseR
   return runDriverCase(c, ctx, {
     driver: 'gmi',
     driverVersion: GMI_DRIVER_VERSION,
+    forwardsAt: true,
     embeds: memoryOn,
     usesStore: memoryOn && ctx.config.gmiRecall?.store === 'sqlite',
     build: async ({ key, baseUrl, storePath }) =>

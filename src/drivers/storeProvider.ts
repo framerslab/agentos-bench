@@ -3,10 +3,11 @@
  * @description The memory providers the agent driver hands `agent()` (`memoryProvider`):
  *
  * - {@link storeProvider}: a `Memory` store, filed and recalled as a souled agent's own provider does
- *   (`souledAgent.js` in `@framers/agentos` 0.21.5): each side of a turn is remembered as an episodic trace of the
- *   conversation's scope with its speaker in the metadata, and a turn recalls at most 8 traces of that scope, each a
- *   line `[<speaker>, <age>] <text on one line>`, best first, while they fit the token budget. No soul, no wiki pages,
- *   no policy hook. It records every candidate a recall ranked, kept or cut, by trace id.
+ *   (`souledAgent.js` in `@framers/agentos` 0.21.7): each side of a turn is remembered as an episodic trace of the
+ *   conversation's scope with its speaker in the metadata, at the time the turn names (`context.at`), and a turn
+ *   recalls at most 8 traces of that scope at its time, each a line `[<speaker>, <age>] <text on one line>` with the
+ *   age measured from that time, best first, while they fit the token budget. No soul, no wiki pages, no policy hook.
+ *   It records every candidate a recall ranked, kept or cut, by trace id.
  * - {@link frozenProvider}: one fixed text as the whole recall (another run's memory block, replayed).
  * - {@link goldProvider}: a case's gold sessions, whole, one record each.
  */
@@ -22,7 +23,11 @@ const CHARS_PER_TOKEN = 4;
 /** The metadata key the speaker of a trace is kept under (`SPEAKER_METADATA_KEY`). */
 const SPEAKER_KEY = 'speaker';
 
-/** The `Memory` facade's calls the store provider makes. */
+/**
+ * The `Memory` facade's calls the store provider makes. `remember` takes the trace's time as `createdAt` and `recall`
+ * the time its accesses are recorded at as `at`, both in Unix milliseconds: options the facade keeps for a souled
+ * agent's provider, which passes the time a turn names.
+ */
 export interface StoreMemory {
   remember(content: string, options: Record<string, unknown>): Promise<{ id: string }>;
   recall(query: string, options: Record<string, unknown>): Promise<Array<{ trace: StoreTrace; score?: number }>>;
@@ -54,15 +59,29 @@ const estimateTokens = (text: string): number => Math.ceil(text.length / CHARS_P
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
+/** The last instant a `Date` holds (+275760-09-13), in epoch ms. */
+const LATEST_DATE_MS = 8.64e15;
 
 /**
  * A trace's age with its UTC calendar date beside it (`26 days ago, 2026-10-13`), as the library's memory block dates a
- * recalled trace (`formatMemoryAge` in `cognition/memory/core/prompt/MemoryFormatters.js`, 0.21.5). Written out here:
- * that module is reachable only through the package's wildcard export, which the test runner's resolver does not
- * serve.
+ * recalled trace (`formatMemoryAge` in `cognition/memory/core/prompt/MemoryFormatters.js`, 0.21.7). A trace a
+ * minute or more after `now`, one filed at a time after the recall's own, reads ahead (`in 5m`, `in 3h`, `in 3d`,
+ * `in 12 days`). Written out here: that module is reachable only through the package's wildcard export, which the test
+ * runner's resolver does not serve.
  */
 export function formatMemoryAge(timestampMs: number, now: number): string {
   const elapsed = now - timestampMs;
+  if (elapsed <= -MINUTE_MS && timestampMs <= LATEST_DATE_MS) {
+    const ahead = Math.floor(-elapsed / MINUTE_MS);
+    let until: string;
+    if (ahead < 60) until = `in ${ahead}m`;
+    else if (Math.floor(ahead / 60) < 24) until = `in ${Math.floor(ahead / 60)}h`;
+    else {
+      const days = Math.floor(timestampMs / DAY_MS) - Math.floor(now / DAY_MS);
+      until = days < 7 ? `in ${days}d` : `in ${days} days`;
+    }
+    return withDate(until, timestampMs);
+  }
   const minutes = Math.floor(elapsed / MINUTE_MS);
   let age: string;
   if (minutes < 1) age = 'just now';
@@ -72,6 +91,11 @@ export function formatMemoryAge(timestampMs: number, now: number): string {
     const days = Math.floor(now / DAY_MS) - Math.floor(timestampMs / DAY_MS);
     age = days < 7 ? `${days}d ago` : `${days} days ago`;
   }
+  return withDate(age, timestampMs);
+}
+
+/** `age` with the UTC calendar date of `timestampMs` beside it, or alone when the time has no date. */
+function withDate(age: string, timestampMs: number): string {
   if (!Number.isFinite(timestampMs) || timestampMs <= 0) return age;
   const date = new Date(timestampMs);
   return Number.isNaN(date.getTime()) ? age : `${age}, ${date.toISOString().slice(0, 10)}`;
@@ -146,9 +170,11 @@ function speakerIn(metadata: unknown): 'user' | 'assistant' | undefined {
 /**
  * A memory provider over `memory`, under one conversation scope (`scopeId`). Each `observe` remembers one side of a
  * turn and resolves `{ role, outcome: 'written', traceId }`; each `getContext` recalls at most 8 traces and records
- * its candidates in `recalls`. `now` dates each line's age. It defaults to the wall clock at recall, as a souled agent's
- * own provider dates its lines (`Date.now()` before `formatMemoryAge` in `dist/api/souledAgent.js`, 0.21.5); the agent
- * driver keeps the default, so a store row's lines read as a souled agent's do.
+ * its candidates in `recalls`. A turn that names its time (`context.at`, the `at` its `send` named) is filed at it, and
+ * its recall is made at it, each line's age measured from it, as a souled agent's own provider does
+ * (`dist/api/souledAgent.js`, 0.21.7). A turn that names none is filed at the time of the call, and its lines are
+ * dated from `now`, which defaults to the wall clock at recall; the agent driver keeps the default, so a store row's
+ * lines read as a souled agent's do.
  */
 export function storeProvider(
   memory: StoreMemory,
@@ -156,20 +182,28 @@ export function storeProvider(
 ): AgentMemoryProvider {
   const now = options.now ?? Date.now;
   return {
-    observe: async (role, text) => {
+    observe: async (role, text, context) => {
+      const at = context?.at;
       const trace = await memory.remember(text, {
         type: 'episodic',
         scope: 'conversation',
         scopeId: options.scopeId,
         metadata: { [SPEAKER_KEY]: role },
+        ...(at !== undefined ? { createdAt: at } : {}),
       });
       return { role, outcome: 'written', traceId: trace.id };
     },
     getContext: async (text, opts) => {
-      const recalled = await memory.recall(text, { scope: 'conversation', scopeId: options.scopeId, limit: STORE_RECALL_LIMIT });
+      const turnAt = opts?.context?.at;
+      const recalled = await memory.recall(text, {
+        scope: 'conversation',
+        scopeId: options.scopeId,
+        limit: STORE_RECALL_LIMIT,
+        ...(turnAt !== undefined ? { at: turnAt } : {}),
+      });
       const rank = (score: unknown): number => (typeof score === 'number' && Number.isFinite(score) ? score : 0);
       const scored = [...recalled].sort((a, b) => rank(b.score) - rank(a.score));
-      const at = now();
+      const at = turnAt ?? now();
       const lines: Line[] = await Promise.all(
         scored.map(async ({ trace }) => {
           const speaker = speakerIn((await memory.readTrace(trace.id))?.metadata);

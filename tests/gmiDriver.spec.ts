@@ -4,16 +4,19 @@
  * filed through the agent's own session, only the question reaches the provider, and the case keeps
  * the turn's recall record.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, promises as fs, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { buildCli } from '../src/cli.js';
 import { BenchmarkRunner, computeCaseRunKeyParts, resolveRunConfig } from '../src/core/BenchmarkRunner.js';
+import { Cache } from '../src/core/Cache.js';
 import { readCaseIds } from '../src/core/caseIds.js';
-import type { RunConfig } from '../src/core/IBenchmark.js';
-import { gmiMemoryOption, gmiUpstreamProblem, parseGmiRerank, resetGmiDriver } from '../src/drivers/gmiDriver.js';
+import { CostTracker } from '../src/core/CostTracker.js';
+import type { BenchCase, BenchContext, RunConfig } from '../src/core/IBenchmark.js';
+import { driverLabel } from '../src/drivers/agentMemory.js';
+import { gmiMemoryOption, gmiUpstreamProblem, parseGmiRerank, resetGmiDriver, runDriverCase } from '../src/drivers/gmiDriver.js';
 import { LongMemEvalJudge, LongMemEvalS, MockReader } from '../src/index.js';
 import { startOpenAiStub, type OpenAiStub } from './helpers/openaiStub.js';
 
@@ -590,12 +593,13 @@ describe('run --driver gmi', () => {
     // A budget of 0 tokens would send an empty memory block for every question.
     [['--budget', '0'], 'positive integer'],
     [['--recall', 'sparse'], "--recall must be 'dense' | 'hybrid'"],
+    [['--turn-dates', 'sometimes'], "--turn-dates must be 'all' | 'filed' | 'off'"],
   ])('refuses the value in %j', async (extra, named) => {
     await expect(run(...extra)).rejects.toThrow(named);
     expect(stub.chat).toEqual([]);
   });
 
-  it.each([[['--budget', '800']], [['--gmi-store', 'sqlite']], [['--recall', 'hybrid']]])('refuses %j without the driver', async (extra) => {
+  it.each([[['--budget', '800']], [['--gmi-store', 'sqlite']], [['--recall', 'hybrid']], [['--turn-dates', 'off']]])('refuses %j without the driver', async (extra) => {
     const errors = await captureErrors(() =>
       buildCli().parseAsync([
         'node', 'agentos-bench', 'run', 'longmemeval-s', '--data-dir', dataDir, '--results-dir', resultsDir,
@@ -764,6 +768,310 @@ describe('run --driver gmi', () => {
     expect(existsSync(path.join(resultsDir, 'runs'))).toBe(false);
     expect(existsSync(path.join(resultsDir, 'summary.json'))).toBe(false);
   });
+
+  /**
+   * A knowledge update, once with ISO dates and once with LongMemEval's own. Every filed line shares the question's
+   * words, so each one is recalled into the question's memory block.
+   */
+  const DATED_CASES = [
+    {
+      question_id: 'dated-iso',
+      question_type: 'knowledge-update',
+      question: 'What is my coffee order now?',
+      answer: 'a cortado',
+      question_date: '2026-04-18',
+      haystack_sessions: [
+        [
+          { role: 'user', content: 'My coffee order is an oat flat white.' },
+          { role: 'assistant', content: 'Noted, your coffee order is an oat flat white.' },
+        ],
+        [
+          { role: 'user', content: 'My coffee order is now a cortado.' },
+          { role: 'assistant', content: 'Noted, your coffee order is now a cortado.' },
+        ],
+      ],
+      haystack_dates: ['2026-04-01', '2026-04-02'],
+      haystack_session_ids: ['s0', 's1'],
+    },
+    {
+      question_id: 'dated-longmemeval',
+      question_type: 'knowledge-update',
+      question: 'What is my coffee order now?',
+      answer: 'a cortado',
+      question_date: '2023/05/30 (Tue) 23:40',
+      haystack_sessions: [
+        [
+          { role: 'user', content: 'My coffee order is an oat flat white.' },
+          { role: 'assistant', content: 'Noted, your coffee order is an oat flat white.' },
+        ],
+        [
+          { role: 'user', content: 'My coffee order is now a cortado.' },
+          { role: 'assistant', content: 'Noted, your coffee order is now a cortado.' },
+        ],
+      ],
+      haystack_dates: ['2023/05/20 (Sat) 02:21', '2023/05/21 (Sun) 10:05'],
+      haystack_session_ids: ['s0', 's1'],
+    },
+  ];
+  /** Every message of a request the stub received, as text. */
+  const requestText = (seen: { body: { messages: Array<{ content: unknown }> } }): string =>
+    seen.body.messages.map((m) => textOf(m.content)).join('\n');
+  it(
+    "the question's memory block dates each filed line from its session's date, measured from the question's date",
+    async () => {
+      await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify(DATED_CASES));
+      await run('--budget', '1600');
+      const result = await onlyRun();
+      expect(result.cases.map((c: { error?: string }) => c.error)).toEqual([undefined, undefined]);
+      expect(stub.chat).toHaveLength(2);
+      const [iso, longMemEval] = stub.chat.map(requestText);
+      expect(iso).toContain('17 days ago, 2026-04-01');
+      expect(iso).toContain('16 days ago, 2026-04-02');
+      expect(longMemEval).toContain('10 days ago, 2023-05-20');
+      expect(longMemEval).toContain('9 days ago, 2023-05-21');
+      // Not the run's clock: a line filed and asked on it reads `just now`.
+      for (const sent of [iso, longMemEval]) expect(sent).not.toContain('just now');
+      // The dates stay in the text as well.
+      expect(iso).toContain('(Today is 2026-04-18.)');
+      expect(longMemEval).toContain('(Today is 2023/05/30 (Tue) 23:40.)');
+      for (const c of result.cases) {
+        expect(c.metadata.driverVersion).toBe('gmi-driver/2');
+        expect(c.metadata.turnDates).toEqual({ mode: 'all', datedSessions: 2, undatedSessions: 0, question: 'dated', afterQuestion: 0, undated: false });
+      }
+    },
+    END_TO_END_TIMEOUT_MS,
+  );
+
+  it(
+    "--turn-dates filed dates the filed lines and asks on the run's clock; --turn-dates off sends no time at all",
+    async () => {
+      // The run's clock is held at 2026-04-20 12:00 UTC (only Date is faked; timers and I/O run as they do).
+      vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+      vi.setSystemTime(new Date(Date.UTC(2026, 3, 20, 12, 0)));
+      try {
+        await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify([DATED_CASES[0]]));
+        await run('--turn-dates', 'filed');
+        const filed = await onlyRun();
+        expect(filed.config.turnDates).toBe('filed');
+        expect(filed.cases.map((c: { error?: string }) => c.error)).toEqual([undefined]);
+        // Filed at their sessions' dates, asked on the run's clock: each age measured from 2026-04-20, beside its
+        // session's date.
+        const filedSent = requestText(stub.chat[0]!);
+        expect(filedSent).toContain('19 days ago, 2026-04-01');
+        expect(filedSent).toContain('18 days ago, 2026-04-02');
+        expect(filedSent).not.toContain('17 days ago');
+        expect(filed.cases[0].metadata.turnDates).toEqual({
+          mode: 'filed',
+          datedSessions: 2,
+          undatedSessions: 0,
+          question: 'off',
+          afterQuestion: 0,
+          undated: false,
+        });
+        // The mode names the run's file, so no two modes share one.
+        expect(await fs.readdir(path.join(resultsDir, 'runs'))).toEqual([expect.stringMatching(/--gmi-turn-dates-filed\.json$/)]);
+
+        await fs.rm(path.join(resultsDir, 'runs'), { recursive: true, force: true });
+        await run('--turn-dates', 'off');
+        const off = await onlyRun();
+        expect(off.cases.map((c: { error?: string }) => c.error)).toEqual([undefined]);
+        // Filed and asked on the run's clock: every line just now, on 2026-04-20, and no session's date beside an age.
+        expect(stub.chat).toHaveLength(2);
+        const offSent = requestText(stub.chat[1]!);
+        expect(offSent).toContain('just now, 2026-04-20');
+        expect(offSent).not.toMatch(/(ago|in \d+\w*), 2026-04-0[12]/);
+        expect(offSent).not.toMatch(/in \d+\w*, 2026-04-20/);
+        expect(off.cases[0].metadata.turnDates).toEqual({
+          mode: 'off',
+          datedSessions: 0,
+          undatedSessions: 0,
+          question: 'off',
+          afterQuestion: 0,
+          undated: false,
+        });
+        expect(await fs.readdir(path.join(resultsDir, 'runs'))).toEqual([expect.stringMatching(/--gmi-turn-dates-off\.json$/)]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+    END_TO_END_TIMEOUT_MS,
+  );
+
+  describe("each turn's time, as the driver sends it", () => {
+    const SESSION_AT = Date.UTC(2023, 4, 20, 2, 21);
+    const SECOND_SESSION_AT = Date.UTC(2023, 4, 21, 10, 0);
+    const QUESTION_AT = Date.UTC(2023, 4, 30, 23, 40);
+    /** Two sessions in LongMemEval's own date form; the first has a turn with no words, which files nothing. */
+    const steps = (dates: { first?: string; second?: string; question?: string } = {}): BenchCase => ({
+      id: 'steps',
+      type: 'temporal-reasoning',
+      question: 'When did I order?',
+      expected: 'x',
+      ...('question' in dates ? (dates.question === undefined ? {} : { questionDate: dates.question }) : { questionDate: '2023/05/30 (Tue) 23:40' }),
+      haystack: [
+        {
+          sessionId: 'a',
+          date: 'first' in dates ? (dates.first ?? '') : '2023/05/20 (Sat) 02:21',
+          turns: [
+            { role: 'user', content: 'First.' },
+            { role: 'assistant', content: 'One.' },
+            { role: 'user', content: '   ' },
+            { role: 'user', content: 'Second.' },
+            { role: 'user', content: 'Third.' },
+            { role: 'assistant', content: 'Three.' },
+          ],
+        },
+        { sessionId: 'b', date: 'second' in dates ? (dates.second ?? '') : '2023/05/21 (Sun) 10:00', turns: [{ role: 'user', content: 'Fourth.' }] },
+      ],
+    });
+    /** Runs `c` through a driver agent that answers every turn and records each send's text and options. */
+    /** `forwardsAt: 'unset'` leaves the spec's opt-in out, as a driver written before it would. */
+    const sendsOf = async (c: BenchCase, turnDates?: 'all' | 'filed' | 'off', forwardsAt: boolean | 'unset' = true) => {
+      const sends: Array<{ text: string; options: unknown }> = [];
+      const ctx = {
+        config: resolveRunConfig({
+          reader: 'gpt-4o-mini',
+          memoryMode: 'full-cognitive',
+          replayMode: 'observe',
+          driver: 'gmi',
+          ...(turnDates ? { turnDates } : {}),
+        } as RunConfig),
+        costTracker: new CostTracker(),
+        cache: new Cache(path.join(dataDir, 'cache')),
+        dataDir,
+        scratchDir: tmp,
+      } as unknown as BenchContext;
+      const run = await runDriverCase(c, ctx, {
+        driver: 'gmi',
+        driverVersion: 'test',
+        embeds: false,
+        usesStore: false,
+        ...(forwardsAt === 'unset' ? {} : { forwardsAt }),
+        build: async () => ({
+          session: () => ({
+            send: async (text: string, ...options: unknown[]) => {
+              sends.push({ text, options: options[0] });
+              return { text: 'Noted.', usage: { promptTokens: 0, completionTokens: 0 } };
+            },
+            clear: () => undefined,
+          }),
+          close: async () => undefined,
+        }),
+      });
+      return { sends, turnDates: run.metadata?.turnDates };
+    };
+
+    it("sends the k-th filed user turn of a session at the session's time plus k times 10 seconds, and the question at its date", async () => {
+      const { sends, turnDates } = await sendsOf(steps());
+      expect(sends).toEqual([
+        // The texts carry their dates as before.
+        { text: '(Conversation of 2023/05/20 (Sat) 02:21)\nFirst.', options: { at: SESSION_AT } },
+        { text: 'Second.', options: { at: SESSION_AT + 10_000 } },
+        { text: 'Third.', options: { at: SESSION_AT + 20_000 } },
+        { text: '(Conversation of 2023/05/21 (Sun) 10:00)\nFourth.', options: { at: SECOND_SESSION_AT } },
+        { text: '(Today is 2023/05/30 (Tue) 23:40.)\nWhen did I order?', options: { at: QUESTION_AT } },
+      ]);
+      expect(turnDates).toEqual({ mode: 'all', datedSessions: 2, undatedSessions: 0, question: 'dated', afterQuestion: 0, undated: false });
+    });
+
+    it('files a session whose date does not parse with no time, and marks the case undated', async () => {
+      const { sends, turnDates } = await sendsOf(steps({ second: 'sometime in May' }));
+      expect(sends.map((s) => s.options)).toEqual([
+        { at: SESSION_AT },
+        { at: SESSION_AT + 10_000 },
+        { at: SESSION_AT + 20_000 },
+        undefined,
+        { at: QUESTION_AT },
+      ]);
+      expect(turnDates).toEqual({ mode: 'all', datedSessions: 1, undatedSessions: 1, question: 'dated', afterQuestion: 0, undated: true });
+      const blank = await sendsOf(steps({ first: '' }));
+      expect(blank.sends.map((s) => s.options)).toEqual([undefined, undefined, undefined, { at: SECOND_SESSION_AT }, { at: QUESTION_AT }]);
+      expect(blank.turnDates).toEqual({ mode: 'all', datedSessions: 1, undatedSessions: 1, question: 'dated', afterQuestion: 0, undated: true });
+    });
+
+    it('asks a question whose date does not parse with no time, and marks the case undated', async () => {
+      for (const question of [undefined, '', 'the day after']) {
+        const { sends, turnDates } = await sendsOf(steps({ question }));
+        expect(sends.at(-1)!.options).toBeUndefined();
+        expect(sends.slice(0, -1).every((s) => s.options !== undefined)).toBe(true);
+        expect(turnDates).toEqual({ mode: 'all', datedSessions: 2, undatedSessions: 0, question: 'undated', afterQuestion: 0, undated: true });
+      }
+    });
+
+    it('--turn-dates filed dates the filed turns and asks the question with no time', async () => {
+      const { sends, turnDates } = await sendsOf(steps(), 'filed');
+      expect(sends.map((s) => s.options)).toEqual([
+        { at: SESSION_AT },
+        { at: SESSION_AT + 10_000 },
+        { at: SESSION_AT + 20_000 },
+        { at: SECOND_SESSION_AT },
+        undefined,
+      ]);
+      expect(sends.at(-1)!.text).toBe('(Today is 2023/05/30 (Tue) 23:40.)\nWhen did I order?');
+      expect(turnDates).toEqual({ mode: 'filed', datedSessions: 2, undatedSessions: 0, question: 'off', afterQuestion: 0, undated: false });
+      // An unparseable session still marks the case under filed; the question's date is not read.
+      expect((await sendsOf(steps({ second: 'sometime in May', question: undefined }), 'filed')).turnDates).toEqual({
+        mode: 'filed',
+        datedSessions: 1,
+        undatedSessions: 1,
+        question: 'off',
+        afterQuestion: 0,
+        undated: true,
+      });
+    });
+
+    it("counts the filed turns that lie after the question's time, and marks the case undated", async () => {
+      // 02:21 to 02:21:20, then a question at 02:21:10: the third turn lies after it.
+      const c = steps({ question: '2023-05-20T02:21:10Z' });
+      const { sends, turnDates } = await sendsOf(c);
+      expect(sends.map((s) => s.options)).toEqual([
+        { at: SESSION_AT },
+        { at: SESSION_AT + 10_000 },
+        { at: SESSION_AT + 20_000 },
+        { at: SECOND_SESSION_AT },
+        { at: SESSION_AT + 10_000 },
+      ]);
+      // The second session (2023-05-21) lies after the question too.
+      expect(turnDates).toEqual({ mode: 'all', datedSessions: 2, undatedSessions: 0, question: 'dated', afterQuestion: 2, undated: true });
+    });
+
+    it('sends a session or a question more than a day after the wall clock with no time, and marks the case undated', async () => {
+      const ahead = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+      const { sends, turnDates } = await sendsOf(steps({ second: ahead, question: ahead }));
+      expect(sends.map((s) => s.options)).toEqual([{ at: SESSION_AT }, { at: SESSION_AT + 10_000 }, { at: SESSION_AT + 20_000 }, undefined, undefined]);
+      expect(turnDates).toEqual({ mode: 'all', datedSessions: 1, undatedSessions: 1, question: 'undated', afterQuestion: 0, undated: true });
+    });
+
+    it('--turn-dates filed marks a question whose date does not parse, and still sends it with no time', async () => {
+      const { sends, turnDates } = await sendsOf(steps({ question: undefined }), 'filed');
+      expect(sends.at(-1)!.options).toBeUndefined();
+      expect(turnDates).toEqual({ mode: 'filed', datedSessions: 2, undatedSessions: 0, question: 'off', afterQuestion: 0, undated: true });
+    });
+
+    it('a driver whose agent has not said it forwards a turn\'s time keeps sending none, and a dated mode named for it is refused', async () => {
+      const { sends, turnDates } = await sendsOf(steps(), undefined, 'unset');
+      expect(sends.map((s) => s.options)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+      expect(turnDates).toEqual({ mode: 'off', datedSessions: 0, undatedSessions: 0, question: 'off', afterQuestion: 0, undated: false });
+      for (const mode of ['all', 'filed'] as const) {
+        await expect(sendsOf(steps(), mode, 'unset')).rejects.toThrow(/forwardsAt/);
+        await expect(sendsOf(steps(), mode, false)).rejects.toThrow(/forwardsAt/);
+      }
+      expect((await sendsOf(steps(), 'off', false)).turnDates).toEqual(expect.objectContaining({ mode: 'off' }));
+    });
+
+    it('--turn-dates off sends every turn as before, with no time', async () => {
+      const { sends, turnDates } = await sendsOf(steps({ second: 'sometime in May' }), 'off');
+      expect(sends.map((s) => s.options)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+      expect(sends.map((s) => s.text)).toEqual([
+        '(Conversation of 2023/05/20 (Sat) 02:21)\nFirst.',
+        'Second.',
+        'Third.',
+        '(Conversation of sometime in May)\nFourth.',
+        '(Today is 2023/05/30 (Tue) 23:40.)\nWhen did I order?',
+      ]);
+      expect(turnDates).toEqual({ mode: 'off', datedSessions: 0, undatedSessions: 0, question: 'off', afterQuestion: 0, undated: false });
+    });
+  });
 });
 
 describe('the driver in the case-run cache key', () => {
@@ -779,7 +1087,7 @@ describe('the driver in the case-run cache key', () => {
     const a = parts({ ...base, driver: 'gmi', gmiRecall: { budgetTokens: 600 } } as RunConfig);
     const b = parts({ ...base, driver: 'gmi', gmiRecall: { budgetTokens: 1600 } } as RunConfig);
     for (const p of [a.runKeyParts, a.resultKeyParts]) {
-      expect(p.some((x) => String(x).startsWith('driver:gmi:gmi-driver/1:'))).toBe(true);
+      expect(p.some((x) => String(x).startsWith('driver:gmi:gmi-driver/2:'))).toBe(true);
     }
     expect(a.runKeyParts).not.toEqual(b.runKeyParts);
     expect(a.resultKeyParts).not.toEqual(b.resultKeyParts);
@@ -798,6 +1106,37 @@ describe('the driver in the case-run cache key', () => {
     for (const which of ['runKeyParts', 'resultKeyParts'] as const) {
       expect(new Set(keys.map((k) => JSON.stringify(k[which]))).size).toBe(keys.length);
     }
+  });
+
+  // A turn's time changes what the agent's memory block says, so an answer given under one mode never serves another,
+  // and no answer cached by a driver that sent no time serves a dated run.
+  it('partitions by --turn-dates and by the driver version that sends a turn its time, in both keys', () => {
+    const keys = [
+      parts({ ...base, driver: 'gmi' } as RunConfig),
+      parts({ ...base, driver: 'gmi', turnDates: 'filed' } as RunConfig),
+      parts({ ...base, driver: 'gmi', turnDates: 'off' } as RunConfig),
+      parts({ ...base, driver: 'agent', agentMemory: 'on' } as RunConfig),
+      parts({ ...base, driver: 'agent', agentMemory: 'on', turnDates: 'off' } as RunConfig),
+    ];
+    for (const which of ['runKeyParts', 'resultKeyParts'] as const) {
+      expect(new Set(keys.map((k) => JSON.stringify(k[which]))).size).toBe(keys.length);
+    }
+    // Unset is all: the same keys as naming it.
+    expect(parts({ ...base, driver: 'gmi', turnDates: 'all' } as RunConfig)).toEqual(keys[0]);
+    expect(keys[3]!.runKeyParts.some((x) => String(x).startsWith('driver:agent:agent-driver/2:'))).toBe(true);
+  });
+
+  it('names a mode other than all in the driver label', () => {
+    expect(driverLabel({ driver: 'gmi' })).toBe('gmi');
+    expect(driverLabel({ driver: 'gmi', turnDates: 'all' } as Parameters<typeof driverLabel>[0])).toBe('gmi');
+    expect(driverLabel({ driver: 'gmi', turnDates: 'filed' } as Parameters<typeof driverLabel>[0])).toBe('gmi-turn-dates-filed');
+    expect(driverLabel({ driver: 'gmi', agentMemory: 'default', turnDates: 'off' } as Parameters<typeof driverLabel>[0])).toBe(
+      'gmi-default-turn-dates-off',
+    );
+    expect(driverLabel({ driver: 'agent', agentMemory: 'on', turnDates: 'off' } as Parameters<typeof driverLabel>[0])).toBe(
+      'agent-on-turn-dates-off',
+    );
+    expect(driverLabel({ driver: 'agent', agentMemory: 'on' })).toBe('agent-on');
   });
 
   // The agent answers every driver case, so an answer cached under one release of the library never serves another.

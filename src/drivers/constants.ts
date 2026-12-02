@@ -5,11 +5,14 @@
  */
 import { createRequire } from 'node:module';
 
-/** Bumped when the driver changes what a case's answer depends on; part of the case-run cache key. */
-export const GMI_DRIVER_VERSION = 'gmi-driver/1';
+/**
+ * Bumped when the driver changes what a case's answer depends on; part of the case-run cache key. `gmi-driver/2` sends
+ * each filed turn at its session's date and the question at its date (`--turn-dates`); `gmi-driver/1` sent no time.
+ */
+export const GMI_DRIVER_VERSION = 'gmi-driver/2';
 
 /** The agent driver's (`run --driver agent`) version, as {@link GMI_DRIVER_VERSION} is the GMI driver's. */
-export const AGENT_DRIVER_VERSION = 'agent-driver/1';
+export const AGENT_DRIVER_VERSION = 'agent-driver/2';
 
 /**
  * The installed `@framers/agentos` release, `unknown` when its manifest cannot be read. The agent answers every
@@ -24,6 +27,13 @@ export const AGENTOS_VERSION: string = (() => {
     return 'unknown';
   }
 })();
+
+/**
+ * The first `@framers/agentos` release whose session `send` takes the time a turn's words were said (`at`) and tells
+ * the memory hooks of it (`MemoryHookContext.at`). A release before it drops `at` without a word, so a run under a
+ * dated `--turn-dates` mode is refused on one (turnDates.ts).
+ */
+export const TURN_DATES_AGENTOS_VERSION = '0.21.7';
 
 /** The system instructions of the agent that answers each case, under either driver. */
 export const GMI_DRIVER_INSTRUCTIONS =

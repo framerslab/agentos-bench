@@ -32,6 +32,7 @@ import { CostTracker } from './CostTracker.js';
 import { DEFAULT_SMALL_MODEL, UNTAGGED_CACHE_MODEL } from './defaultModels.js';
 import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION } from '../drivers/constants.js';
 import { AGENT_MEMORY_MODES, agentMemoryOf } from '../drivers/agentMemory.js';
+import { TURN_DATES_MODES, turnDatesAgentosProblem, turnDatesOf } from '../drivers/turnDates.js';
 import { SetupFaultError, setupFaultOf } from './setupFault.js';
 import { JUDGE_SNAPSHOT_CHECKED_TAG, isDatedSnapshot } from './snapshots.js';
 import { gmiNamedUpstreamProblem, gmiRunRefusal, gmiUpstreamEndpoint } from '../drivers/upstream.js';
@@ -227,6 +228,8 @@ export function resolveRunConfig(cfg: RunConfig): BenchContext['config'] {
     frozenFrom: cfg.frozenFrom,
     keepPrompts: cfg.keepPrompts,
     spendStop: cfg.spendStop,
+    // The time each driver turn is sent at (--turn-dates).
+    turnDates: cfg.turnDates,
     // Per-category reader-tier router preset. Loadbearing for cache
     // fingerprint partitioning - different reader presets dispatch
     // different reader models per case, so cached case-runs MUST
@@ -422,6 +425,10 @@ export function computeCaseRunKeyParts(
       runKeyParts.push(`frozen-from:${keyCtx.frozenFromSha256 ?? config.frozenFrom ?? ''}`);
       resultKeyParts.push(`frozen-from:${keyCtx.frozenFromSha256 ?? config.frozenFrom ?? ''}`);
     }
+    // The time each turn is sent at changes the agent's memory block: an answer given under one mode never serves
+    // another. Unset is `all`, keyed as `all`.
+    runKeyParts.push(`turn-dates:${turnDatesOf(config)}`);
+    resultKeyParts.push(`turn-dates:${turnDatesOf(config)}`);
     // Conditional, so the keys of a run that pins no snapshot stay as they were.
     if (config.readerSnapshot) {
       runKeyParts.push(`snapshot:${config.readerSnapshot}`);
@@ -1132,6 +1139,12 @@ export class BenchmarkRunner {
       if ((mode === 'frozen') !== (config.frozenFrom !== undefined)) {
         throw new Error('--agent-memory frozen and --frozen-from <a --driver gmi run file> go together');
       }
+      if (config.turnDates !== undefined && !TURN_DATES_MODES.includes(config.turnDates)) {
+        throw new Error(`--turn-dates must be 'all' | 'filed' | 'off', got '${String(config.turnDates)}'`);
+      }
+      // An installed release that would drop each turn's time is refused before anything is created.
+      const datesProblem = turnDatesAgentosProblem(turnDatesOf(config));
+      if (datesProblem) throw new Error(`--driver ${config.driver}: ${datesProblem}`);
     }
     // Checked once, before anything is created: a run whose blocks come from another kind replays nothing a table
     // can use. The digest is the one the case keys name; the driver replays blocks only from bytes with it.

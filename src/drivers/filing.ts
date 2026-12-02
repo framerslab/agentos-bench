@@ -2,12 +2,15 @@
  * @file filing.ts
  * @description How a driver files a case's haystack through its agent's own session: each user turn is sent, the
  * replay proxy answers it with the dataset's own assistant turn (`Noted.` when it has none), the first turn of a
- * session opens `(Conversation of <date>)`, and the history is cleared after each session. A turn whose result
- * carries `memoryWrite` is waited for before the next is sent (it settles once the turn's writes have), and each
- * written trace is mapped to the dataset session it came from.
+ * session opens `(Conversation of <date>)`, and the history is cleared after each session. Under a dated
+ * `--turn-dates` mode each user turn is also sent at the time the case's plan gives its session (turnDates.ts): the
+ * k-th filed user turn of a session at that time plus k × 10 seconds, and a session the plan gives no time with none.
+ * A turn whose result carries `memoryWrite` is waited for before the next is sent (it settles once the turn's writes
+ * have), and each written trace is mapped to the dataset session it came from.
  */
 import type { BenchCase } from '../core/IBenchmark.js';
 import type { ReplayScript } from './replayProxy.js';
+import { filedTurnAt, isFiledTurn } from './turnDates.js';
 
 /** What a session turn of a driver's agent answers: the parts of `GenerateTextResult` the drivers read. */
 export interface DriverTurnResult {
@@ -17,9 +20,17 @@ export interface DriverTurnResult {
   memoryWrite?: Promise<{ entries: ReadonlyArray<MemoryWriteEntryLike> }>;
 }
 
-/** What a driver's session needs: `send` and `clear`. */
+/** The options a driver passes a session turn: `at`, the time the turn's words were said, in Unix milliseconds. */
+export interface FilingSendOptions {
+  at?: number;
+}
+
+/**
+ * What a driver's session needs: `send` and `clear`. A session that does not pass `options.at` on to the agent sends
+ * every turn with no time: a driver says whether its sessions do (`DriverCaseSpec.forwardsAt`).
+ */
 export interface FilingSession {
-  send(text: string): Promise<DriverTurnResult>;
+  send(text: string, options?: FilingSendOptions): Promise<DriverTurnResult>;
   clear(): void;
 }
 
@@ -57,7 +68,9 @@ export function emptyFiling(): FilingCounts {
 
 /**
  * Files `c`'s haystack through `session`, filling `counts` as it goes (so a case that fails partway still reports
- * what it filed) and `filingMap` with each written trace's dataset session id.
+ * what it filed) and `filingMap` with each written trace's dataset session id. With `sessionAt` (the case's plan,
+ * `planTurnDates`, by haystack index), each user turn of a session the plan gives a time is sent at that time plus 10
+ * seconds a turn before it; every other turn goes with no time.
  */
 export async function fileHaystack(
   c: BenchCase,
@@ -65,14 +78,19 @@ export async function fileHaystack(
   script: ReplayScript,
   counts: FilingCounts,
   filingMap: Record<string, string>,
+  sessionAt: ReadonlyArray<number | undefined> = [],
 ): Promise<void> {
   const start = Date.now();
-  for (const haystackSession of c.haystack) {
+  for (const [index, haystackSession] of c.haystack.entries()) {
     let first = true;
+    // The k-th filed user turn of the session goes k × 10 seconds after the session's planned time; no time when the
+    // plan gives it none.
+    const at0 = sessionAt[index];
+    let filed = 0;
     const turns = haystackSession.turns;
     for (let i = 0; i < turns.length; i += 1) {
       const turn = turns[i]!;
-      if (turn.role !== 'user' || !turn.content.trim()) {
+      if (!isFiledTurn(turn)) {
         counts.skippedTurns += 1;
         continue;
       }
@@ -82,7 +100,9 @@ export async function fileHaystack(
       const text = first && haystackSession.date ? `(Conversation of ${haystackSession.date})\n${turn.content}` : turn.content;
       first = false;
       script.reply(replyText);
-      const result = await session.send(text);
+      const at = at0 !== undefined ? filedTurnAt(at0, filed) : undefined;
+      filed += 1;
+      const result = await (at !== undefined ? session.send(text, { at }) : session.send(text));
       counts.userTurns += 1;
       if (answered) {
         counts.replayedAssistantTurns += 1;

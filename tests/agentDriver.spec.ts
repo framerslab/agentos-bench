@@ -199,6 +199,110 @@ describe('the agent driver and the kinds rows', () => {
     expect(coffee.metadata.keptRequests[0].model).toBe('gpt-4o-mini');
   }, TIMEOUT);
 
+  it("K1m: the store files each turn at its session's date and dates each recalled line from the question's date", async () => {
+    // A knowledge update over two sessions, every filed line sharing the question's words, so the question's recall
+    // brings back a line of each.
+    const update = {
+      question_id: 'update-1',
+      question_type: 'knowledge-update',
+      question: 'What is my coffee order?',
+      answer: 'a cortado',
+      question_date: '2026-04-18',
+      answer_session_ids: ['s1'],
+      haystack_sessions: [
+        [
+          { role: 'user', content: 'My coffee order is an oat flat white.' },
+          { role: 'assistant', content: 'Noted, your coffee order is an oat flat white.' },
+        ],
+        [
+          { role: 'user', content: 'My coffee order is a cortado now.' },
+          { role: 'assistant', content: 'Noted, your coffee order is a cortado now.' },
+        ],
+      ],
+      haystack_dates: ['2026-04-01', '2026-04-02'],
+      haystack_session_ids: ['s0', 's1'],
+    };
+    await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify([update, CASES[1]]));
+    const { value: { run }, chat } = await during(() => row('K1m', '--driver', 'agent', '--agent-memory', 'on'));
+    expect(run.cases.map((c: { error?: string }) => c.error)).toEqual([undefined, undefined]);
+    const items = recallItems(chat[0]!.body);
+    // Filed on 2026-04-01 and 2026-04-02, asked on 2026-04-18: never the run's clock. A line of each session, each
+    // with its own session's age and date.
+    expect(items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          speaker: 'user',
+          when: '17 days ago, 2026-04-01',
+          text: '(Conversation of 2026-04-01) My coffee order is an oat flat white.',
+        }),
+        expect.objectContaining({
+          speaker: 'user',
+          when: '16 days ago, 2026-04-02',
+          text: '(Conversation of 2026-04-02) My coffee order is a cortado now.',
+        }),
+      ]),
+    );
+    for (const item of items) {
+      const session = /oat flat white/.test(item.text) ? '17 days ago, 2026-04-01' : /cortado/.test(item.text) ? '16 days ago, 2026-04-02' : undefined;
+      expect(session, item.text).toBeDefined();
+      expect(item.when, item.text).toBe(session);
+    }
+    for (const item of recallItems(chat[1]!.body)) expect(item.when).toBe('15 days ago, 2026-04-03');
+    for (const c of run.cases) {
+      expect(c.metadata.driverVersion).toBe('agent-driver/2');
+      expect(c.metadata.turnDates).toEqual({
+        mode: 'all',
+        datedSessions: c.caseId === 'update-1' ? 2 : 1,
+        undatedSessions: 0,
+        question: 'dated',
+        afterQuestion: 0,
+        undated: false,
+      });
+    }
+  }, TIMEOUT);
+
+  it("the store provider files each side of a turn at the turn's time, and recalls and dates its lines at the question's", async () => {
+    const { storeProvider } = await import('../src/drivers/storeProvider.js');
+    const { Memory, conversationScopeKey } = await import('@framers/agentos/memory');
+    const store = await Memory.createSqlite(path.join(tmp, 'store.sqlite'), { graph: true, selfImprove: true });
+    try {
+      const scopeId = conversationScopeKey('bench-reader', { kind: 'user', id: 'reader-1' });
+      const context = { sessionId: 'reader-1', userId: 'reader-1', subject: { kind: 'user', id: 'reader-1' }, call: 'session' };
+      const said = Date.UTC(2023, 4, 20, 2, 21);
+      const asked = Date.UTC(2023, 4, 30, 23, 40);
+      const provider = storeProvider(store as never, { scopeId, recalls: [] });
+      const user = (await provider.observe!('user', 'My coffee order is an oat flat white.', { ...context, at: said } as never)) as { traceId: string };
+      const reply = (await provider.observe!('assistant', 'Noted, your coffee order is an oat flat white.', { ...context, at: said + 1 } as never)) as {
+        traceId: string;
+      };
+      expect((await store.readTrace(user.traceId))?.createdAt).toBe(said);
+      expect((await store.readTrace(reply.traceId))?.createdAt).toBe(said + 1);
+      const recalled = await provider.getContext!('What is my coffee order?', { tokenBudget: 2000, context: { ...context, at: asked } as never });
+      expect(recalled?.items?.map((item) => item.when).sort()).toEqual(['10 days ago, 2023-05-20', '10 days ago, 2023-05-20']);
+      expect(recalled?.contextText).toContain('[user, 10 days ago, 2023-05-20] My coffee order is an oat flat white.');
+      // The recall records its access at the question's time, as a souled agent's provider does.
+      expect((await store.readTrace(user.traceId))?.lastAccessed).toBe(asked);
+      // A turn that names no time: the provider's clock dates the lines, as before.
+      const clocked = storeProvider(store as never, { scopeId, recalls: [], now: () => Date.UTC(2023, 5, 1) });
+      const unnamed = await clocked.getContext!('What is my coffee order?', { tokenBudget: 2000, context: context as never });
+      expect(unnamed?.items?.map((item) => item.when)).toEqual(['12 days ago, 2023-05-20', '12 days ago, 2023-05-20']);
+    } finally {
+      await store.close();
+    }
+  }, TIMEOUT);
+
+  it("dates a line filed after the recall's time ahead of it, as the library's memory block does", async () => {
+    const { formatMemoryAge } = await import('../src/drivers/storeProvider.js');
+    const now = Date.UTC(2023, 4, 20, 12, 0);
+    expect(formatMemoryAge(now + 5 * 60_000, now)).toBe('in 5m, 2023-05-20');
+    expect(formatMemoryAge(now + 3 * 3_600_000, now)).toBe('in 3h, 2023-05-20');
+    expect(formatMemoryAge(Date.UTC(2023, 4, 23), now)).toBe('in 3d, 2023-05-23');
+    expect(formatMemoryAge(Date.UTC(2023, 5, 1), now)).toBe('in 12 days, 2023-06-01');
+    // Under a minute ahead, and behind, read as before.
+    expect(formatMemoryAge(now + 30_000, now)).toBe('just now, 2023-05-20');
+    expect(formatMemoryAge(Date.UTC(2023, 4, 10), now)).toBe('10 days ago, 2023-05-10');
+  });
+
   it('K2d: gmi() with no memory neither sends nor books an embedding', async () => {
     const { value: { run }, chat, embeddings } = await during(() => row('K2d', '--driver', 'gmi', '--agent-memory', 'default'));
     expect(run.cases.map((c: { error?: string }) => c.error)).toEqual([undefined, undefined]);
@@ -226,6 +330,37 @@ describe('the agent driver and the kinds rows', () => {
       expect(recallItems(f.chat[i]!.body).map((item) => item.raw)).toEqual([datamarked(block)]);
       expect(f.value.run.cases[i].metadata.frozenBlockChars).toBe(block.length);
     }
+  }, TIMEOUT);
+
+  it("F carries its block's dating: a block from an undated or other-mode run marks the case undated", async () => {
+    // The source's own dating, case by case; a run file made before the drivers dated their turns has none, and its
+    // blocks were dated on its run's clock.
+    const k2m = await row('K2m-off', '--driver', 'gmi', '--agent-memory', 'on', '--keep-prompts', '--turn-dates', 'off');
+    const f = await row('F-off', '--driver', 'agent', '--agent-memory', 'frozen', '--frozen-from', k2m.file);
+    expect(f.run.cases.map((c: { error?: string }) => c.error)).toEqual([undefined, undefined]);
+    for (const c of f.run.cases) {
+      expect(c.metadata.frozenTurnDates).toEqual(expect.objectContaining({ mode: 'off', undated: false }));
+      expect(c.metadata.turnDates).toEqual(expect.objectContaining({ mode: 'all', question: 'dated', undated: true }));
+    }
+    const legacy = path.join(tmp, 'legacy.json');
+    const source = JSON.parse(await fs.readFile(k2m.file, 'utf8'));
+    for (const c of source.cases) delete c.metadata.turnDates;
+    await fs.writeFile(legacy, JSON.stringify(source));
+    const fromLegacy = await row('F-legacy', '--driver', 'agent', '--agent-memory', 'frozen', '--frozen-from', legacy);
+    for (const c of fromLegacy.run.cases) {
+      expect(c.metadata.frozenTurnDates).toEqual(expect.objectContaining({ mode: 'off' }));
+      expect(c.metadata.turnDates.undated).toBe(true);
+    }
+    // A block from a run dated as this one is: the case stays dated.
+    const dated = await row('K2m-all', '--driver', 'gmi', '--agent-memory', 'on', '--keep-prompts');
+    const fromDated = await row('F-all', '--driver', 'agent', '--agent-memory', 'frozen', '--frozen-from', dated.file);
+    for (const c of fromDated.run.cases) {
+      expect(c.metadata.frozenTurnDates).toEqual(expect.objectContaining({ mode: 'all', undated: false }));
+      expect(c.metadata.turnDates).toEqual(expect.objectContaining({ mode: 'all', undated: false }));
+    }
+    // Under off the run is not a dated read, whatever its block's dating.
+    const offTarget = await row('F-target-off', '--driver', 'agent', '--agent-memory', 'frozen', '--frozen-from', dated.file, '--turn-dates', 'off');
+    for (const c of offTarget.run.cases) expect(c.metadata.turnDates).toEqual(expect.objectContaining({ mode: 'off', undated: false }));
   }, TIMEOUT);
 
   it('F refuses a case the K2m run kept no request for, and a run file of another driver', async () => {
