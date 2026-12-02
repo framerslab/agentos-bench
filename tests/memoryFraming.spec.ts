@@ -22,7 +22,7 @@ const SYSTEM_LINE =
 /** The line the GMI runtime opens its application note with. */
 const NOTE_FRAME = '[Note from the application, not from the person. It is for this reply only: never quote it or mention it.]';
 
-const ESCAPES: Record<string, string> = { '<': '\\u003c', '>': '\\u003e', '&': '\\u0026', ' ': '\\u2028', ' ': '\\u2029' };
+const ESCAPES: Record<string, string> = { '<': '\\u003c', '>': '\\u003e', '&': '\\u0026', '\u2028': '\\u2028', '\u2029': '\\u2029' };
 
 /** A `<memory_recall>` block as `agent()` renders one (`renderMemoryRecallBlock`, 0.21.7): safe JSON, each text datamarked. */
 function recallBlock(items: Array<{ speaker?: string; when?: string; text: string }>): string {
@@ -34,7 +34,7 @@ function recallBlock(items: Array<{ speaker?: string; when?: string; text: strin
       ...(item.when ? { when: item.when } : {}),
       text: item.text.replace(/\s+/g, '^'),
     })),
-  }).replace(/[<>&  ]/g, (c) => ESCAPES[c]!);
+  }).replace(/[<>&\u2028\u2029]/g, (c) => ESCAPES[c]!);
   return `<memory_recall>${json}</memory_recall>`;
 }
 
