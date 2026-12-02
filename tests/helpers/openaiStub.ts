@@ -12,6 +12,8 @@ import type { AddressInfo } from 'node:net';
 export interface StubChat {
   authorization: string;
   body: { model: string; stream?: boolean; messages: Array<{ role: string; content: unknown }>; tools?: unknown[] };
+  /** The request's body as it arrived, byte for byte. */
+  raw: string;
 }
 
 /**
@@ -59,11 +61,13 @@ export async function startOpenAiStub(
   const chat: StubChat[] = [];
   const stub = { chat, embeddingCalls: 0, modelListCalls: 0 } as unknown as OpenAiStub;
   const server = http.createServer((req, res) => {
-    let raw = '';
-    req.on('data', (d) => {
-      raw += d;
+    // Collected as bytes and decoded once, so a character split across two chunks arrives whole.
+    const chunks: Buffer[] = [];
+    req.on('data', (d: Buffer) => {
+      chunks.push(d);
     });
     req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
       const body = raw ? JSON.parse(raw) : {};
       const route = (req.url ?? '').split('?')[0]!;
       // The OpenAI provider lists the models when it starts.
@@ -90,7 +94,7 @@ export async function startOpenAiStub(
         return;
       }
       if (route.endsWith('/chat/completions')) {
-        const seen: StubChat = { authorization: String(req.headers.authorization ?? ''), body };
+        const seen: StubChat = { authorization: String(req.headers.authorization ?? ''), body, raw };
         chat.push(seen);
         const failure = options.error?.(seen);
         if (failure) {

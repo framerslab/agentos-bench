@@ -108,6 +108,9 @@ const SAMPLES: Record<(typeof OPTIONAL_RUN_CONFIG_KEYS)[number], unknown> = {
   keepPrompts: true,
   spendStop: 0.75,
   turnDates: 'filed',
+  memoryFraming: 'strip-datamark',
+  storeRecallLimit: 12,
+  agentMemoryBudget: 3000,
 };
 
 describe('resolveRunConfig contract: every OPTIONAL_RUN_CONFIG_KEY round-trips', () => {
@@ -124,6 +127,11 @@ describe('resolveRunConfig contract: every OPTIONAL_RUN_CONFIG_KEY round-trips',
   // A driver run's --turn-dates reaches the driver, which reads it from the resolved config.
   it('lists turnDates', () => {
     expect(OPTIONAL_RUN_CONFIG_KEYS).toContain('turnDates');
+  });
+
+  // The agent driver's memory controls reach the driver, which reads them from the resolved config.
+  it('lists the agent driver memory controls', () => {
+    expect(OPTIONAL_RUN_CONFIG_KEYS).toEqual(expect.arrayContaining(['memoryFraming', 'storeRecallLimit', 'agentMemoryBudget']));
   });
 
   it.each(OPTIONAL_RUN_CONFIG_KEYS)(
