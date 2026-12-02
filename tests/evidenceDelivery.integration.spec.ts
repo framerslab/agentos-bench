@@ -6,8 +6,10 @@
  * reader's prompt names the session date the way its excerpts write it; a scored case keeps the rank slot of a stage
  * id with no session, reports a stage that did not run as not run and one that ran and found nothing as 0, and
  * credits no trace for an abstention that repeats the question; the run's stage means count the cases each stage ran
- * in; and each driver records what its answering request carried, through the agent driver's datamarked framing and
- * the GMI runtime's application note, with the gold sessions and the GMI runtime's shown memories named by source.
+ * in; a full-cognitive case reads its ranked candidates before fact supersession drops any, so a dropped annotated
+ * trace counts as a cut; and each driver records what its answering request carried, through the agent driver's
+ * datamarked framing and the GMI runtime's application note, with the gold sessions and the GMI runtime's shown
+ * memories named by source.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { promises as fs } from 'node:fs';
@@ -137,6 +139,67 @@ describe('delivered evidence on the bench path', () => {
     expect(result.evidenceDelivery!.byType['single-session-user']!.request).toMatchObject({ cases: 1, direct: 1 });
     expect(result.evidenceDelivery!.abstention.request).toMatchObject({ cases: 1, unannotated: 1 });
     expect(result.evidenceDelivery!.notRecorded).toBe(0);
+  }, TIMEOUT);
+
+  it('reads the ranked candidates before fact supersession, so a superseded annotated trace is a cut, not a miss', async () => {
+    const OLD_HOME = 'Before the move I lived in a walk-up near Prospect Park in Brooklyn for six years.';
+    const NEW_HOME = 'I live in Lisbon now, in a flat near the river with a view of the bridge.';
+    await fs.writeFile(
+      path.join(dataDir, 'longmemeval', 'longmemeval_s.json'),
+      JSON.stringify([
+        {
+          question_id: 'home-1',
+          question_type: 'knowledge-update',
+          question: 'Where did I live before I moved?',
+          answer: 'Brooklyn, near Prospect Park',
+          question_date: '2023/06/01 (Thu) 10:00',
+          answer_session_ids: ['s_before'],
+          haystack_session_ids: ['s_before', 's_after'],
+          haystack_dates: ['2023/04/02 (Sun) 09:00', '2023/05/20 (Sat) 09:00'],
+          haystack_sessions: [
+            [{ role: 'user', content: OLD_HOME, has_answer: true }],
+            [{ role: 'user', content: NEW_HOME }],
+          ],
+        },
+      ]),
+    );
+    // The supersession pass drops the trace that holds the annotated turn; the reader answers from what is left.
+    const dropped: string[] = [];
+    const reader = new MockReader('claude-sonnet-4-6')
+      .on(
+        (req) => (req.system ?? '').startsWith('You are a fact-supersession analyzer'),
+        (req) => {
+          const line = req.user.split('\n').find((l) => l.startsWith('[id=') && l.includes('Prospect Park'));
+          const id = line ? line.slice('[id='.length, line.indexOf(' |')) : '';
+          if (id) dropped.push(id);
+          return { text: JSON.stringify({ dropIds: id ? [id] : [] }), tokensIn: 50, tokensOut: 10, model: 'claude-sonnet-4-6', latencyMs: 0 };
+        },
+      )
+      .on(
+        () => true,
+        () => ({ text: 'Answer: Lisbon', tokensIn: 100, tokensOut: 5, model: 'claude-sonnet-4-6', latencyMs: 0 }),
+      );
+    const judge = new MockReader('gpt-4o').on(
+      () => true,
+      () => ({ text: 'no', tokensIn: 10, tokensOut: 1, model: 'gpt-4o', latencyMs: 0 }),
+    );
+    const runner = new BenchmarkRunner({ dataDir, resultsDir: path.join(tmp, 'results'), judge: new LongMemEvalJudge({ reader: judge }) });
+    const result = await runner.run(new LongMemEvalS({ reader, variant: 's', factSupersessionEnabled: true }), {
+      reader: 'claude-sonnet-4-6',
+      memoryMode: 'full-cognitive',
+      replayMode: 'ingest',
+      factSupersession: true,
+    });
+    expect(result.cases.map((c) => c.error)).toEqual([undefined]);
+    const md = result.cases[0]!.metadata as Record<string, any>;
+    // The pass ran and dropped the annotated trace.
+    expect(dropped).toHaveLength(1);
+    expect(md.retrieveDiagnostics.factSupersession.droppedIds).toEqual(dropped);
+    // The memory ranked the annotated turn; the reader's request did not carry it.
+    expect(md.evidenceDelivery.selection.status).toBe('direct');
+    expect(md.evidenceDelivery.selection.direct).toEqual([{ sessionId: 's_before', turnIndex: 0, by: 'source' }]);
+    expect(md.evidenceDelivery.request.status).toBe('none');
+    expect(result.evidenceDelivery!.overall.cutAfterSelection).toBe(1);
   }, TIMEOUT);
 
   it('keeps an unmapped stage slot, tells a stage that did not run from one that found nothing, and credits no trace for an echoing abstention', async () => {

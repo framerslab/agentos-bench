@@ -7,8 +7,9 @@
  * the dataset turns each chunk, and each embedding-safe piece of a chunk,
  * holds: the provenance the delivered-evidence record reads. A piece names
  * a turn only for the turn's own words it holds (the whole of a short turn,
- * or 127 characters of a long one), never for its speaker label, a sliver
- * of its opening, or a prefix such as the session's context summary.
+ * or 127 characters of a long one, counted with whitespace folded), never
+ * for its speaker label, a sliver of its opening, a run of whitespace, or a
+ * prefix such as the session's context summary.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -144,6 +145,16 @@ describe('chunkSessionTurns', () => {
     expect(pieces[0]!.piece.endsWith('assistant: Sure ')).toBe(true);
     expect(pieces[0]!.turns).toEqual([0]);
     expect(pieces[1]!.turns).toEqual([1]);
+  });
+
+  it('never names a turn for a piece that holds only its whitespace', () => {
+    // 'assistant: ' and 4000 spaces fit one piece; the split lands at the last space, before the reply's words.
+    const chunk = turnChunk({ role: 'assistant', content: `${' '.repeat(4000)}${'y'.repeat(4000)}` }, 2);
+    const pieces = splitChunkWithTurns(chunk.text, chunk);
+    expect(pieces).toHaveLength(2);
+    expect(pieces[0]!.piece.trim()).toBe('assistant:');
+    expect(pieces[0]!.turns).toEqual([]);
+    expect(pieces[1]!.turns).toEqual([2]);
   });
 
   it("names no turn for a piece that holds only the session's context summary", () => {
