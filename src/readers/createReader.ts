@@ -264,7 +264,9 @@ export class AnthropicHttpReader implements IReader {
       body: JSON.stringify({
         model: this.model,
         max_tokens: req.maxTokens ?? 512,
-        temperature: req.temperature ?? 0,
+        ...(/^claude-(?:haiku|sonnet|opus)-5-5(?:$|-)/.test(this.model)
+          ? { output_config: { effort: 'low' } }
+          : { temperature: req.temperature ?? 0 }),
         system: req.system,
         messages: [{ role: 'user', content: req.user }],
       }),
@@ -276,9 +278,14 @@ export class AnthropicHttpReader implements IReader {
 
     const body = (await resp.json()) as {
       content: Array<{ type: string; text?: string }>;
+      stop_reason?: string;
       usage?: { input_tokens?: number; output_tokens?: number };
       model?: string;
     };
+
+    if (body.stop_reason === 'refusal') {
+      throw new Error(`Anthropic refused the request for reader '${this.model}'.`);
+    }
 
     const text = body.content
       .filter((b) => b.type === 'text' && typeof b.text === 'string')

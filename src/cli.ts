@@ -48,7 +48,7 @@ import {
   type ReplayMode,
   type RunConfig,
 } from './index.js';
-import { DEFAULT_SMALL_MODEL } from './core/defaultModels.js';
+import { DEFAULT_SMALL_MODEL, DEFAULT_STRONG_MODEL } from './core/defaultModels.js';
 import type { IEmbeddingManager } from '@framers/agentos/core/embeddings/IEmbeddingManager';
 import type { MemoryRetrievalProfile } from '@framers/agentos';
 import { SessionSummarizer } from '@framers/agentos/memory';
@@ -125,7 +125,7 @@ interface BenchEntry {
      * predicted category. Falls back to {@link reader} when the
      * dispatched tier isn't in the pool.
      */
-    readerByTier?: Partial<Record<'gpt-4o' | 'gpt-5-mini', IReader>>;
+    readerByTier?: Partial<Record<'gpt-4o' | 'gpt-5-mini' | 'gpt-5', IReader>>;
     embedder?: IEmbeddingManager;
     /**
      * Optional session-level contextual-retrieval summarizer. When
@@ -778,8 +778,8 @@ export function buildCli(): Command {
     .description('Run a benchmark and persist results.')
     .option(
       '-r, --reader <model>',
-      'Reader model (e.g. claude-sonnet-4-6, gpt-4o)',
-      'claude-sonnet-4-6'
+      'Reader model (e.g. claude-sonnet-5-5, gpt-4o)',
+      'claude-sonnet-5-5'
     )
     .option('-m, --memory <mode>', 'Memory mode: full-cognitive | base-memory | none', 'none')
     .option('-p, --replay <mode>', 'Replay mode: observe | ingest', 'ingest')
@@ -802,7 +802,7 @@ export function buildCli(): Command {
     )
     .option(
       '--reader-router <preset>',
-      "Per-category reader-tier router: dispatch the answer reader per case based on the classifier's predicted category. Presets: min-cost-best-cat-2026-04-28 (gpt-4o for TR/SSU, gpt-5-mini for SSP/SSA/KU/MS; oracle 87.0% on S Phase B); min-cost-best-cat-gpt5-tr-2026-04-29 (replaces gpt-4o with gpt-5 for TR/SSU; Phase A small-sample signal of +4 pp on TR). The gpt-5-mini tier answers on gpt-6-luna because gpt-5-mini ends 2026-12-11; the tables stay as calibrated. When unset the bench uses the single --reader for every case.",
+      "Per-category reader-tier router: dispatch the answer reader per case based on the classifier's predicted category. Presets: min-cost-best-cat-2026-04-28 (gpt-4o for TR/SSU, gpt-5-mini for SSP/SSA/KU/MS; oracle 87.0% on S Phase B); min-cost-best-cat-gpt5-tr-2026-04-29 (replaces gpt-4o with gpt-5 for TR/SSU; Phase A small-sample signal of +4 pp on TR). Current runs use gpt-6-luna for the calibrated gpt-5-mini tier and gpt-6.2-sol for the calibrated gpt-5 tier. When unset the bench uses the single --reader for every case.",
       (value: string) => {
         const allowed = ['min-cost-best-cat-2026-04-28', 'min-cost-best-cat-gpt5-tr-2026-04-29'];
         if (!allowed.includes(value)) {
@@ -939,7 +939,7 @@ export function buildCli(): Command {
     )
     .option(
       '--context-summary <model>',
-      'Enable session-level contextual retrieval (Anthropic Sep 2024). An LLM generates a dense per-session summary that is prepended to every chunk before embedding. Value is the model id used to generate summaries (e.g. "gpt-6-luna", "claude-haiku-4-5"). Cached on disk under <dataDir>/.session-summary-cache/.'
+      'Enable session-level contextual retrieval (Anthropic Sep 2024). An LLM generates a dense per-session summary that is prepended to every chunk before embedding. Value is the model id used to generate summaries (e.g. "gpt-6-luna", "claude-haiku-5-5"). Cached on disk under <dataDir>/.session-summary-cache/.'
     )
     .option(
       '--judge-adversarial',
@@ -1047,7 +1047,7 @@ export function buildCli(): Command {
     )
     .option(
       '--om-observer-model <model>',
-      'Step 15 v5: model identifier for the Observer and Reflector LLM calls in OM ingest. Default gpt-6-luna. Provider-agnostic via prefix routing in createReader: gpt-* (OpenAI), claude-* (Anthropic), gemini-* (Google AI Studio). Setting --om-observer-model gemini-2.5-flash reproduces Mastra\u2019s published 94.9% LongMemEval-S stack (gpt-5-mini reader + gemini-2.5-flash observer). Only effective with --observational-memory.'
+      'Step 15 v5: model identifier for the Observer and Reflector LLM calls in OM ingest. Default gpt-6-luna. Provider-agnostic via prefix routing in createReader: gpt-* (OpenAI), claude-* (Anthropic), gemini-* (Google AI Studio). Set --om-observer-model gemini-3.8-flash to run the observer with the current full Gemini Flash model. Only effective with --observational-memory.'
     )
     .option(
       '--om-with-retrieval',
@@ -1605,14 +1605,13 @@ export function buildCli(): Command {
           : createReader(opts.reader as ReaderModel);
 
       // Reader-router auxiliary pool. When `--reader-router <preset>` is set,
-      // build BOTH tier readers up front (gpt-4o, and gpt-6-luna for the
-      // presets' `gpt-5-mini` tier, which ends 2026-12-11) and pass
+      // Build the readers that the selected preset can dispatch and pass
       // them via `readerByTier` to the bench so per-case dispatch has both
       // tiers available. The default `--reader` instance above stays the
       // fallback for cases where the dispatched tier isn't in the pool or
       // the classifier errors. Skip in --dry-run + micro-benchmark mode for
       // the same reasons single-reader runs use MockReader there.
-      let readerByTier: Partial<Record<'gpt-4o' | 'gpt-5-mini', IReader>> | undefined;
+      let readerByTier: Partial<Record<'gpt-4o' | 'gpt-5-mini' | 'gpt-5', IReader>> | undefined;
       if (opts.readerRouter && !opts.dryRun && entry.family !== 'micro') {
         readerByTier = {
           'gpt-4o': (opts.reader as ReaderModel) === 'gpt-4o' ? reader : createReader('gpt-4o'),
@@ -1621,6 +1620,11 @@ export function buildCli(): Command {
               ? reader
               : createReader(DEFAULT_SMALL_MODEL),
         };
+        if (opts.readerRouter === 'min-cost-best-cat-gpt5-tr-2026-04-29') {
+          readerByTier['gpt-5'] = (opts.reader as ReaderModel) === DEFAULT_STRONG_MODEL
+            ? reader
+            : createReader(DEFAULT_STRONG_MODEL);
+        }
       }
 
       // Optional real embedder for the full-cognitive path. When the
@@ -1812,7 +1816,7 @@ export function buildCli(): Command {
         const benchmark = entry.build({ reader: new MockReader('bench-micro') });
         try {
           const result = await runner.run(benchmark, {
-            reader: 'claude-sonnet-4-6',
+            reader: 'claude-sonnet-5-5',
             memoryMode: 'none',
             replayMode: 'ingest',
             concurrency: opts.concurrency ?? 3,

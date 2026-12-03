@@ -7,7 +7,7 @@
  * import { BenchmarkRunner, DecayFidelity } from '@framers/agentos-bench';
  * const runner = new BenchmarkRunner({ dataDir, resultsDir, judge });
  * const result = await runner.run(new DecayFidelity(), {
- *   reader: 'claude-sonnet-4-6',
+ *   reader: 'claude-sonnet-5-5',
  *   memoryMode: 'none',
  *   replayMode: 'ingest',
  * });

@@ -17,6 +17,9 @@ import type { ReaderModel } from './IBenchmark.js';
 /** Model used by every small LLM role unless a flag names another. */
 export const DEFAULT_SMALL_MODEL: ReaderModel = 'gpt-6-luna';
 
+/** Current model for the calibrated reader preset's stronger GPT-5 tier. */
+export const DEFAULT_STRONG_MODEL: ReaderModel = 'gpt-6.2-sol';
+
 /**
  * Model behind the cache buckets that carry no model tag. Any other model
  * gets a tag in its cache key, so a run never replays answers written by a
