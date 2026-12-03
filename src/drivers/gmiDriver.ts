@@ -78,8 +78,8 @@ export function gmiRecallCapture(installed: string = AGENTOS_VERSION): 'metadata
 }
 
 /**
- * The agent's `memory` option for a run's settings: the budget, the recall mode (`retrieval`) and the reranker
- * (`rerank`) as `memory.recall` takes them. A field the run leaves unset is not passed, so the library's default
+ * The agent's `memory` option for a run's settings: the budget, the recall mode (`retrieval`), the reranker
+ * (`rerank`) and where the request puts the block (`layout`) as `memory.recall` takes them. A field the run leaves unset is not passed, so the library's default
  * applies.
  */
 export function gmiMemoryOption(
@@ -95,6 +95,7 @@ export function gmiMemoryOption(
       ...(recall.budgetTokens !== undefined ? { budget: { totalTokens: recall.budgetTokens } } : {}),
       ...(recall.retrieval !== undefined ? { retrieval: recall.retrieval } : {}),
       ...(recall.rerank !== undefined ? { rerank: recall.rerank } : {}),
+      ...(recall.layout !== undefined ? { layout: recall.layout } : {}),
     },
     ...(storePath ? { store: { path: storePath } } : {}),
   };

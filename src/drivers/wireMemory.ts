@@ -18,6 +18,9 @@ import { RECALL_BLOCK_TEXT } from './memoryFraming.js';
  */
 export const WIRE_MEMORY_VERSION = 'wire-memory/1';
 
+/** The message the GMI sends its memory block in under `memory.recall.layout` `records` and `records-dated`. */
+const RECORDS_MESSAGE_TEXT = /^<memory>\n[\s\S]*\n<\/memory>$/;
+
 /** The encoding the record counts in. */
 export const WIRE_MEMORY_ENCODING = 'o200k_base';
 
@@ -46,8 +49,11 @@ function textParts(content: unknown): string[] {
 
 /**
  * The memory a request body carried, as the model received it: a text that opens with the application note's frame
- * line, whole; a text that is one `<memory_recall>` block, whole, as `agent()` sends a block (a message or a text part
- * of its own). A tag quoted in other text (a question, a filed turn) is no memory. A body that is not a chat request
+ * line, whole (the GMI's note, in the question's message or, under `memory.recall.layout: 'split'`, a message of its
+ * own); a text that is one `<memory_recall>` block, whole, as `agent()` sends a block (a message or a text part of its
+ * own); a user message before the last user message whose text runs from `<memory>` and a newline to a newline and
+ * `</memory>`, whole, the message the GMI sends its block in under the `records` layouts. A tag quoted in other text
+ * (a question, a filed turn), and a question that is itself such a text, is no memory. A body that is not a chat request
  * carries none.
  */
 export function wireMemoryPieces(body: string | undefined): string[] {
@@ -59,8 +65,19 @@ export function wireMemoryPieces(body: string | undefined): string[] {
     return [];
   }
   if (!Array.isArray(messages)) return [];
-  return messages.flatMap((m: { content?: unknown } | null) =>
-    textParts(m?.content).filter((text) => text.startsWith(APPLICATION_NOTE_FRAME) || RECALL_BLOCK_TEXT.test(text)),
+  // The records layouts send their message as a user message before the question's, never as the question's own: the
+  // last user message is the question, whatever its text looks like.
+  let lastUser = -1;
+  messages.forEach((m: { role?: unknown } | null, i: number) => {
+    if (m?.role === 'user') lastUser = i;
+  });
+  return messages.flatMap((m: { role?: unknown; content?: unknown } | null, i: number) =>
+    textParts(m?.content).filter(
+      (text) =>
+        text.startsWith(APPLICATION_NOTE_FRAME) ||
+        RECALL_BLOCK_TEXT.test(text) ||
+        (m?.role === 'user' && i < lastUser && RECORDS_MESSAGE_TEXT.test(text)),
+    ),
   );
 }
 

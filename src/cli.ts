@@ -53,7 +53,7 @@ import type { IEmbeddingManager } from '@framers/agentos/core/embeddings/IEmbedd
 import type { MemoryRetrievalProfile } from '@framers/agentos';
 import { SessionSummarizer } from '@framers/agentos/memory';
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamProblem } from './drivers/upstream.js';
-import { parseGmiRecallMode, parseGmiRerank, type GmiRerank } from './drivers/recall.js';
+import { gmiMemoryLayoutProblem, parseGmiMemoryLayout, parseGmiRecallMode, parseGmiRerank, type GmiMemoryLayout, type GmiRerank } from './drivers/recall.js';
 import { readCaseIds } from './core/caseIds.js';
 import { isDatedSnapshot } from './core/snapshots.js';
 import { AGENT_MEMORY_MODES, parseAgentMemory, parseSouledMode, type AgentMemoryMode, type DriverName, type SouledMode } from './drivers/agentMemory.js';
@@ -84,6 +84,7 @@ const GMI_DRIVER_OPTIONS: ReadonlySet<string> = new Set([
   'budget',
   'gmiStore',
   'recall',
+  'gmiMemoryLayout',
   'rerank',
   'caseIds',
   'reader',
@@ -929,6 +930,11 @@ export function buildCli(): Command {
       parseGmiRecallMode
     )
     .option(
+      '--gmi-memory-layout <layout>',
+      "With --driver gmi: memory.recall.layout, where the agent's request puts its memory block: 'note' (in the question's message), 'split' (that note as a message of its own), 'records' (between <memory> tags in a message of its own) or 'records-dated' (records, each recall section oldest first). Needs an installed @framers/agentos that takes the option. Unset: not passed, the library default.",
+      parseGmiMemoryLayout
+    )
+    .option(
       '--case-ids <file>',
       'Run only the cases this JSON file lists: an array of ids, or an object with a "tuning" array. An id the dataset lacks fails the run.'
     )
@@ -1260,10 +1266,10 @@ export function buildCli(): Command {
         if (driver !== 'souled' && opts.souledMode !== undefined) {
           return refuse('--souled-mode picks a souled agent\'s row: it takes effect only with --driver souled');
         }
-        const recallSet = ['budget', 'gmiStore', 'recall', 'rerank'].filter((name) => opts[name] !== undefined);
+        const recallSet = ['budget', 'gmiStore', 'recall', 'rerank', 'gmiMemoryLayout'].filter((name) => opts[name] !== undefined);
         if (recallSet.length > 0 && !(driver === 'gmi' && agentMemory === 'on')) {
           return refuse(
-            `--budget, --gmi-store, --recall and --rerank set cognitive memory's recall, which only --driver gmi with memory on has`
+            `--budget, --gmi-store, --recall, --rerank and --gmi-memory-layout set cognitive memory's recall, which only --driver gmi with memory on has`
           );
         }
         if ((agentMemory === 'frozen') !== (opts.frozenFrom !== undefined)) {
@@ -1282,6 +1288,11 @@ export function buildCli(): Command {
         // An older @framers/agentos drops a turn's time without a word: a dated mode on it would record undated answers.
         const datesProblem = turnDatesAgentosProblem(turnDatesOf({ turnDates: opts.turnDates as TurnDatesMode | undefined }));
         if (datesProblem) return refuse(datesProblem);
+        // A release without memory.recall.layout would drop it without a word: asked of the library before anything runs.
+        if (opts.gmiMemoryLayout !== undefined) {
+          const layoutProblem = await gmiMemoryLayoutProblem();
+          if (layoutProblem) return refuse(layoutProblem);
+        }
         if (opts.rerank !== undefined) {
           try {
             gmiRerank = parseGmiRerank(String(opts.rerank));
@@ -1305,6 +1316,7 @@ export function buildCli(): Command {
         opts.budget !== undefined ||
         opts.gmiStore !== undefined ||
         opts.recall !== undefined ||
+        opts.gmiMemoryLayout !== undefined ||
         opts.readerSnapshot !== undefined ||
         opts.agentMemory !== undefined ||
         opts.souledMode !== undefined ||
@@ -1315,7 +1327,7 @@ export function buildCli(): Command {
         opts.agentMemoryBudget !== undefined
       ) {
         console.error(
-          '[cli] --budget, --gmi-store, --recall, --reader-snapshot, --agent-memory, --souled-mode, --frozen-from, --turn-dates, --memory-framing, --store-recall-limit and --agent-memory-budget take effect only with --driver gmi, --driver agent or --driver souled.'
+          '[cli] --budget, --gmi-store, --recall, --gmi-memory-layout, --reader-snapshot, --agent-memory, --souled-mode, --frozen-from, --turn-dates, --memory-framing, --store-recall-limit and --agent-memory-budget take effect only with --driver gmi, --driver agent or --driver souled.'
         );
         process.exitCode = 2;
         return;
@@ -1487,6 +1499,7 @@ export function buildCli(): Command {
                 ...(opts.gmiStore ? { store: opts.gmiStore as 'memory' | 'sqlite' } : {}),
                 ...(opts.recall ? { retrieval: opts.recall as 'dense' | 'hybrid' } : {}),
                 ...(gmiRerank !== undefined ? { rerank: gmiRerank } : {}),
+                ...(opts.gmiMemoryLayout ? { layout: opts.gmiMemoryLayout as GmiMemoryLayout } : {}),
               }
             : undefined,
         gmiUpstream: opts.driver ? gmiUpstreamEndpoint() : undefined,

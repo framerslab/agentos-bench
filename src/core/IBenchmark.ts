@@ -359,6 +359,11 @@ export interface RunConfig {
     store?: 'memory' | 'sqlite';
     retrieval?: 'dense' | 'hybrid';
     rerank?: 'none' | { kind: 'local'; model: string; revision: string };
+    /**
+     * `memory.recall.layout`: where the agent's request puts its memory block (`--gmi-memory-layout`). Part of the
+     * driver's cache fingerprint with the other recall settings. Unset: not passed, the library's default.
+     */
+    layout?: 'note' | 'split' | 'records' | 'records-dated';
   };
 
   /**

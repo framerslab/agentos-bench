@@ -35,6 +35,7 @@ import { AGENT_MEMORY_MODES, SOULED_MODES, agentMemoryOf, namedStoreRecallLimit,
 import { TURN_DATES_MODES, turnDatesAgentosProblem, turnDatesOf } from '../drivers/turnDates.js';
 import { MEMORY_FRAMINGS, memoryFramingOf } from '../drivers/memoryFraming.js';
 import { WIRE_MEMORY_VERSION } from '../drivers/wireMemory.js';
+import { gmiMemoryLayoutProblem } from '../drivers/recall.js';
 import { SetupFaultError, setupFaultOf } from './setupFault.js';
 import { JUDGE_SNAPSHOT_CHECKED_TAG, isDatedSnapshot } from './snapshots.js';
 import { gmiNamedUpstreamProblem, gmiRunRefusal, gmiUpstreamEndpoint } from '../drivers/upstream.js';
@@ -1227,6 +1228,16 @@ export class BenchmarkRunner {
     // that drops them.
     const namedProblem = gmiNamedUpstreamProblem(config.gmiUpstream);
     if (namedProblem) throw new Error(`--driver gmi: ${namedProblem}`);
+    // A layout places cognitive memory's block, which only --driver gmi with memory on sends: anywhere else it would
+    // name and key a row it changed nothing in. A layout the installed release does not take would be dropped without
+    // a word, every row the library's default under another name: asked of the library before anything is created.
+    if (config.gmiRecall?.layout !== undefined) {
+      if (config.driver !== 'gmi' || agentMemoryOf(config) !== 'on') {
+        throw new Error(`--gmi-memory-layout places cognitive memory's block, which only --driver gmi with memory on has`);
+      }
+      const layoutProblem = await gmiMemoryLayoutProblem();
+      if (layoutProblem) throw new Error(`--driver gmi: ${layoutProblem}`);
+    }
     // A souled row named for another driver, or for none, would be a row that changed nothing.
     if (config.souledMode !== undefined && config.driver !== 'souled') {
       throw new Error(`--souled-mode picks a souled agent's row: it takes effect only with --driver souled`);
@@ -1250,7 +1261,7 @@ export class BenchmarkRunner {
       }
       // Cognitive memory's recall settings act on --driver gmi's memory alone; a souled row is the library's.
       if (config.driver === 'souled' && config.gmiRecall !== undefined && Object.keys(config.gmiRecall).length > 0) {
-        throw new Error(`--driver souled: --budget, --gmi-store, --recall and --rerank set cognitive memory's recall, which only --driver gmi with memory on has`);
+        throw new Error(`--driver souled: --budget, --gmi-store, --recall, --rerank and --gmi-memory-layout set cognitive memory's recall, which only --driver gmi with memory on has`);
       }
       if (config.turnDates !== undefined && !TURN_DATES_MODES.includes(config.turnDates)) {
         throw new Error(`--turn-dates must be 'all' | 'filed' | 'off', got '${String(config.turnDates)}'`);
