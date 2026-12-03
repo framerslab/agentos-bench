@@ -322,6 +322,35 @@ describe('the souled-agent driver', () => {
     );
   }
 
+  it('asks again a case whose cached answer was filed while its memory failed to write a side, and grades it again', async () => {
+    await row('K3', '--driver', 'souled', '--souled-mode', 'legacy');
+    // An answer and a grade cached by a run that scored a case on a haystack short of a side (before such a case
+    // failed): marked here as such a run would have left them.
+    const marked: string[] = [];
+    for (const namespace of ['case-run', 'case-result']) {
+      const root = path.join(dataDir, 'cache', namespace);
+      for (const fan of await fs.readdir(root)) {
+        for (const name of await fs.readdir(path.join(root, fan))) {
+          const file = path.join(root, fan, name);
+          const value = JSON.parse(await fs.readFile(file, 'utf8'));
+          if (!value?.metadata?.ingest?.writes) continue;
+          value.metadata.ingest.writes.failed = 1;
+          await fs.writeFile(file, JSON.stringify(value));
+          marked.push(`${namespace}/${name}`);
+        }
+      }
+    }
+    expect(marked.filter((m) => m.startsWith('case-run/'))).toHaveLength(2);
+    expect(marked.filter((m) => m.startsWith('case-result/'))).toHaveLength(2);
+
+    const again = await during(() => row('K3-again', '--driver', 'souled', '--souled-mode', 'legacy'));
+    expect(again.chat).toHaveLength(2);
+    for (const c of again.value.run.cases) {
+      expect([c.answerFrom, c.gradeFrom]).toEqual(['fresh', 'fresh']);
+      expect(c.metadata.ingest.writes.failed).toBe(0);
+    }
+  }, TIMEOUT);
+
   it('labels and keys each mode apart', () => {
     expect(driverLabel({ driver: 'souled', souledMode: 'legacy' })).toBe('souled-legacy');
     expect(driverLabel({ driver: 'souled', souledMode: 'gmi' })).toBe('souled-gmi');
