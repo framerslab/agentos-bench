@@ -63,21 +63,71 @@ export interface StrippedRequest {
   sentences: number;
 }
 
+/** A string of a parsed request, a key or a value, and whether it is the text of a system message. */
+interface RequestString {
+  text: string;
+  system: boolean;
+}
+
 /**
- * The texts of a request's system messages that hold the system line `agent()` adds, read as a parser reads them: a
- * message's string content, or each text of its parts. A user or assistant message that quotes the line is not one.
+ * Every string of a parsed request, keys and values, in the order its bytes write them, each marked when it is the
+ * text of a system message: the message's string `content`, or the `text` of one of its parts. A user or assistant
+ * message that quotes the system line, whole or in part, is not one.
  */
-function systemTextsWithLine(parsed: unknown): string[] {
-  const messages = (parsed as { messages?: unknown } | null)?.messages;
-  if (!Array.isArray(messages)) return [];
-  const texts: string[] = [];
-  for (const message of messages) {
-    if ((message as { role?: unknown } | null)?.role !== 'system') continue;
-    const content = (message as { content?: unknown }).content;
-    const parts = Array.isArray(content) ? content.map((part) => (part as { text?: unknown } | null)?.text) : [content];
-    for (const text of parts) if (typeof text === 'string' && text.includes(MEMORY_RECALL_SYSTEM_LINE)) texts.push(text);
+function requestStrings(parsed: unknown): RequestString[] {
+  const out: RequestString[] = [];
+  const walk = (value: unknown, system: boolean): void => {
+    if (typeof value === 'string') out.push({ text: value, system });
+    else if (Array.isArray(value)) for (const entry of value) walk(entry, false);
+    else if (value !== null && typeof value === 'object') {
+      for (const [key, entry] of Object.entries(value)) {
+        out.push({ text: key, system: false });
+        walk(entry, false);
+      }
+    }
+  };
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    walk(parsed, false);
+    return out;
   }
-  return texts;
+  for (const [key, entry] of Object.entries(parsed)) {
+    out.push({ text: key, system: false });
+    if (key !== 'messages' || !Array.isArray(entry)) {
+      walk(entry, false);
+      continue;
+    }
+    for (const message of entry) {
+      if (message === null || typeof message !== 'object' || Array.isArray(message)) {
+        walk(message, false);
+        continue;
+      }
+      const isSystem = (message as { role?: unknown }).role === 'system';
+      for (const [field, value] of Object.entries(message)) {
+        out.push({ text: field, system: false });
+        if (!isSystem || field !== 'content') walk(value, false);
+        else if (typeof value === 'string') out.push({ text: value, system: true });
+        else if (Array.isArray(value)) {
+          for (const part of value) {
+            if (part === null || typeof part !== 'object' || Array.isArray(part)) {
+              walk(part, false);
+              continue;
+            }
+            for (const [partKey, partValue] of Object.entries(part)) {
+              out.push({ text: partKey, system: false });
+              if (partKey === 'text' && typeof partValue === 'string') out.push({ text: partValue, system: true });
+              else walk(partValue, false);
+            }
+          }
+        } else walk(value, false);
+      }
+    }
+  }
+  return out;
+}
+
+/** The system-message texts of a parsed request that still hold the system line `agent()` adds, whole. */
+function systemLinesIn(parsed: unknown): number {
+  return requestStrings(parsed).filter((entry) => entry.system && entry.text.includes(MEMORY_RECALL_SYSTEM_LINE)).length;
 }
 
 /** The marks left in every string a JSON value holds that is one recall block whole, read as a parser reads them. */
@@ -127,33 +177,32 @@ export function stripDatamark(body: string): StrippedRequest {
     );
   }
   if (blocks === 0) return { body: rewritten, blocks, marks, sentences: 0 };
-  // The block went out without marks, so the system line goes out without the sentence that names them. Only a JSON
-  // string literal whose text is one of the system messages' texts that hold the line is rewritten, in its own bytes;
-  // nothing is parsed and written again. A literal of another message with that same text would be rewritten too, so
-  // the literals rewritten must be as many as the system texts, or nothing is sent.
-  const systemTexts = systemTextsWithLine(parsed);
-  if (systemTexts.length === 0) return { body: rewritten, blocks, marks, sentences: 0 };
-  const wanted = new Set(systemTexts);
-  let literals = 0;
+  // The block went out without marks, so the system line goes out without the sentence that names them. The body's
+  // JSON string literals are matched, in order, to the parsed request's strings, so a literal is rewritten, in its own
+  // bytes, only when it is the text of a system message; a question with the same text is another literal and goes out
+  // as it came. Nothing is parsed and written again. A body whose literals do not line up with its strings (an object
+  // whose keys a parser reorders) is refused when it would carry the line.
+  if (systemLinesIn(parsed) === 0) return { body: rewritten, blocks, marks, sentences: 0 };
+  const strings = requestStrings(parsed);
+  let at = 0;
+  let aligned = true;
   let sentences = 0;
   const unmarked = rewritten.replace(JSON_STRING, (literal) => {
-    if (RECALL_BLOCK_LITERAL.test(literal) || !literal.includes(MEMORY_RECALL_SYSTEM_LINE)) return literal;
-    let text: unknown;
-    try {
-      text = JSON.parse(literal);
-    } catch {
+    const expected = strings[at];
+    at += 1;
+    if (expected === undefined || JSON.parse(literal) !== expected.text) {
+      aligned = false;
       return literal;
     }
-    if (typeof text !== 'string' || !wanted.has(text)) return literal;
-    literals += 1;
+    if (!expected.system || !literal.includes(MEMORY_RECALL_SYSTEM_LINE)) return literal;
     const pieces = literal.split(MEMORY_RECALL_SYSTEM_LINE);
     sentences += pieces.length - 1;
     return pieces.join(MEMORY_RECALL_SYSTEM_LINE_UNMARKED);
   });
-  const kept = systemTextsWithLine(JSON.parse(unmarked)).length;
-  if (kept > 0 || literals !== systemTexts.length) {
+  const kept = systemLinesIn(JSON.parse(unmarked));
+  if (!aligned || at !== strings.length || kept > 0) {
     throw new Error(
-      `--memory-framing strip-datamark: the system line's sentence about the marks could not be left out of the request's system message in its bytes (${kept} kept, ${literals} rewritten of ${systemTexts.length}); nothing was sent`,
+      `--memory-framing strip-datamark: the system line's sentence about the marks could not be left out of the request's system message in its bytes (${kept} kept); nothing was sent`,
     );
   }
   return { body: unmarked, blocks, marks, sentences };
