@@ -265,7 +265,15 @@ export interface RunConfig {
    * Cache fingerprint: `driver:<driver>:<driver version>:agentos@<installed version>:<gmiUpstream>:<gmiRecall>`, then
    * `turn-dates:<mode>` ({@link RunConfig.turnDates}).
    */
-  driver?: 'gmi' | 'agent';
+  driver?: 'gmi' | 'agent' | 'souled';
+
+  /**
+   * `driver: 'souled'` only: the row the run answers as (`--souled-mode`; drivers/agentMemory.ts). `legacy`:
+   * `souledAgent({ runtime: 'legacy' })`; `gmi` (unset): `souledAgent({ runtime: 'gmi' })` with cognitive memory off;
+   * `gmi-memory`: the GMI runtime with cognitive memory over the soul's store. Each case has a workspace soul of its own
+   * (drivers/souledDriver.ts). Part of the case-run cache key and named in the driver's label (`souled-<mode>`).
+   */
+  souledMode?: 'legacy' | 'gmi' | 'gmi-memory';
 
   /**
    * Driver runs only: what the agent remembers at the question (`--agent-memory`; drivers/agentMemory.ts).
@@ -1053,6 +1061,7 @@ export const OPTIONAL_RUN_CONFIG_KEYS = [
   'entityLinking',
   'typedNetwork',
   'driver',
+  'souledMode',
   'gmiRecall',
   'gmiUpstream',
   'caseIdsFile',

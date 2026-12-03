@@ -1,0 +1,455 @@
+/**
+ * @file souledDriver.spec.ts
+ * @description `run <benchmark> --driver souled` end to end with the provider stubbed: `souledAgent()` on the legacy
+ * runtime (`--souled-mode legacy`), on the GMI runtime with cognitive memory off (`gmi`, the library's default) and on
+ * the GMI runtime with cognitive memory (`gmi-memory`). Each case gets a workspace soul of its own (SOUL.md's body is
+ * the instructions the other drivers send), files its haystack through the agent's session as the other drivers do,
+ * and removes the workspace when it ends.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { existsSync, promises as fs } from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { agent } from '@framers/agentos/api/agent';
+import { buildCli } from '../src/cli.js';
+import { computeCaseRunKeyParts, resolveRunConfig } from '../src/core/BenchmarkRunner.js';
+import { Cache } from '../src/core/Cache.js';
+import { CostTracker } from '../src/core/CostTracker.js';
+import type { BenchCase, BenchContext, RunConfig } from '../src/core/IBenchmark.js';
+import { SetupFaultError } from '../src/core/setupFault.js';
+import { driverLabel } from '../src/drivers/agentMemory.js';
+import { resetGmiDriver } from '../src/drivers/gmiDriver.js';
+import { runSouledCase, soulLoadFault } from '../src/drivers/souledDriver.js';
+import { LongMemEvalS, MockReader } from '../src/index.js';
+import { startOpenAiStub, type OpenAiStub } from './helpers/openaiStub.js';
+
+/** The installed library's version: every driver case records it. */
+const AGENTOS_VERSION: string = createRequire(import.meta.url)('@framers/agentos/package.json').version;
+
+const CASES = [
+  {
+    question_id: 'soul-1',
+    question_type: 'single-session-user',
+    question: 'What is my coffee order?',
+    answer: 'oat flat white',
+    question_date: '2026-04-18',
+    answer_session_ids: ['s0'],
+    haystack_sessions: [
+      [
+        { role: 'user', content: 'My coffee order is an oat flat white.' },
+        { role: 'assistant', content: 'Noted, an oat flat white.' },
+      ],
+      [
+        { role: 'user', content: 'The garden hose needs a new washer.' },
+        { role: 'assistant', content: 'A 19 mm washer fits most hoses.' },
+      ],
+    ],
+    haystack_dates: ['2026-04-01', '2026-04-02'],
+    haystack_session_ids: ['s0', 's1'],
+  },
+  {
+    question_id: 'soul-2',
+    question_type: 'single-session-assistant',
+    question: 'Which ferry did you tell me to take to the island?',
+    answer: 'the 7:15 ferry',
+    question_date: '2026-04-18',
+    answer_session_ids: ['s2'],
+    haystack_sessions: [
+      [
+        { role: 'user', content: 'Which ferry should I take to the island on Friday?' },
+        { role: 'assistant', content: 'Take the 7:15 ferry to the island; the later one is full.' },
+      ],
+    ],
+    haystack_dates: ['2026-04-03'],
+    haystack_session_ids: ['s2'],
+  },
+];
+
+/** A chat message's text: a string as it is, text parts a line apart, anything else as JSON. */
+function textOf(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part: { type?: unknown; text?: unknown }) => (part?.type === 'text' && typeof part.text === 'string' ? part.text : JSON.stringify(part)))
+      .join('\n');
+  }
+  return JSON.stringify(content);
+}
+const requestText = (body: { messages: Array<{ content: unknown }> }): string => body.messages.map((m) => textOf(m.content)).join('\n');
+
+/**
+ * The items of the `<memory_recall>` block a request carries: the soul's provider's recall, sent as JSON in a user-role
+ * message, each item's text with `^` in place of each run of whitespace. `raw` is the text as sent; `text` has the
+ * marks read back as spaces.
+ */
+function recallItems(body: { messages: Array<{ role?: string; content: unknown }> }): Array<{ speaker?: string; when?: string; raw: string; text: string }> {
+  const user = body.messages.filter((m) => m.role === 'user').map((m) => textOf(m.content)).join('\n');
+  const match = /<memory_recall>(\{[\s\S]*?\})<\/memory_recall>/.exec(user);
+  if (!match) return [];
+  const block = JSON.parse(match[1]!) as { items: Array<{ speaker?: string; when?: string; text: string }> };
+  return block.items.map((item) => ({ ...item, raw: item.text, text: item.text.replace(/\^/g, ' ') }));
+}
+
+/** The names of the function tools a request offers the model. */
+const toolNames = (body: { tools?: unknown[] }): string[] =>
+  (body.tools ?? []).map((tool) => (tool as { function?: { name?: string } }).function?.name ?? '');
+
+/** The library's own token estimate: about four characters a token. */
+const tokensOf = (text: string): number => Math.ceil(text.length / 4);
+
+const TIMEOUT = 180_000;
+
+const ROWS = [
+  { row: 'K3', mode: 'legacy', runtime: 'legacy', embeds: false },
+  { row: 'K4d', mode: 'gmi', runtime: 'gmi', embeds: false },
+  { row: 'K4m', mode: 'gmi-memory', runtime: 'gmi', embeds: true },
+] as const;
+
+describe('the souled-agent driver', () => {
+  let tmp: string;
+  let dataDir: string;
+  let resultsDir: string;
+  let stub: OpenAiStub;
+  const saved: Record<string, string | undefined> = {};
+
+  const cli = (...args: string[]) =>
+    buildCli().parseAsync([
+      'node', 'agentos-bench', 'run', 'longmemeval-s', '--reader', 'gpt-4o-mini', '--embedder-model', 'text-embedding-3-small',
+      '--concurrency', '1', '--data-dir', dataDir, '--dry-run', ...args,
+    ]);
+  /** Runs the CLI with its error lines captured. */
+  const quietly = async (fn: () => Promise<unknown>): Promise<string> => {
+    const errors: string[] = [];
+    const original = console.error;
+    console.error = (...a: unknown[]) => {
+      errors.push(a.join(' '));
+    };
+    try {
+      await fn();
+    } finally {
+      console.error = original;
+    }
+    return errors.join('\n');
+  };
+  /** A row's run: its own results folder, its one run file. */
+  const row = async (name: string, ...args: string[]) => {
+    const dir = path.join(resultsDir, name);
+    const errors = await quietly(() => cli('--results-dir', dir, ...args));
+    expect(process.exitCode ?? 0, errors).toBe(0);
+    const files = await fs.readdir(path.join(dir, 'runs'));
+    expect(files).toHaveLength(1);
+    return { file: path.join(dir, 'runs', files[0]!), run: JSON.parse(await fs.readFile(path.join(dir, 'runs', files[0]!), 'utf8')) };
+  };
+  /** The stub's chat requests and embedding requests a block of code made. */
+  const during = async <T>(fn: () => Promise<T>) => {
+    const chats = stub.chat.length;
+    const embeddings = stub.embeddingCalls;
+    const value = await fn();
+    return { value, chat: stub.chat.slice(chats), embeddings: stub.embeddingCalls - embeddings };
+  };
+  /** A souled run's context and its first case, for runSouledCase. */
+  const caseContext = async (mode: 'legacy' | 'gmi' | 'gmi-memory', caseIndex = 0) => {
+    const scratchDir = path.join(tmp, 'scratch');
+    await fs.mkdir(scratchDir, { recursive: true });
+    const ctx = {
+      config: resolveRunConfig({
+        reader: 'gpt-4o-mini',
+        memoryMode: 'full-cognitive',
+        replayMode: 'observe',
+        driver: 'souled',
+        souledMode: mode,
+        embedderModel: 'text-embedding-3-small',
+      } as RunConfig),
+      costTracker: new CostTracker(),
+      cache: new Cache(path.join(dataDir, 'cache')),
+      dataDir,
+      scratchDir,
+    } as unknown as BenchContext;
+    const cases = await new LongMemEvalS({ reader: new MockReader('gpt-4o-mini'), variant: 's' }).loadTestCases({
+      ...ctx,
+      config: { ...ctx.config, caseIdsFile: undefined },
+    } as BenchContext);
+    return { ctx, c: cases[caseIndex]! as BenchCase, scratchDir };
+  };
+  /** The souled workspaces left under a scratch folder. */
+  const workspacesIn = async (dir: string): Promise<string[]> =>
+    existsSync(dir) ? (await fs.readdir(dir)).filter((name) => name.startsWith('souled-')) : [];
+
+  beforeEach(async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-bench-souled-'));
+    dataDir = path.join(tmp, 'data');
+    resultsDir = path.join(tmp, 'results');
+    await fs.mkdir(path.join(dataDir, 'longmemeval'), { recursive: true });
+    await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify(CASES));
+    stub = await startOpenAiStub((chat) => (JSON.stringify(chat.body.messages).includes('ferry') ? 'The 7:15 ferry.' : 'An oat flat white.'));
+    for (const name of ['OPENAI_API_KEY', 'OPENAI_BASE_URL']) saved[name] = process.env[name];
+    process.env.OPENAI_API_KEY = 'stub-upstream-key';
+    process.env.OPENAI_BASE_URL = stub.url;
+    process.exitCode = 0;
+  });
+  afterEach(async () => {
+    await resetGmiDriver();
+    await stub.close();
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await fs.rm(tmp, { recursive: true, force: true });
+    process.exitCode = 0;
+  });
+
+  for (const { row: name, mode, runtime, embeds } of ROWS) {
+    it(
+      `${name} (--souled-mode ${mode}): files through the soul, sends only the question upstream, and records its driver, mode and runtime`,
+      async () => {
+        const { value: { run }, chat, embeddings } = await during(() => row(name, '--driver', 'souled', '--souled-mode', mode, '--keep-prompts'));
+        expect(run.config.driver).toBe('souled');
+        expect(run.config.souledMode).toBe(mode);
+        expect(run.cases.map((c: { error?: string }) => c.error)).toEqual([undefined, undefined]);
+        expect(run.cases.map((c: { actualOutput: string }) => c.actualOutput)).toEqual(['An oat flat white.', 'The 7:15 ferry.']);
+
+        // Keyword recall through the soul store embeds nothing; cognitive memory embeds what it files and the question.
+        if (embeds) expect(embeddings).toBeGreaterThan(0);
+        else expect(embeddings).toBe(0);
+
+        // One chat request a case reached the provider, the question's: every filing turn was the replay proxy's, and
+        // close() compiled no wiki page (compile: false), which would have been a model call of its own.
+        expect(chat).toHaveLength(2);
+        for (const seen of chat) expect(seen.authorization).toBe('Bearer stub-upstream-key');
+
+        // The soul's page tool is offered with the question.
+        for (const seen of chat) expect(toolNames(seen.body)).toContain('read_memory_page');
+
+        for (const c of run.cases) {
+          expect(c.metadata.driver).toBe('souled');
+          expect(c.metadata.souledMode).toBe(mode);
+          expect(c.metadata.runtime).toBe(runtime);
+          expect(c.metadata.agentosVersion).toBe(AGENTOS_VERSION);
+          expect(c.metadata.forwardedRequests).toBe(1);
+          expect(c.metadata.ingest.extraModelRequests).toBe(0);
+          expect(c.metadata.keptRequests).toHaveLength(1);
+          // Every filed turn went at its session's date and the question at its own (--turn-dates all, the default).
+          expect(c.metadata.turnDates).toMatchObject({ mode: 'all', undatedSessions: 0, question: 'dated', undated: false });
+          expect(c.metadata.turnDates.datedSessions).toBeGreaterThan(0);
+          // The memory the answering request carried was counted as sent.
+          expect(c.metadata.wireMemory.blocks).toBeGreaterThan(0);
+          expect(c.metadata.wireMemory.tokens).toBeGreaterThan(0);
+        }
+
+        const [coffee] = run.cases;
+        // Every filed side was written: both sides of both turns, each mapped to its dataset session.
+        expect(coffee.metadata.ingest.userTurns).toBe(2);
+        expect(coffee.metadata.ingest.writes).toEqual({ written: 4, skipped: 0, failed: 0 });
+        expect(Object.values(coffee.metadata.filingMap).sort()).toEqual(['s0', 's0', 's1', 's1']);
+
+        expect(requestText(chat[0]!.body)).toContain('Today is 2026-04-18');
+        // The history was cleared after each haystack session: memory is the only source.
+        expect(chat[0]!.body.messages.filter((m) => m.role === 'assistant')).toEqual([]);
+
+        if (mode === 'gmi-memory') {
+          // The question's request carries the answer turn, in the GMI runtime's application note.
+          expect(requestText(chat[0]!.body)).toContain('oat flat white');
+          // Cognitive memory's own capture names its candidates.
+          expect(coffee.metadata.memoryRecall).not.toBeNull();
+          expect(coffee.metadata.souledCandidates).toBe('memoryRecall');
+        } else {
+          // The soul store's recall as the provider sends it: keyword recall, at most 8 traces, within 2,000 tokens,
+          // the answer turn among them, dated at its session's date.
+          const items = recallItems(chat[0]!.body);
+          expect(items.length).toBeGreaterThan(0);
+          expect(items.length).toBeLessThanOrEqual(8);
+          expect(tokensOf(items.map((item) => `[${item.speaker}, ${item.when}] ${item.text}`).join('\n'))).toBeLessThanOrEqual(2000);
+          const answer = items.find((item) => item.text.includes('My coffee order is an oat flat white.'));
+          expect(answer).toBeDefined();
+          expect(answer!.speaker).toBe('user');
+          expect(answer!.when).toContain('2026-04-01');
+          // The library returns the provider's kept lines alone, not what its recall ranked: the case says so.
+          expect(coffee.metadata.souledCandidates).toBe('not resolved');
+
+          // The ferry case's answer is the assistant's side: recalled too, as the assistant's, at its session's date.
+          const ferry = recallItems(chat[1]!.body).find((item) => item.text.includes('Take the 7:15 ferry to the island'));
+          expect(ferry).toBeDefined();
+          expect(ferry!.speaker).toBe('assistant');
+          expect(ferry!.when).toContain('2026-04-03');
+          expect(run.cases[1].metadata.souledCandidates).toBe('not resolved');
+        }
+      },
+      TIMEOUT,
+    );
+  }
+
+  for (const mode of ['legacy', 'gmi'] as const) {
+    it(
+      `--souled-mode ${mode}: the soul store's recall reads at most 8 traces of the case's user, within 2,000 tokens`,
+      async () => {
+        // Twelve sessions whose person's side all match the question: the recall limit, not the haystack, binds.
+        const many = (filler: string) => [
+          {
+            question_id: 'soul-many',
+            question_type: 'single-session-user',
+            question: 'What is my coffee order?',
+            answer: 'oat flat white',
+            question_date: '2026-04-18',
+            answer_session_ids: ['m0'],
+            haystack_sessions: Array.from({ length: 12 }, (_, i) => [
+              { role: 'user', content: `My coffee order on day ${i + 1} is an oat flat white.${filler}` },
+              { role: 'assistant', content: 'Noted.' },
+            ]),
+            haystack_dates: Array.from({ length: 12 }, (_, i) => `2026-04-${String(i + 1).padStart(2, '0')}`),
+            haystack_session_ids: Array.from({ length: 12 }, (_, i) => `m${i}`),
+          },
+        ];
+        const recallOf = async (filler: string) => {
+          await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify(many(filler)));
+          const { ctx, c } = await caseContext(mode);
+          const { chat } = await during(() => runSouledCase(c, ctx));
+          expect(chat).toHaveLength(1);
+          return recallItems(chat[0]!.body);
+        };
+
+        const short = await recallOf('');
+        expect(short).toHaveLength(8);
+        for (const item of short) expect(item.text).toMatch(/My coffee order on day \d+ is an oat flat white\./);
+
+        // Each person's side about 300 tokens: eight would be about 2,400, so the 2,000-token budget binds first.
+        const long = await recallOf(` ${'The cafe on the corner steams the oat milk slowly and pours a careful rosetta. '.repeat(15)}`);
+        expect(long.length).toBeGreaterThan(0);
+        expect(long.length).toBeLessThan(8);
+        expect(tokensOf(long.map((item) => `[${item.speaker}, ${item.when}] ${item.text}`).join('\n'))).toBeLessThanOrEqual(2000);
+      },
+      TIMEOUT,
+    );
+  }
+
+  it('asks again a case whose cached answer was filed while its memory failed to write a side, and grades it again', async () => {
+    await row('K3', '--driver', 'souled', '--souled-mode', 'legacy');
+    // An answer and a grade cached by a run that scored a case on a haystack short of a side (before such a case
+    // failed): marked here as such a run would have left them.
+    const marked: string[] = [];
+    for (const namespace of ['case-run', 'case-result']) {
+      const root = path.join(dataDir, 'cache', namespace);
+      for (const fan of await fs.readdir(root)) {
+        for (const name of await fs.readdir(path.join(root, fan))) {
+          const file = path.join(root, fan, name);
+          const value = JSON.parse(await fs.readFile(file, 'utf8'));
+          if (!value?.metadata?.ingest?.writes) continue;
+          value.metadata.ingest.writes.failed = 1;
+          await fs.writeFile(file, JSON.stringify(value));
+          marked.push(`${namespace}/${name}`);
+        }
+      }
+    }
+    expect(marked.filter((m) => m.startsWith('case-run/'))).toHaveLength(2);
+    expect(marked.filter((m) => m.startsWith('case-result/'))).toHaveLength(2);
+
+    const again = await during(() => row('K3-again', '--driver', 'souled', '--souled-mode', 'legacy'));
+    expect(again.chat).toHaveLength(2);
+    for (const c of again.value.run.cases) {
+      expect([c.answerFrom, c.gradeFrom]).toEqual(['fresh', 'fresh']);
+      expect(c.metadata.ingest.writes.failed).toBe(0);
+    }
+  }, TIMEOUT);
+
+  it('labels and keys each mode apart', () => {
+    expect(driverLabel({ driver: 'souled', souledMode: 'legacy' })).toBe('souled-legacy');
+    expect(driverLabel({ driver: 'souled', souledMode: 'gmi' })).toBe('souled-gmi');
+    expect(driverLabel({ driver: 'souled', souledMode: 'gmi-memory' })).toBe('souled-gmi-memory');
+    // Unset is the library's default, the GMI runtime with cognitive memory off.
+    expect(driverLabel({ driver: 'souled' })).toBe('souled-gmi');
+    expect(driverLabel({ driver: 'souled', souledMode: 'legacy', turnDates: 'off' })).toBe('souled-legacy-turn-dates-off');
+
+    const key = { benchmarkId: 'longmemeval-s', benchmarkVersion: '1.0.0', caseId: 'c1', judgeModel: 'gpt-4o', judgeRubricVersion: '1' };
+    const base = { reader: 'gpt-4o-mini', memoryMode: 'full-cognitive', replayMode: 'observe', driver: 'souled' } as RunConfig;
+    const parts = (cfg: RunConfig) =>
+      JSON.stringify(computeCaseRunKeyParts(resolveRunConfig(cfg) as Parameters<typeof computeCaseRunKeyParts>[0], key).runKeyParts);
+    const keys = ['legacy', 'gmi', 'gmi-memory'].map((mode) => parts({ ...base, souledMode: mode } as RunConfig));
+    expect(new Set(keys).size).toBe(3);
+    expect(parts(base)).toBe(keys[1]);
+    // The keyword modes embed nothing: the embedder named for the run neither splits nor joins their keys.
+    for (const mode of ['legacy', 'gmi']) {
+      expect(parts({ ...base, souledMode: mode, embedderModel: 'text-embedding-3-large' } as RunConfig)).toBe(
+        parts({ ...base, souledMode: mode, embedderModel: 'text-embedding-3-small' } as RunConfig),
+      );
+    }
+    // gmi-memory embeds with it: another embedder is another answer.
+    expect(parts({ ...base, souledMode: 'gmi-memory', embedderModel: 'text-embedding-3-large' } as RunConfig)).not.toBe(
+      parts({ ...base, souledMode: 'gmi-memory', embedderModel: 'text-embedding-3-small' } as RunConfig),
+    );
+    // No souled key is another driver's.
+    expect(keys).not.toContain(parts({ ...base, driver: 'agent' } as RunConfig));
+    expect(keys).not.toContain(parts({ ...base, driver: 'gmi', agentMemory: 'default' } as RunConfig));
+  });
+
+  it('refuses a memory mode, recall settings and the agent driver\'s controls under --driver souled, and --souled-mode elsewhere', async () => {
+    for (const args of [
+      ['--driver', 'souled', '--agent-memory', 'on'],
+      ['--driver', 'souled', '--souled-mode', 'gmi-memory', '--budget', '600'],
+      ['--driver', 'souled', '--souled-mode', 'legacy', '--store-recall-limit', '4'],
+      ['--driver', 'agent', '--souled-mode', 'legacy'],
+      ['--souled-mode', 'legacy'],
+    ]) {
+      process.exitCode = 0;
+      await quietly(() => cli('--results-dir', path.join(resultsDir, 'refused'), ...args));
+      expect(process.exitCode, args.join(' ')).toBe(2);
+    }
+    expect(existsSync(path.join(resultsDir, 'refused', 'runs'))).toBe(false);
+    expect(stub.chat).toHaveLength(0);
+
+    // Every --agent-memory value gets the souled driver's own reason, never a list of modes it then refuses too.
+    for (const value of ['on', 'default']) {
+      process.exitCode = 0;
+      const errors = await quietly(() => cli('--results-dir', path.join(resultsDir, 'refused'), '--driver', 'souled', '--agent-memory', value));
+      expect(process.exitCode, value).toBe(2);
+      expect(errors, value).toMatch(/--agent-memory is not a setting of this driver/);
+      expect(errors, value).not.toMatch(/is not a mode of this driver/);
+    }
+  });
+
+  it('removes the case\'s workspace when the case ends, and when it fails', async () => {
+    const ok = await caseContext('legacy');
+    const answered = await runSouledCase(ok.c, ok.ctx);
+    expect(answered.actualOutput).toBe('An oat flat white.');
+    expect(await workspacesIn(ok.scratchDir)).toEqual([]);
+
+    // A gmi-memory case: its workspace goes too, and the embedding of what it filed is booked under the driver's tag.
+    await resetGmiDriver();
+    const memoryCase = await caseContext('gmi-memory');
+    const remembered = await runSouledCase(memoryCase.c, memoryCase.ctx);
+    expect(remembered.metadata?.memoryRecall).not.toBeNull();
+    expect(await workspacesIn(memoryCase.scratchDir)).toEqual([]);
+    const embedded = memoryCase.ctx.costTracker.events.filter((e) => e.category === 'embedding');
+    expect(embedded).toHaveLength(1);
+    expect(embedded[0]!.tag).toBe(`${memoryCase.c.id}:souled-embedding-estimate`);
+    expect(embedded[0]!.model).toBe('text-embedding-3-small');
+    expect(embedded[0]!.tokensIn).toBeGreaterThan(0);
+    // The keyword modes embed nothing and book no embedding.
+    expect(ok.ctx.costTracker.events.filter((e) => e.category === 'embedding')).toEqual([]);
+
+    // A provider that refuses the question: the case fails after its haystack was filed in the workspace.
+    await resetGmiDriver();
+    const refusing = await startOpenAiStub(() => 'unused', {
+      error: () => ({ status: 400, code: 'invalid_request_error', message: 'the stub refuses every question' }),
+    });
+    try {
+      process.env.OPENAI_BASE_URL = refusing.url;
+      const failing = await caseContext('gmi');
+      await expect(runSouledCase(failing.c, failing.ctx)).rejects.toThrow();
+      expect(refusing.chat.length).toBeGreaterThan(0);
+      expect(await workspacesIn(failing.scratchDir)).toEqual([]);
+    } finally {
+      await resetGmiDriver();
+      await refusing.close();
+    }
+  }, TIMEOUT);
+
+  it('reads a plain agent built in place of the soul as a setup fault, never as a souled answer', () => {
+    // souledAgent builds a plain agent when the soul gives no workspace (an inline soul) or an optional one fails to
+    // load: no memory store, no page tool, no soul framing.
+    const plain = agent({ provider: 'openai', model: 'gpt-4o-mini', apiKey: 'stub', baseUrl: stub.url, fallbackProviders: [] });
+    const fault = soulLoadFault(plain);
+    expect(fault).toBeInstanceOf(SetupFaultError);
+    expect(fault!.message).toMatch(/soul/);
+    expect(soulLoadFault({ memory: {} })).toBeNull();
+  });
+});

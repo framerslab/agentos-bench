@@ -30,8 +30,8 @@ import { OM_PROMPT_HASH } from '../observational-memory/prompts.js';
 import { Cache } from './Cache.js';
 import { CostTracker } from './CostTracker.js';
 import { DEFAULT_SMALL_MODEL, UNTAGGED_CACHE_MODEL } from './defaultModels.js';
-import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION } from '../drivers/constants.js';
-import { AGENT_MEMORY_MODES, agentMemoryOf, namedStoreRecallLimit } from '../drivers/agentMemory.js';
+import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION, SOULED_DRIVER_VERSION } from '../drivers/constants.js';
+import { AGENT_MEMORY_MODES, SOULED_MODES, agentMemoryOf, namedStoreRecallLimit, souledAgentosProblem, souledModeOf } from '../drivers/agentMemory.js';
 import { TURN_DATES_MODES, turnDatesAgentosProblem, turnDatesOf } from '../drivers/turnDates.js';
 import { MEMORY_FRAMINGS, memoryFramingOf } from '../drivers/memoryFraming.js';
 import { WIRE_MEMORY_VERSION } from '../drivers/wireMemory.js';
@@ -217,6 +217,8 @@ export function resolveRunConfig(cfg: RunConfig): BenchContext['config'] {
     // one is kept in the form the CLI writes (scheme, host, port and base
     // path), so the run file and the cache key carry that form alone.
     driver: cfg.driver,
+    // The souled driver's row (--souled-mode).
+    souledMode: cfg.souledMode,
     gmiRecall: cfg.gmiRecall,
     gmiUpstream:
       cfg.gmiUpstream !== undefined
@@ -449,7 +451,10 @@ export function computeCaseRunKeyParts(
   // embedderModel is undefined so prior CharHash-fallback runs keep
   // their cache hashes (those runs predate this fingerprint and
   // semantically used the CharHash stub).
-  if (config.embedderModel) {
+  // A souled row of the soul store's keyword recall embeds nothing, so the embedder named for the run is no part of
+  // its answer: not keyed, so a sweep that names one embedder for every row reuses those rows' answers whatever it is.
+  const embeds = !(config.driver === 'souled' && souledModeOf(config) !== 'gmi-memory');
+  if (config.embedderModel && embeds) {
     const embedderTag = `embedder:${config.embedderModel}`;
     runKeyParts.push(embedderTag);
     resultKeyParts.push(embedderTag);
@@ -458,7 +463,8 @@ export function computeCaseRunKeyParts(
   // AgentOS defaults can change between releases on either path.
   // Driver keys also partition by driver version, upstream, and recall.
   if (config.driver) {
-    const version = config.driver === 'agent' ? AGENT_DRIVER_VERSION : GMI_DRIVER_VERSION;
+    const version =
+      config.driver === 'agent' ? AGENT_DRIVER_VERSION : config.driver === 'souled' ? SOULED_DRIVER_VERSION : GMI_DRIVER_VERSION;
     const driverTag = `driver:${config.driver}:${version}:agentos@${AGENTOS_VERSION}:${config.gmiUpstream ?? ''}:${JSON.stringify(config.gmiRecall ?? {})}`;
     runKeyParts.push(driverTag);
     resultKeyParts.push(driverTag);
@@ -467,6 +473,11 @@ export function computeCaseRunKeyParts(
     if (mode !== agentMemoryOf({ driver: config.driver })) {
       runKeyParts.push(`agent-memory:${mode}`);
       resultKeyParts.push(`agent-memory:${mode}`);
+    }
+    // A souled run's row: its runtime and whether cognitive memory runs. Unset is `gmi`, keyed as `gmi`.
+    if (config.driver === 'souled') {
+      runKeyParts.push(`souled-mode:${souledModeOf(config)}`);
+      resultKeyParts.push(`souled-mode:${souledModeOf(config)}`);
     }
     if (mode === 'frozen') {
       runKeyParts.push(`frozen-from:${keyCtx.frozenFromSha256 ?? config.frozenFrom ?? ''}`);
@@ -1209,6 +1220,10 @@ export class BenchmarkRunner {
     // that drops them.
     const namedProblem = gmiNamedUpstreamProblem(config.gmiUpstream);
     if (namedProblem) throw new Error(`--driver gmi: ${namedProblem}`);
+    // A souled row named for another driver, or for none, would be a row that changed nothing.
+    if (config.souledMode !== undefined && config.driver !== 'souled') {
+      throw new Error(`--souled-mode picks a souled agent's row: it takes effect only with --driver souled`);
+    }
     // A memory mode the driver has no use for would run as another mode under this one's label and keys.
     if (config.driver) {
       const mode = agentMemoryOf(config);
@@ -1217,6 +1232,18 @@ export class BenchmarkRunner {
       }
       if ((mode === 'frozen') !== (config.frozenFrom !== undefined)) {
         throw new Error('--agent-memory frozen and --frozen-from <a --driver gmi run file> go together');
+      }
+      if (config.souledMode !== undefined && !SOULED_MODES.includes(config.souledMode)) {
+        throw new Error(`--souled-mode must be 'legacy' | 'gmi' | 'gmi-memory', got '${String(config.souledMode)}'`);
+      }
+      // A release older than the souledAgent() the driver was written against builds another agent under the label.
+      if (config.driver === 'souled') {
+        const releaseProblem = souledAgentosProblem();
+        if (releaseProblem) throw new Error(`--driver souled: ${releaseProblem}`);
+      }
+      // Cognitive memory's recall settings act on --driver gmi's memory alone; a souled row is the library's.
+      if (config.driver === 'souled' && config.gmiRecall !== undefined && Object.keys(config.gmiRecall).length > 0) {
+        throw new Error(`--driver souled: --budget, --gmi-store, --recall and --rerank set cognitive memory's recall, which only --driver gmi with memory on has`);
       }
       if (config.turnDates !== undefined && !TURN_DATES_MODES.includes(config.turnDates)) {
         throw new Error(`--turn-dates must be 'all' | 'filed' | 'off', got '${String(config.turnDates)}'`);
@@ -1490,6 +1517,10 @@ export class BenchmarkRunner {
     // (rate limit, network blip) or may be fixed in a later code change
     // (e.g. embedder chunk-splitting). Force a rerun for cached errors.
     if (run?.error) run = undefined;
+    // A driver case answered on a haystack its memory failed to write a side of, cached before such a case failed:
+    // asked again, and its grade with it.
+    const filedShortInCache = filedShort(run);
+    if (filedShortInCache) run = undefined;
     const answerFrom: 'fresh' | 'cache' = run ? 'cache' : 'fresh';
     if (!run) {
       let errored = false;
@@ -1541,6 +1572,7 @@ export class BenchmarkRunner {
     // (and a refused case, such as a driver run whose named upstream the
     // environment does not give, would leave one under a key it never ran).
     if (result?.error) result = undefined;
+    if (filedShortInCache || filedShort(result)) result = undefined;
     // A grade the judge could not give (its request failed) is no grade: the case is judged again from its answer.
     if ((result?.scoreMetadata as { scoringError?: unknown } | undefined)?.scoringError !== undefined) result = undefined;
     const gradeFrom: 'fresh' | 'cache' = result ? 'cache' : 'fresh';
@@ -1582,4 +1614,14 @@ export class BenchmarkRunner {
     await fs.mkdir(parent, { recursive: true });
     return fs.mkdtemp(path.join(parent, `${benchId}-`));
   }
+}
+
+/**
+ * Whether a driver case's record says its memory failed to write a filed side (`metadata.ingest.writes.failed`): its
+ * answer came from a haystack short of that side. Such a case now fails before its question (gmiDriver.ts); a record
+ * cached before then is not reused.
+ */
+function filedShort(record: { metadata?: Record<string, unknown> } | undefined): boolean {
+  const failed = (record?.metadata?.ingest as { writes?: { failed?: unknown } } | undefined)?.writes?.failed;
+  return typeof failed === 'number' && failed > 0;
 }

@@ -6,6 +6,8 @@
  */
 import type { MemoryFraming } from './memoryFraming.js';
 import { STORE_RECALL_LIMIT } from './storeProvider.js';
+import { AGENTOS_VERSION, SOULED_AGENTOS_VERSION } from './constants.js';
+import { atLeastRelease } from './turnDates.js';
 
 /**
  * The recall limit a run names apart from the store's own: the one given, unless it is the store's own limit (8), which
@@ -26,11 +28,55 @@ export function namedStoreRecallLimit(config: { storeRecallLimit?: number }): nu
  */
 export type AgentMemoryMode = 'default' | 'on' | 'frozen' | 'gold';
 
-/** The modes each driver takes. */
-export const AGENT_MEMORY_MODES: Readonly<Record<'agent' | 'gmi', readonly AgentMemoryMode[]>> = {
+/** The drivers a run can answer through (`--driver`). */
+export type DriverName = 'gmi' | 'agent' | 'souled';
+
+/**
+ * The modes each driver takes. The souled driver takes none: its memory is the soul's, and `--souled-mode` picks the
+ * runtime and whether cognitive memory runs over the soul's store.
+ */
+export const AGENT_MEMORY_MODES: Readonly<Record<DriverName, readonly AgentMemoryMode[]>> = {
   agent: ['default', 'on', 'frozen', 'gold'],
   gmi: ['default', 'on'],
+  souled: ['default'],
 };
+
+/**
+ * `--souled-mode`, the row a `--driver souled` run answers as:
+ * - `legacy`: `souledAgent({ runtime: 'legacy' })`, the soul's store recalled by keyword;
+ * - `gmi`: `souledAgent({ runtime: 'gmi' })` with cognitive memory off, the soul's store recalled by keyword (the
+ *   library's default, and the driver's when the flag is unset);
+ * - `gmi-memory`: `souledAgent({ runtime: 'gmi', memory })`, cognitive memory over the soul's store.
+ */
+export type SouledMode = 'legacy' | 'gmi' | 'gmi-memory';
+
+export const SOULED_MODES: readonly SouledMode[] = ['legacy', 'gmi', 'gmi-memory'];
+
+/** `--souled-mode <mode>`. */
+export function parseSouledMode(value: string): SouledMode {
+  if (!(SOULED_MODES as readonly string[]).includes(value)) {
+    throw new Error(`--souled-mode must be 'legacy' | 'gmi' | 'gmi-memory', got '${value}'`);
+  }
+  return value as SouledMode;
+}
+
+/**
+ * Why `--driver souled` cannot run on the installed release, or null: a release older than {@link SOULED_AGENTOS_VERSION}
+ * would build another agent than the row names (0.19.3's `souledAgent()` takes no `runtime` and hands its options to
+ * `agent()`).
+ */
+export function souledAgentosProblem(installed: string = AGENTOS_VERSION): string | null {
+  if (atLeastRelease(installed, SOULED_AGENTOS_VERSION)) return null;
+  return (
+    `the souled driver builds souledAgent() as @framers/agentos ${SOULED_AGENTOS_VERSION} or newer does; ` +
+    `the installed release is ${installed}. Install ${SOULED_AGENTOS_VERSION} or newer`
+  );
+}
+
+/** The mode a souled run answers as: the one given, else `gmi`, `souledAgent()`'s own runtime with cognitive memory off. */
+export function souledModeOf(config: { souledMode?: SouledMode }): SouledMode {
+  return config.souledMode ?? 'gmi';
+}
 
 /** `--agent-memory <mode>`. */
 export function parseAgentMemory(value: string): AgentMemoryMode {
@@ -41,14 +87,15 @@ export function parseAgentMemory(value: string): AgentMemoryMode {
 }
 
 /** The mode a driver run answers with: the one given, else `on` under `--driver gmi` and `default` under `agent`. */
-export function agentMemoryOf(config: { driver?: 'gmi' | 'agent'; agentMemory?: AgentMemoryMode }): AgentMemoryMode {
+export function agentMemoryOf(config: { driver?: DriverName; agentMemory?: AgentMemoryMode }): AgentMemoryMode {
   return config.agentMemory ?? (config.driver === 'gmi' ? 'on' : 'default');
 }
 
 /**
  * The label a driver run is recorded under: in its run file's name, its summary row's key and the row's `driver`.
- * `gmi` for `--driver gmi` with memory on (the label such runs have always had); otherwise the driver and its memory
- * mode (`agent-default`, `agent-on`, `agent-frozen`, `agent-gold`, `gmi-default`). The agent driver's controls a run
+ * `gmi` for `--driver gmi` with memory on (the label such runs have always had); `souled-<mode>` for `--driver souled`
+ * (`souled-legacy`, `souled-gmi`, `souled-gmi-memory`); otherwise the driver and its memory mode (`agent-default`,
+ * `agent-on`, `agent-frozen`, `agent-gold`, `gmi-default`). The agent driver's controls a run
  * sets follow, in this order: `--store-recall-limit` (`-recall-limit-<n>`), `--agent-memory-budget`
  * (`-memory-budget-<tokens>`) and `--memory-framing strip-datamark` (`-strip-datamark`); then a `--turn-dates` mode
  * other than `all` (`gmi-turn-dates-filed`, `agent-on-strip-datamark-turn-dates-off`), so no two rows of a table share
@@ -56,8 +103,9 @@ export function agentMemoryOf(config: { driver?: 'gmi' | 'agent'; agentMemory?: 
  * control's default (`--memory-framing production`, `--store-recall-limit 8`).
  */
 export function driverLabel(config: {
-  driver?: 'gmi' | 'agent';
+  driver?: DriverName;
   agentMemory?: AgentMemoryMode;
+  souledMode?: SouledMode;
   turnDates?: 'all' | 'filed' | 'off';
   memoryFraming?: MemoryFraming;
   storeRecallLimit?: number;
@@ -65,7 +113,13 @@ export function driverLabel(config: {
 }): string | undefined {
   if (!config.driver) return undefined;
   const mode = agentMemoryOf(config);
-  const parts = [config.driver === 'gmi' && mode === 'on' ? 'gmi' : `${config.driver}-${mode}`];
+  const parts = [
+    config.driver === 'souled'
+      ? `souled-${souledModeOf(config)}`
+      : config.driver === 'gmi' && mode === 'on'
+        ? 'gmi'
+        : `${config.driver}-${mode}`,
+  ];
   const recallLimit = namedStoreRecallLimit(config);
   if (recallLimit !== undefined) parts.push(`recall-limit-${recallLimit}`);
   if (config.agentMemoryBudget !== undefined) parts.push(`memory-budget-${config.agentMemoryBudget}`);

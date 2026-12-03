@@ -308,6 +308,10 @@ export class LongMemEvalS implements IBenchmark {
       const { runGmiCase } = await import('../../drivers/gmiDriver.js');
       return runGmiCase(c, ctx);
     }
+    if (ctx.config.driver === 'souled') {
+      const { runSouledCase } = await import('../../drivers/souledDriver.js');
+      return runSouledCase(c, ctx);
+    }
     const start = Date.now();
     const mode = ctx.config.memoryMode;
 
@@ -1265,7 +1269,7 @@ export class LongMemEvalS implements IBenchmark {
     // retrieved sessions: an empty evidence list there would score as a
     // retrieval miss, so a driver case gets no retrieval score at all.
     const retrievalMetrics =
-      md.driver === 'gmi' || md.driver === 'agent'
+      md.driver === 'gmi' || md.driver === 'agent' || md.driver === 'souled'
         ? null
         : computeRetrievalMetrics({
             goldSessionIds,
