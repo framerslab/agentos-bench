@@ -337,6 +337,16 @@ describe('the souled-agent driver', () => {
     const keys = ['legacy', 'gmi', 'gmi-memory'].map((mode) => parts({ ...base, souledMode: mode } as RunConfig));
     expect(new Set(keys).size).toBe(3);
     expect(parts(base)).toBe(keys[1]);
+    // The keyword modes embed nothing: the embedder named for the run neither splits nor joins their keys.
+    for (const mode of ['legacy', 'gmi']) {
+      expect(parts({ ...base, souledMode: mode, embedderModel: 'text-embedding-3-large' } as RunConfig)).toBe(
+        parts({ ...base, souledMode: mode, embedderModel: 'text-embedding-3-small' } as RunConfig),
+      );
+    }
+    // gmi-memory embeds with it: another embedder is another answer.
+    expect(parts({ ...base, souledMode: 'gmi-memory', embedderModel: 'text-embedding-3-large' } as RunConfig)).not.toBe(
+      parts({ ...base, souledMode: 'gmi-memory', embedderModel: 'text-embedding-3-small' } as RunConfig),
+    );
     // No souled key is another driver's.
     expect(keys).not.toContain(parts({ ...base, driver: 'agent' } as RunConfig));
     expect(keys).not.toContain(parts({ ...base, driver: 'gmi', agentMemory: 'default' } as RunConfig));
@@ -356,6 +366,15 @@ describe('the souled-agent driver', () => {
     }
     expect(existsSync(path.join(resultsDir, 'refused', 'runs'))).toBe(false);
     expect(stub.chat).toHaveLength(0);
+
+    // Every --agent-memory value gets the souled driver's own reason, never a list of modes it then refuses too.
+    for (const value of ['on', 'default']) {
+      process.exitCode = 0;
+      const errors = await quietly(() => cli('--results-dir', path.join(resultsDir, 'refused'), '--driver', 'souled', '--agent-memory', value));
+      expect(process.exitCode, value).toBe(2);
+      expect(errors, value).toMatch(/--agent-memory is not a setting of this driver/);
+      expect(errors, value).not.toMatch(/is not a mode of this driver/);
+    }
   });
 
   it('removes the case\'s workspace when the case ends, and when it fails', async () => {
