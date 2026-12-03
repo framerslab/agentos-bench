@@ -22,7 +22,8 @@ type Layout = 'note' | 'split' | 'records' | 'records-dated';
 const LAYOUTS: Layout[] = ['note', 'split', 'records', 'records-dated'];
 
 /** The module's layout functions, read off the namespace so a missing export fails its test, not the file. */
-const parseGmiMemoryLayout = (value: string) => (recall as unknown as Record<string, unknown>).parseGmiMemoryLayout as (value: string) => Layout;
+const parseGmiMemoryLayout = (value: string) =>
+  ((recall as unknown as Record<string, unknown>).parseGmiMemoryLayout as (value: string) => Layout)(value);
 const gmiMemoryLayoutProblem = (build?: (options: unknown) => unknown) =>
   ((recall as unknown as Record<string, unknown>).gmiMemoryLayoutProblem as (build?: (options: unknown) => unknown) => Promise<string | null>)(build);
 
