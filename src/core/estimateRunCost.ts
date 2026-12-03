@@ -178,7 +178,7 @@ function resolvePrice(
   const price = MODEL_PRICES[model] ?? MODEL_PRICES[model.replace(/-(?:\d{4}-\d{2}-\d{2}|\d{8})$/, '')];
   if (price) return price;
   warnings.push(
-    `No price entry for ${label} model '${model}'. Falling back to claude-sonnet-4-6 pricing for the estimate.`,
+    `No price entry for ${label} model '${model}'. Falling back to claude-sonnet-5-5 pricing for the estimate.`,
   );
-  return MODEL_PRICES['claude-sonnet-4-6']!;
+  return MODEL_PRICES['claude-sonnet-5-5']!;
 }

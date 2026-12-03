@@ -18,6 +18,10 @@
  */
 export const MODEL_PRICES: Record<string, { promptPer1k: number; completionPer1k: number }> = {
   // Anthropic — https://www.anthropic.com/pricing
+  'claude-opus-5-5': { promptPer1k: 0.004, completionPer1k: 0.02 },
+  'claude-sonnet-5-5': { promptPer1k: 0.002, completionPer1k: 0.01 },
+  'claude-haiku-5-5': { promptPer1k: 0.0001, completionPer1k: 0.0005 },
+  // Historical pricing for recorded runs.
   'claude-opus-4-7': { promptPer1k: 0.015, completionPer1k: 0.075 },
   'claude-sonnet-4-6': { promptPer1k: 0.003, completionPer1k: 0.015 },
   'claude-haiku-4-5': { promptPer1k: 0.001, completionPer1k: 0.005 },
@@ -36,6 +40,8 @@ export const MODEL_PRICES: Record<string, { promptPer1k: number; completionPer1k
   'gpt-6.2-astra': { promptPer1k: 0.008, completionPer1k: 0.04 },
 
   // Google AI Studio — https://ai.google.dev/pricing (sub-200K-context tier).
+  // Regular price after the introductory rate expires on 2026-12-31.
+  'gemini-3.8-flash': { promptPer1k: 0.0015, completionPer1k: 0.0075 },
   // Gemini 2.5 Flash: tuned for high-throughput observer/reflector loops.
   // Gemini 2.5 Pro: stronger reasoning, used by Mastra's reflector path.
   'gemini-2.5-flash': { promptPer1k: 0.000075, completionPer1k: 0.0003 },
@@ -102,7 +108,7 @@ export interface CostTotals {
  *
  * @example
  * const tracker = new CostTracker();
- * tracker.record({ category: 'reader', model: 'claude-sonnet-4-6', tokensIn: 1000, tokensOut: 200 });
+ * tracker.record({ category: 'reader', model: 'claude-sonnet-5-5', tokensIn: 1000, tokensOut: 200 });
  * console.log(tracker.totals.totalUsd);  // 0.006
  */
 export class CostTracker {

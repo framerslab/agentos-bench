@@ -48,6 +48,9 @@ import type {
  * are supported by the same factory contract.
  */
 export type ReaderModel =
+  | 'claude-opus-5-5'
+  | 'claude-sonnet-5-5'
+  | 'claude-haiku-5-5'
   | 'claude-opus-4-7'
   | 'claude-sonnet-4-6'
   | 'gpt-4o'
@@ -58,6 +61,7 @@ export type ReaderModel =
   | 'gpt-6-luna'
   | 'gpt-6.2-sol'
   | 'gpt-6.2-astra'
+  | 'gemini-3.8-flash'
   | 'gemini-2.5-flash'
   | 'gemini-2.5-pro'
   | 'gemini-1.5-flash'
