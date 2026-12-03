@@ -13,7 +13,7 @@
  * it too, so every row's reader is asked the same way, though their providers keep nothing of it.
  *
  * `--memory-framing strip-datamark` sends each forwarded request with the marks inside its `<memory_recall>` block read
- * back as spaces (memoryFraming.ts); `--store-recall-limit` and `--agent-memory-budget` set the store's recall limit and
+ * back as spaces and the system line's sentence about them left out (memoryFraming.ts); `--store-recall-limit` and `--agent-memory-budget` set the store's recall limit and
  * the memory provider's token budget under `on`.
  */
 import { createHash } from 'node:crypto';
@@ -130,16 +130,16 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
   let memory: { close(): Promise<void> } | undefined;
   let provided: Record<string, unknown> = {};
 
-  // Under strip-datamark each forwarded request goes with its block's marks read back as spaces. What the rewrite
-  // changed is kept by the body it sent, so the case records the request that answered, once, however often a failed
-  // attempt was sent again.
+  // Under strip-datamark each forwarded request goes with its block's marks read back as spaces and the system line's
+  // sentence about the marks left out. What the rewrite changed is kept by the body it sent, so the case records the
+  // request that answered, once, however often a failed attempt was sent again.
   const framing = memoryFramingOf(ctx.config);
-  const strippedBySent = new Map<string, { blocks: number; marks: number }>();
+  const strippedBySent = new Map<string, { blocks: number; marks: number; sentences: number }>();
   const rewrite =
     framing === 'strip-datamark'
       ? (body: string): string => {
           const sent = stripDatamark(body);
-          strippedBySent.set(sent.body, { blocks: sent.blocks, marks: sent.marks });
+          strippedBySent.set(sent.body, { blocks: sent.blocks, marks: sent.marks, sentences: sent.sentences });
           return sent.body;
         }
       : undefined;
@@ -218,10 +218,10 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
       return agent(base(key, baseUrl)) as unknown as DriverAgent;
     },
     metadata: ({ answeringBody }) => {
-      const stripped = (answeringBody !== undefined ? strippedBySent.get(answeringBody) : undefined) ?? { blocks: 0, marks: 0 };
+      const stripped = (answeringBody !== undefined ? strippedBySent.get(answeringBody) : undefined) ?? { blocks: 0, marks: 0, sentences: 0 };
       return {
         ...provided,
-        memoryFraming: { mode: framing, strippedBlocks: stripped.blocks, strippedMarks: stripped.marks },
+        memoryFraming: { mode: framing, strippedBlocks: stripped.blocks, strippedMarks: stripped.marks, strippedSentences: stripped.sentences },
         ...(mode === 'on' ? { storeRecalls: recalls } : {}),
         ...(frozenTurnDates ? { frozenTurnDates } : {}),
       };
