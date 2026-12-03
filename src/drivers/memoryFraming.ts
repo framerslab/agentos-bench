@@ -63,12 +63,21 @@ export interface StrippedRequest {
   sentences: number;
 }
 
-/** The system lines left in a JSON value that still carry {@link MARK_SENTENCE}, read as a parser reads them. */
-function sentencesLeft(value: unknown): number {
-  if (typeof value === 'string') return value.split(MEMORY_RECALL_SYSTEM_LINE).length - 1;
-  if (Array.isArray(value)) return value.reduce((sum: number, entry) => sum + sentencesLeft(entry), 0);
-  if (value !== null && typeof value === 'object') return Object.values(value).reduce((sum: number, entry) => sum + sentencesLeft(entry), 0);
-  return 0;
+/**
+ * The texts of a request's system messages that hold the system line `agent()` adds, read as a parser reads them: a
+ * message's string content, or each text of its parts. A user or assistant message that quotes the line is not one.
+ */
+function systemTextsWithLine(parsed: unknown): string[] {
+  const messages = (parsed as { messages?: unknown } | null)?.messages;
+  if (!Array.isArray(messages)) return [];
+  const texts: string[] = [];
+  for (const message of messages) {
+    if ((message as { role?: unknown } | null)?.role !== 'system') continue;
+    const content = (message as { content?: unknown }).content;
+    const parts = Array.isArray(content) ? content.map((part) => (part as { text?: unknown } | null)?.text) : [content];
+    for (const text of parts) if (typeof text === 'string' && text.includes(MEMORY_RECALL_SYSTEM_LINE)) texts.push(text);
+  }
+  return texts;
 }
 
 /** The marks left in every string a JSON value holds that is one recall block whole, read as a parser reads them. */
@@ -81,9 +90,9 @@ function marksLeft(value: unknown): number {
 
 /**
  * A request body as `--memory-framing strip-datamark` sends it: inside each `<memory_recall>` block, every `^` written
- * as a space; when a block was rewritten, the system line `agent()` adds written without {@link MARK_SENTENCE}, where its
- * bytes hold the line whole (a question or a filed turn that quotes the sentence alone goes out as it came); every
- * other byte as it came. The rewrite works on the body's own bytes, one JSON string literal at a time,
+ * as a space; when a block was rewritten, the system line `agent()` adds written without {@link MARK_SENTENCE} in the
+ * request's system messages (a question or a filed turn that quotes the sentence or the whole line goes out as it
+ * came); every other byte as it came. The rewrite works on the body's own bytes, one JSON string literal at a time,
  * and rewrites a literal only when its text is one block whole, as `agent()` sends a block (a user message, or a text
  * part, of its own): the system line names the opening tag, and a question or a filed turn may quote the tags, and
  * each goes out as it came. A mark takes one byte and a space one, and nothing is parsed and written again. A caret the
@@ -118,19 +127,33 @@ export function stripDatamark(body: string): StrippedRequest {
     );
   }
   if (blocks === 0) return { body: rewritten, blocks, marks, sentences: 0 };
-  // The block went out without marks, so the system line goes out without the sentence that names them. The line is
-  // found in the body's bytes, one JSON string literal at a time; nothing is parsed and written again.
+  // The block went out without marks, so the system line goes out without the sentence that names them. Only a JSON
+  // string literal whose text is one of the system messages' texts that hold the line is rewritten, in its own bytes;
+  // nothing is parsed and written again. A literal of another message with that same text would be rewritten too, so
+  // the literals rewritten must be as many as the system texts, or nothing is sent.
+  const systemTexts = systemTextsWithLine(parsed);
+  if (systemTexts.length === 0) return { body: rewritten, blocks, marks, sentences: 0 };
+  const wanted = new Set(systemTexts);
+  let literals = 0;
   let sentences = 0;
   const unmarked = rewritten.replace(JSON_STRING, (literal) => {
-    if (RECALL_BLOCK_LITERAL.test(literal)) return literal;
+    if (RECALL_BLOCK_LITERAL.test(literal) || !literal.includes(MEMORY_RECALL_SYSTEM_LINE)) return literal;
+    let text: unknown;
+    try {
+      text = JSON.parse(literal);
+    } catch {
+      return literal;
+    }
+    if (typeof text !== 'string' || !wanted.has(text)) return literal;
+    literals += 1;
     const pieces = literal.split(MEMORY_RECALL_SYSTEM_LINE);
     sentences += pieces.length - 1;
     return pieces.join(MEMORY_RECALL_SYSTEM_LINE_UNMARKED);
   });
-  const sentencesKept = sentencesLeft(JSON.parse(unmarked));
-  if (sentencesKept > 0) {
+  const kept = systemTextsWithLine(JSON.parse(unmarked)).length;
+  if (kept > 0 || literals !== systemTexts.length) {
     throw new Error(
-      `--memory-framing strip-datamark: the system line's sentence about the marks could not be left out of the request's bytes (${sentencesKept} line(s)); nothing was sent`,
+      `--memory-framing strip-datamark: the system line's sentence about the marks could not be left out of the request's system message in its bytes (${kept} kept, ${literals} rewritten of ${systemTexts.length}); nothing was sent`,
     );
   }
   return { body: unmarked, blocks, marks, sentences };
