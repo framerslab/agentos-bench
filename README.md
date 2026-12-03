@@ -72,7 +72,7 @@ The bench's routing primitives ship in [`@framers/agentos`](https://github.com/f
 import { selectReader } from '@framers/agentos/memory-router';
 
 selectReader('temporal-reasoning', 'min-cost-best-cat-2026-04-28'); // 'gpt-4o'
-selectReader('multi-session', 'min-cost-best-cat-2026-04-28');      // 'gpt-5-mini'
+selectReader('multi-session', 'min-cost-best-cat-2026-04-28');      // calibrated gpt-5-mini tier, run by gpt-6-luna
 ```
 
 ## Methodology

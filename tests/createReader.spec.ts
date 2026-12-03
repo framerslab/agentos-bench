@@ -39,6 +39,7 @@ describe('createReader factory routing', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     for (const k of ENV_KEYS) {
       if (original[k] === undefined) delete process.env[k];
       else process.env[k] = original[k];
@@ -54,24 +55,57 @@ describe('createReader factory routing', () => {
 
   it('routes claude-* models to AnthropicHttpReader', () => {
     process.env.ANTHROPIC_API_KEY = 'test-anthropic';
-    const reader = createReader('claude-sonnet-4-6');
+    const reader = createReader('claude-sonnet-5-5');
     expect(reader).toBeInstanceOf(AnthropicHttpReader);
-    expect(reader.model).toBe('claude-sonnet-4-6');
+    expect(reader.model).toBe('claude-sonnet-5-5');
+  });
+
+  it('sends a Claude 5.5 request with low effort and no sampling', async () => {
+    process.env.ANTHROPIC_API_KEY = 'test-anthropic';
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      model: 'claude-sonnet-5-5',
+      content: [{ type: 'text', text: 'answer' }],
+      stop_reason: 'end_turn',
+    })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const reader = createReader('claude-sonnet-5-5');
+    await expect(reader.invoke({ user: 'question', temperature: 0.7, maxTokens: 512 }))
+      .resolves.toMatchObject({ text: 'answer', model: 'claude-sonnet-5-5' });
+    const [url, request] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.anthropic.com/v1/messages');
+    const body = JSON.parse(request.body);
+    expect(body).toMatchObject({
+      model: 'claude-sonnet-5-5',
+      output_config: { effort: 'low' },
+      max_tokens: 512,
+    });
+    expect(body).not.toHaveProperty('temperature');
+  });
+
+  it('rejects Claude refusals before returning any content', async () => {
+    process.env.ANTHROPIC_API_KEY = 'test-anthropic';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      content: [{ type: 'text', text: 'refusal' }],
+      stop_reason: 'refusal',
+    }))));
+    await expect(createReader('claude-opus-5-5').invoke({ user: 'question' }))
+      .rejects.toThrow(/refused/);
   });
 
   it('routes gemini-* models to GeminiHttpReader', () => {
     process.env.GEMINI_API_KEY = 'test-gemini';
-    const reader = createReader('gemini-2.5-flash');
+    const reader = createReader('gemini-3.8-flash');
     expect(reader).toBeInstanceOf(GeminiHttpReader);
-    expect(reader.model).toBe('gemini-2.5-flash');
+    expect(reader.model).toBe('gemini-3.8-flash');
   });
 
   it('throws with a clear message when OPENAI_API_KEY is missing for gpt-*', () => {
-    expect(() => createReader('gpt-5-mini')).toThrowError(/OPENAI_API_KEY/);
+    expect(() => createReader('gpt-6-luna')).toThrowError(/OPENAI_API_KEY/);
   });
 
   it('throws with a clear message when ANTHROPIC_API_KEY is missing for claude-*', () => {
-    expect(() => createReader('claude-opus-4-7')).toThrowError(/ANTHROPIC_API_KEY/);
+    expect(() => createReader('claude-opus-5-5')).toThrowError(/ANTHROPIC_API_KEY/);
   });
 
   it('throws with a clear message when GEMINI_API_KEY is missing for gemini-*', () => {
@@ -81,7 +115,7 @@ describe('createReader factory routing', () => {
   it('routes all four supported gemini variants to GeminiHttpReader', () => {
     process.env.GEMINI_API_KEY = 'test-gemini';
     const variants = [
-      'gemini-2.5-flash',
+      'gemini-3.8-flash',
       'gemini-2.5-pro',
       'gemini-1.5-flash',
       'gemini-1.5-pro',

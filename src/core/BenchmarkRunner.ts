@@ -29,7 +29,7 @@ import { EXTRACT_PROMPT_HASH } from '../readers/twoCallReader.js';
 import { OM_PROMPT_HASH } from '../observational-memory/prompts.js';
 import { Cache } from './Cache.js';
 import { CostTracker } from './CostTracker.js';
-import { DEFAULT_SMALL_MODEL, UNTAGGED_CACHE_MODEL } from './defaultModels.js';
+import { DEFAULT_SMALL_MODEL, DEFAULT_STRONG_MODEL, UNTAGGED_CACHE_MODEL } from './defaultModels.js';
 import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION, SOULED_DRIVER_VERSION } from '../drivers/constants.js';
 import { AGENT_MEMORY_MODES, SOULED_MODES, agentMemoryOf, namedStoreRecallLimit, souledAgentosProblem, souledModeOf } from '../drivers/agentMemory.js';
 import { TURN_DATES_MODES, turnDatesAgentosProblem, turnDatesOf } from '../drivers/turnDates.js';
@@ -554,6 +554,11 @@ export function computeCaseRunKeyParts(
     const tierModelTag = `reader-router-tier:gpt-5-mini=${DEFAULT_SMALL_MODEL}`;
     runKeyParts.push(tierModelTag);
     resultKeyParts.push(tierModelTag);
+    if (config.readerRouter === 'min-cost-best-cat-gpt5-tr-2026-04-29') {
+      const strongTierModelTag = `reader-router-tier:gpt-5=${DEFAULT_STRONG_MODEL}`;
+      runKeyParts.push(strongTierModelTag);
+      resultKeyParts.push(strongTierModelTag);
+    }
 
     // Standalone-classifier mode (2026-04-28-v2). When `--reader-router` is
     // on AND no other classifier-firing router is active (no `--policy-router`,
@@ -1173,7 +1178,7 @@ export async function runAdversarialProbeIfEnabled(
  *   judge: new LongMemEvalJudge({ model: 'gpt-4o' }),
  * });
  * const result = await runner.run(new LongMemEvalS(), {
- *   reader: 'claude-sonnet-4-6',
+ *   reader: 'claude-sonnet-5-5',
  *   memoryMode: 'full-cognitive',
  *   replayMode: 'observe',
  *   sampleN: 20,

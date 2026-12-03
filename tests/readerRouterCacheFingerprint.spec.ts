@@ -121,6 +121,15 @@ describe('classifier-model cache fingerprint (readerRouter)', () => {
     expect(resultKeyParts).toContain('reader-router-tier:gpt-5-mini=gpt-6-luna');
   });
 
+  it('names the model used by the stronger tier of the alternate reader preset', () => {
+    const { runKeyParts, resultKeyParts } = computeCaseRunKeyParts(
+      { ...readerRouterConfig, readerRouter: 'min-cost-best-cat-gpt5-tr-2026-04-29' },
+      'case-1',
+    );
+    expect(runKeyParts).toContain('reader-router-tier:gpt-5=gpt-6.2-sol');
+    expect(resultKeyParts).toContain('reader-router-tier:gpt-5=gpt-6.2-sol');
+  });
+
   it('partitions cache by classifier model when readerRouter is on AND classifier is overridden', () => {
     const { runKeyParts: defaultParts } = computeCaseRunKeyParts(
       readerRouterConfig,
