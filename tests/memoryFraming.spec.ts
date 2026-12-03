@@ -166,6 +166,13 @@ describe('--memory-framing strip-datamark: the request rewrite', () => {
     const sent = stripDatamark(escaped);
     expect(sent.sentences).toBe(1);
     expect((JSON.parse(sent.body) as { messages: Array<{ content: string }> }).messages[2]!.content).toBe(quoted);
+    // A question whose text is the whole system message, byte for byte: the system message alone loses the sentence.
+    const twin = `You are an assistant with a memory of earlier conversations.\n\n${SYSTEM_LINE}`;
+    const same = stripDatamark(productionBody(ITEMS, twin));
+    const sameParsed = JSON.parse(same.body) as { messages: Array<{ content: string }> };
+    expect(same.sentences).toBe(1);
+    expect(sameParsed.messages[0]!.content).not.toContain('in place of spaces');
+    expect(sameParsed.messages[2]!.content).toBe(twin);
   });
 
   it('refuses a request whose system line its bytes write otherwise, so the sentence about the marks cannot go out beside a block without them', () => {
