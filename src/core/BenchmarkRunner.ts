@@ -1517,6 +1517,10 @@ export class BenchmarkRunner {
     // (rate limit, network blip) or may be fixed in a later code change
     // (e.g. embedder chunk-splitting). Force a rerun for cached errors.
     if (run?.error) run = undefined;
+    // A driver case answered on a haystack its memory failed to write a side of, cached before such a case failed:
+    // asked again, and its grade with it.
+    const filedShortInCache = filedShort(run);
+    if (filedShortInCache) run = undefined;
     const answerFrom: 'fresh' | 'cache' = run ? 'cache' : 'fresh';
     if (!run) {
       let errored = false;
@@ -1568,6 +1572,7 @@ export class BenchmarkRunner {
     // (and a refused case, such as a driver run whose named upstream the
     // environment does not give, would leave one under a key it never ran).
     if (result?.error) result = undefined;
+    if (filedShortInCache || filedShort(result)) result = undefined;
     // A grade the judge could not give (its request failed) is no grade: the case is judged again from its answer.
     if ((result?.scoreMetadata as { scoringError?: unknown } | undefined)?.scoringError !== undefined) result = undefined;
     const gradeFrom: 'fresh' | 'cache' = result ? 'cache' : 'fresh';
@@ -1609,4 +1614,14 @@ export class BenchmarkRunner {
     await fs.mkdir(parent, { recursive: true });
     return fs.mkdtemp(path.join(parent, `${benchId}-`));
   }
+}
+
+/**
+ * Whether a driver case's record says its memory failed to write a filed side (`metadata.ingest.writes.failed`): its
+ * answer came from a haystack short of that side. Such a case now fails before its question (gmiDriver.ts); a record
+ * cached before then is not reused.
+ */
+function filedShort(record: { metadata?: Record<string, unknown> } | undefined): boolean {
+  const failed = (record?.metadata?.ingest as { writes?: { failed?: unknown } } | undefined)?.writes?.failed;
+  return typeof failed === 'number' && failed > 0;
 }
