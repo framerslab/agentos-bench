@@ -35,6 +35,7 @@ import { AGENT_MEMORY_MODES, SOULED_MODES, agentMemoryOf, namedStoreRecallLimit,
 import { TURN_DATES_MODES, turnDatesAgentosProblem, turnDatesOf } from '../drivers/turnDates.js';
 import { MEMORY_FRAMINGS, memoryFramingOf } from '../drivers/memoryFraming.js';
 import { WIRE_MEMORY_VERSION } from '../drivers/wireMemory.js';
+import { gmiMemoryLayoutProblem } from '../drivers/recall.js';
 import { SetupFaultError, setupFaultOf } from './setupFault.js';
 import { JUDGE_SNAPSHOT_CHECKED_TAG, isDatedSnapshot } from './snapshots.js';
 import { gmiNamedUpstreamProblem, gmiRunRefusal, gmiUpstreamEndpoint } from '../drivers/upstream.js';
@@ -1245,7 +1246,14 @@ export class BenchmarkRunner {
       }
       // Cognitive memory's recall settings act on --driver gmi's memory alone; a souled row is the library's.
       if (config.driver === 'souled' && config.gmiRecall !== undefined && Object.keys(config.gmiRecall).length > 0) {
-        throw new Error(`--driver souled: --budget, --gmi-store, --recall and --rerank set cognitive memory's recall, which only --driver gmi with memory on has`);
+        throw new Error(`--driver souled: --budget, --gmi-store, --recall, --rerank and --gmi-memory-layout set cognitive memory's recall, which only --driver gmi with memory on has`);
+      }
+      // A layout the installed release does not take would be dropped without a word, every row the library's default
+      // under another name: asked of the library before anything is created.
+      if (config.gmiRecall?.layout !== undefined) {
+        if (config.driver !== 'gmi') throw new Error(`--driver ${config.driver}: --gmi-memory-layout places cognitive memory's block, which only --driver gmi has`);
+        const layoutProblem = await gmiMemoryLayoutProblem();
+        if (layoutProblem) throw new Error(`--driver gmi: ${layoutProblem}`);
       }
       if (config.turnDates !== undefined && !TURN_DATES_MODES.includes(config.turnDates)) {
         throw new Error(`--turn-dates must be 'all' | 'filed' | 'off', got '${String(config.turnDates)}'`);
