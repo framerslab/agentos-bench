@@ -179,9 +179,11 @@ describe('--memory-framing strip-datamark: the request rewrite', () => {
     const parsed = JSON.parse(stripped.body) as { messages: Array<{ content: string }> };
     expect(parsed.messages[1]!.content).not.toContain('^');
     expect(parsed.messages[2]!.content).toBe(quoted);
-    // Every byte after the block, the quoted question included, as production sends it
+    // Every byte after the block, the quoted question included, as production sends it (the system line before the
+    // block went out without its sentence about the marks, so the strip body's offsets are that much shorter)
+    expect(stripped.sentences).toBe(1);
     const end = production.indexOf('</memory_recall>') + '</memory_recall>'.length;
-    expect(stripped.body.slice(end)).toBe(production.slice(end));
+    expect(stripped.body.slice(end - MARK_SENTENCE.length)).toBe(production.slice(end));
     // A request with no block of its own: nothing rewritten, nothing refused
     const history = JSON.stringify({
       model: 'gpt-4o-mini',
