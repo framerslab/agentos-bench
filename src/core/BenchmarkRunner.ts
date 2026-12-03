@@ -489,9 +489,11 @@ export function computeCaseRunKeyParts(
     resultKeyParts.push(`turn-dates:${turnDatesOf(config)}`);
     // The agent driver's memory controls change what the model reads. Conditional, so a run that sets none keeps the
     // keys it had: production framing, the store's own limit (named or not) and the library's budget.
+    // A strip row's key names its framing's version: `/2` sends the system line without its sentence about the marks,
+    // so an answer cached while the line still named them is asked again.
     const recallLimit = namedStoreRecallLimit(config);
     const controls = [
-      ...(memoryFramingOf(config) === 'strip-datamark' ? ['memory-framing:strip-datamark'] : []),
+      ...(memoryFramingOf(config) === 'strip-datamark' ? ['memory-framing:strip-datamark/2'] : []),
       ...(recallLimit !== undefined ? [`store-recall-limit:${recallLimit}`] : []),
       ...(config.agentMemoryBudget !== undefined ? [`agent-memory-budget:${config.agentMemoryBudget}`] : []),
     ];
