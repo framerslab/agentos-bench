@@ -11,7 +11,9 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildCli } from '../src/cli.js';
-import { computeCaseRunKeyParts } from '../src/core/BenchmarkRunner.js';
+import { BenchmarkRunner, computeCaseRunKeyParts } from '../src/core/BenchmarkRunner.js';
+import { frozenBlocks, gmiMemoryBlockOf } from '../src/drivers/agentDriver.js';
+import { LongMemEvalJudge, LongMemEvalS, MockReader } from '../src/index.js';
 import type { RunConfig } from '../src/core/IBenchmark.js';
 import { gmiMemoryOption, gmiRecallCapture, resetGmiDriver } from '../src/drivers/gmiDriver.js';
 import * as recall from '../src/drivers/recall.js';
@@ -72,6 +74,13 @@ describe('the wire record under each layout', () => {
   it("counts the split layout's memory message, a note of its own", () => {
     const note = `${APPLICATION_NOTE_FRAME}\n${BLOCK}`;
     expect(wireMemoryPieces(body({ role: 'user', content: note }, { role: 'user', content: 'What is my coffee order?' }))).toEqual([note]);
+  });
+
+  it('counts no question that is itself the tags around text, alone or after a real memory message', () => {
+    const shaped = `<memory>\n${BLOCK}\n</memory>`;
+    expect(wireMemoryPieces(body({ role: 'system', content: 'Answer briefly.' }, { role: 'user', content: shaped }))).toEqual([]);
+    const memory = `<memory>\n## Recent Experiences\n- (1d ago, 2026-04-17) They said: The kettle is blue.\n</memory>`;
+    expect(wireMemoryPieces(body({ role: 'user', content: memory }, { role: 'user', content: shaped }))).toEqual([memory]);
   });
 
   it('counts no question or filed turn that quotes the tags', () => {
@@ -232,4 +241,92 @@ describe('run --driver gmi --gmi-memory-layout', () => {
     },
     120_000,
   );
+});
+
+describe('a frozen replay of a run made under each layout', () => {
+  const request = (...messages: Array<{ role: string; content: unknown }>) => ({ model: 'gpt-4o-mini', messages });
+  const QUESTION = '(Today is 2026-04-18.) What is my coffee order?';
+  const NOTE_REQUEST = request(
+    { role: 'system', content: 'Answer briefly.' },
+    { role: 'user', content: [{ type: 'text', text: `${APPLICATION_NOTE_FRAME}\n${BLOCK}` }, { type: 'text', text: QUESTION }] },
+  );
+  const SPLIT_REQUEST = request(
+    { role: 'system', content: 'Answer briefly.' },
+    { role: 'user', content: `${APPLICATION_NOTE_FRAME}\n${BLOCK}` },
+    { role: 'user', content: QUESTION },
+  );
+  const RECORDS_REQUEST = request(
+    { role: 'system', content: 'Answer briefly.' },
+    { role: 'user', content: `<memory>\n${BLOCK}\n</memory>` },
+    { role: 'user', content: QUESTION },
+  );
+
+  it('reads the block where each layout put it', () => {
+    expect(gmiMemoryBlockOf(NOTE_REQUEST)).toBe(BLOCK);
+    expect(gmiMemoryBlockOf(NOTE_REQUEST, 'note')).toBe(BLOCK);
+    expect(gmiMemoryBlockOf(SPLIT_REQUEST, 'split')).toBe(BLOCK);
+    expect(gmiMemoryBlockOf(RECORDS_REQUEST, 'records')).toBe(BLOCK);
+    expect(gmiMemoryBlockOf(RECORDS_REQUEST, 'records-dated')).toBe(BLOCK);
+  });
+
+  it("finds no block where the layout puts none: a request of another layout, or a question that only looks like one", () => {
+    expect(gmiMemoryBlockOf(RECORDS_REQUEST, 'note')).toBeNull();
+    expect(gmiMemoryBlockOf(NOTE_REQUEST, 'records')).toBeNull();
+    expect(gmiMemoryBlockOf(SPLIT_REQUEST, 'records')).toBeNull();
+    expect(gmiMemoryBlockOf(request({ role: 'user', content: `<memory>\n${BLOCK}\n</memory>` }), 'records')).toBeNull();
+    expect(gmiMemoryBlockOf(request({ role: 'user', content: `${APPLICATION_NOTE_FRAME}\n${BLOCK}` }), 'split')).toBeNull();
+  });
+
+  it.each([
+    ['split', SPLIT_REQUEST],
+    ['records', RECORDS_REQUEST],
+    ['records-dated', RECORDS_REQUEST],
+  ] as const)("replays a %s run's block, read by the layout its run file names", async (layout, kept) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-bench-frozen-layout-'));
+    try {
+      const file = path.join(dir, 'run.json');
+      await fs.writeFile(
+        file,
+        JSON.stringify({
+          config: { driver: 'gmi', agentMemory: 'on', gmiRecall: { layout } },
+          cases: [{ caseId: 'c1', metadata: { keptRequests: [{ request: kept }] } }],
+        }),
+      );
+      expect((await frozenBlocks(file)).get('c1')?.block).toBe(BLOCK);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a run built on BenchmarkRunner with a layout', () => {
+  let tmp: string;
+  beforeEach(async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-bench-layout-runner-'));
+  });
+  afterEach(async () => {
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+  const attempt = (config: Partial<RunConfig>) => {
+    const judge = new LongMemEvalJudge({ reader: new MockReader('gpt-4o') });
+    const runner = new BenchmarkRunner({ dataDir: path.join(tmp, 'data'), resultsDir: path.join(tmp, 'results'), judge });
+    return runner.run(new LongMemEvalS({ reader: new MockReader('gpt-4o-mini'), variant: 's' }), {
+      reader: 'gpt-4o-mini',
+      memoryMode: 'full-cognitive',
+      replayMode: 'observe',
+      concurrency: 1,
+      ...config,
+    } as RunConfig);
+  };
+
+  it.each([
+    ['no driver', {}],
+    ['--driver gmi with memory off', { driver: 'gmi', agentMemory: 'default' }],
+    ['--driver agent', { driver: 'agent', agentMemory: 'on' }],
+  ] as const)('is refused under %s, before anything runs', async (_label, config) => {
+    await expect(attempt({ ...(config as Partial<RunConfig>), gmiRecall: { layout: 'records' } as RunConfig['gmiRecall'] })).rejects.toThrow(
+      /--gmi-memory-layout.*only --driver gmi with memory on/,
+    );
+    await expect(fs.readdir(path.join(tmp, 'results', 'runs'))).rejects.toThrow();
+  });
 });
