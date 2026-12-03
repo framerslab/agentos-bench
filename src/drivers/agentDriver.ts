@@ -26,6 +26,7 @@ import { runDriverCase, type DriverAgent } from './gmiDriver.js';
 import { turnDatesRecordOf, type TurnDatesRecord } from './turnDates.js';
 import { goldRequestItems, storeRecallStages } from './evidence.js';
 import { memoryFramingOf, stripDatamark } from './memoryFraming.js';
+import type { GmiMemoryLayout } from './recall.js';
 import {
   STORE_RECALL_LIMIT,
   frozenProvider,
@@ -53,19 +54,30 @@ function textParts(content: unknown): string[] {
 }
 
 /**
- * The memory block a GMI request delivered: the text after the application note's frame line in the last user
- * message's first text part that opens with it. Null when the request carries no such note (a turn recall gave
- * nothing to).
+ * The memory block a GMI request delivered, read where the run's `memory.recall.layout` puts it (`--gmi-memory-layout`;
+ * unset is `note`). `note`: the text after the application note's frame line in the last user message's first text
+ * part that opens with it. `split`: the text after the frame line of the user message just before the last one.
+ * `records` and `records-dated`: the text between `<memory>` and `</memory>` of the user message just before the last
+ * one, when that message is exactly the tags around it. Null when the request carries no block where its layout puts
+ * one (a turn recall gave nothing to).
  */
-export function gmiMemoryBlockOf(request: unknown): string | null {
+export function gmiMemoryBlockOf(request: unknown, layout: GmiMemoryLayout = 'note'): string | null {
   const messages = (request as { messages?: Array<{ role?: unknown; content?: unknown }> } | null)?.messages;
   if (!Array.isArray(messages)) return null;
-  const last = [...messages].reverse().find((m) => m?.role === 'user');
-  if (!last) return null;
-  for (const part of textParts(last.content)) {
-    if (part.startsWith(APPLICATION_NOTE_FRAME)) return part.slice(APPLICATION_NOTE_FRAME.length).replace(/^\n+/, '');
+  const lastUser = messages.map((m) => m?.role).lastIndexOf('user');
+  if (lastUser < 0) return null;
+  const afterFrame = (part: string): string => part.slice(APPLICATION_NOTE_FRAME.length).replace(/^\n+/, '');
+  if (layout === 'note') {
+    for (const part of textParts(messages[lastUser]!.content)) {
+      if (part.startsWith(APPLICATION_NOTE_FRAME)) return afterFrame(part);
+    }
+    return null;
   }
-  return null;
+  const before = messages[lastUser - 1];
+  if (before?.role !== 'user' || typeof before.content !== 'string') return null;
+  if (layout === 'split') return before.content.startsWith(APPLICATION_NOTE_FRAME) ? afterFrame(before.content) : null;
+  const records = /^<memory>\n([\s\S]*)\n<\/memory>$/.exec(before.content);
+  return records ? records[1]! : null;
 }
 
 /**
@@ -96,7 +108,7 @@ export function frozenBlocks(file: string, sha256?: string): Promise<Map<string,
         throw new Error('--frozen-from changed while the run read it: its bytes are not the ones the cache keys name');
       }
       const run = JSON.parse(bytes.toString('utf8')) as {
-        config?: { driver?: string; agentMemory?: string };
+        config?: { driver?: string; agentMemory?: string; gmiRecall?: { layout?: GmiMemoryLayout } };
         cases?: Array<{ caseId: string; error?: string; metadata?: { keptRequests?: Array<{ request: unknown }>; turnDates?: unknown } }>;
       };
       if (run.config?.driver !== 'gmi' || (run.config.agentMemory !== undefined && run.config.agentMemory !== 'on')) {
@@ -106,7 +118,9 @@ export function frozenBlocks(file: string, sha256?: string): Promise<Map<string,
       for (const c of run.cases ?? []) {
         const kept = c.metadata?.keptRequests ?? [];
         if (c.error || kept.length === 0) continue;
-        blocks.set(c.caseId, { block: gmiMemoryBlockOf(kept[kept.length - 1]!.request), turnDates: turnDatesRecordOf(c.metadata?.turnDates) });
+        // Read where the source run's layout put the block.
+        const block = gmiMemoryBlockOf(kept[kept.length - 1]!.request, run.config?.gmiRecall?.layout ?? 'note');
+        blocks.set(c.caseId, { block, turnDates: turnDatesRecordOf(c.metadata?.turnDates) });
       }
       return blocks;
     })();
