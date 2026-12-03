@@ -152,6 +152,22 @@ describe('--memory-framing strip-datamark: the request rewrite', () => {
     expect(parsed.messages[2]!.content).toBe(quoted);
   });
 
+  it('drops the sentence from the system message alone: a question that quotes the whole system line, as written or escaped, goes out as it came', () => {
+    const quoted = `Please quote: ${SYSTEM_LINE}`;
+    const stripped = stripDatamark(productionBody(ITEMS, quoted));
+    const parsed = JSON.parse(stripped.body) as { messages: Array<{ content: string }> };
+    expect(stripped.sentences).toBe(1);
+    expect(parsed.messages[0]!.content).not.toContain('in place of spaces');
+    expect(parsed.messages[2]!.content).toBe(quoted);
+    // The same question written by a serializer that escapes `<` in it alone: no refusal, nothing of it changed.
+    const body = productionBody(ITEMS, quoted);
+    const questionAt = body.lastIndexOf('Please quote: ');
+    const escaped = body.slice(0, questionAt) + body.slice(questionAt).replace('a <memory_recall> block', 'a \\u003cmemory_recall\\u003e block');
+    const sent = stripDatamark(escaped);
+    expect(sent.sentences).toBe(1);
+    expect((JSON.parse(sent.body) as { messages: Array<{ content: string }> }).messages[2]!.content).toBe(quoted);
+  });
+
   it('refuses a request whose system line its bytes write otherwise, so the sentence about the marks cannot go out beside a block without them', () => {
     // A serializer that escapes `<` writes the system line's tag as \u003c: the line is in the request once read, but
     // its bytes are not the line's. Sent, the request would tell the model of marks its block no longer has.
