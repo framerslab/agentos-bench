@@ -1247,14 +1247,15 @@ export function buildCli(): Command {
             `${clash.join(', ')} cannot be combined with the driver: the agent does its own recall and reading, so an option of the bench's own path has nothing to act on`
           );
         }
+        // The souled driver's memory is the soul's: --souled-mode picks its row, and no other driver has one. Checked
+        // before the modes, so every --agent-memory value gets this reason.
+        if (driver === 'souled' && opts.agentMemory !== undefined) {
+          return refuse("--agent-memory is not a setting of this driver: --souled-mode picks the runtime and the memory");
+        }
         // The GMI runtime's recall settings act on cognitive memory, which only --driver gmi with memory on has.
         const agentMemory = (opts.agentMemory as AgentMemoryMode | undefined) ?? (driver === 'gmi' ? 'on' : 'default');
         if (!AGENT_MEMORY_MODES[driver].includes(agentMemory)) {
           return refuse(`--agent-memory '${agentMemory}' is not a mode of this driver (${AGENT_MEMORY_MODES[driver].join(' | ')})`);
-        }
-        // The souled driver's memory is the soul's: --souled-mode picks its row, and no other driver has one.
-        if (driver === 'souled' && opts.agentMemory !== undefined) {
-          return refuse("--agent-memory is not a setting of this driver: --souled-mode picks the runtime and the memory");
         }
         if (driver !== 'souled' && opts.souledMode !== undefined) {
           return refuse('--souled-mode picks a souled agent\'s row: it takes effect only with --driver souled');

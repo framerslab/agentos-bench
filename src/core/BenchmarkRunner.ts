@@ -451,7 +451,10 @@ export function computeCaseRunKeyParts(
   // embedderModel is undefined so prior CharHash-fallback runs keep
   // their cache hashes (those runs predate this fingerprint and
   // semantically used the CharHash stub).
-  if (config.embedderModel) {
+  // A souled row of the soul store's keyword recall embeds nothing, so the embedder named for the run is no part of
+  // its answer: not keyed, so a sweep that names one embedder for every row reuses those rows' answers whatever it is.
+  const embeds = !(config.driver === 'souled' && souledModeOf(config) !== 'gmi-memory');
+  if (config.embedderModel && embeds) {
     const embedderTag = `embedder:${config.embedderModel}`;
     runKeyParts.push(embedderTag);
     resultKeyParts.push(embedderTag);
