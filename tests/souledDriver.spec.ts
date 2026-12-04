@@ -6,7 +6,7 @@
  * the instructions the other drivers send), files its haystack through the agent's session as the other drivers do,
  * and removes the workspace when it ends.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -23,6 +23,28 @@ import { resetGmiDriver } from '../src/drivers/gmiDriver.js';
 import { runSouledCase, soulLoadFault } from '../src/drivers/souledDriver.js';
 import { LongMemEvalS, MockReader } from '../src/index.js';
 import { startOpenAiStub, type OpenAiStub } from './helpers/openaiStub.js';
+
+// Exercise the real session with a malformed continuation supplied to its hook.
+const probe = vi.hoisted(() => ({ fault: '' }));
+vi.mock('@framers/agentos/api/souledAgent', async (load) => {
+  const sdk = await load<typeof import('@framers/agentos/api/souledAgent')>();
+  return { ...sdk, souledAgent: (options: Parameters<typeof sdk.souledAgent>[0]) => {
+    const hook = options.onBeforeGeneration;
+    if (!hook || !probe.fault) return sdk.souledAgent(options);
+    let first: unknown;
+    return sdk.souledAgent({ ...options, onBeforeGeneration: (ctx) => {
+      if (!ctx.step) first = structuredClone(ctx.messages.at(-1));
+      else {
+        const messages = [...ctx.messages];
+        const at = messages.findIndex((m) => m.role === 'assistant') - 1;
+        if (probe.fault === 'occupied') messages[at] = first as typeof messages[number];
+        else messages.splice(at, 0, messages[at]!);
+        return hook({ ...ctx, messages });
+      }
+      return hook(ctx);
+    } });
+  } };
+});
 
 /** The installed library's version: every driver case records it. */
 const AGENTOS_VERSION: string = createRequire(import.meta.url)('@framers/agentos/package.json').version;
@@ -198,6 +220,97 @@ describe('the souled-agent driver', () => {
     await fs.rm(tmp, { recursive: true, force: true });
     process.exitCode = 0;
   });
+
+  const cognitive = ['--driver', 'souled', '--souled-mode', 'gmi-memory', '--keep-prompts'];
+
+  async function scriptQuestion(rounds: number, preamble?: string) {
+    const coffee = structuredClone(CASES[0]!);
+    Object.assign(coffee.haystack_sessions[0]![0]!, { has_answer: true });
+    await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify([coffee]));
+    await stub.close();
+    stub = await startOpenAiStub(({ body }) => {
+      const round = body.messages.filter((m) => m.role === 'assistant').length;
+      if (round >= rounds) return 'An oat flat white.';
+      // The missing page's error echoes the evidence back into the conversation as tool output.
+      const args = { id: coffee.haystack_sessions[0]![0]!.content };
+      return { text: preamble, calls: Array.from({ length: round === 0 ? 2 : 1 }, () => ({ name: 'read_memory_page', args })) };
+    });
+    process.env.OPENAI_BASE_URL = stub.url;
+  }
+
+  it('restores the original dated user on each tool continuation and measures only that seat', async () => {
+    await scriptQuestion(2);
+    const plain = await during(() => row('plain', ...cognitive));
+    const first = plain.chat[0]!.body.messages.at(-1)!;
+    expect(first.role).toBe('user');
+    expect(textOf(first.content)).toContain('My coffee order is an oat flat white.');
+    expect(plain.chat).toHaveLength(3);
+    const index = plain.chat[0]!.body.messages.length - 1;
+    const words = '(Today is 2026-04-18.)\nWhat is my coffee order?';
+    for (const { body } of plain.chat.slice(1)) {
+      expect(body.messages[index]).toMatchObject({ role: 'user', content: words });
+      expect(body.messages[index + 1]!.role).toBe('assistant');
+      expect(textOf(body.messages[index + 2]!.content)).toContain('My coffee order is an oat flat white.');
+    }
+    const replay = await during(() => row('replay', ...cognitive, '--gmi-resend-memory'));
+    expect(replay.chat).toHaveLength(3);
+    const original = replay.chat[0]!.body.messages[index]!;
+    expect(original).toEqual(first);
+    for (const { body } of replay.chat.slice(1)) {
+      expect(body.messages[index]).toEqual(original);
+      expect(body.messages[index + 1]!.role).toBe('assistant');
+      expect(body.messages[index + 2]!.role).toBe('tool');
+    }
+    for (const [arm, resend] of [[plain, false], [replay, true]] as const) {
+      const c = arm.value.run.cases[0];
+      expect(c.metadata.questionTurn).toEqual({
+        modelCalls: 3, outcome: 'answered',
+        toolCalls: Array(3).fill({ name: 'read_memory_page', failed: true }),
+      });
+      expect(c.metadata.evidenceDelivery.request.status).toBe(resend ? 'direct' : 'none');
+      expect(c.metadata.wireMemory.blocks).toBe(resend ? 1 : 0);
+      expect(c.metadata.gmiResendMemory).toBe(resend);
+    }
+    const second = await during(() => row('second', ...cognitive, '--gmi-resend-memory', '--judge-model', 'gpt-4o-mini'));
+    expect(second.chat).toHaveLength(0);
+    expect(second.value.run.cases[0].actualOutput).toBe(replay.value.run.cases[0].actualOutput);
+    expect(second.value.run.cases[0].gradeFrom).toBe('fresh');
+  }, TIMEOUT);
+
+  it.each(['occupied', 'ambiguous'])('leaves no reusable answer or grade on a %s memory seat', async (fault) => {
+    await scriptQuestion(1);
+    probe.fault = fault;
+    try {
+      const errors = await quietly(() => cli('--results-dir', resultsDir, ...cognitive, '--gmi-resend-memory'));
+      expect(process.exitCode).not.toBe(0);
+      expect(errors).toMatch(/memory replay/i);
+      expect(stub.chat).toHaveLength(2);
+      for (const ns of ['case-run', 'case-result', 'judge']) {
+        const files = await fs.readdir(path.join(dataDir, 'cache', ns), { recursive: true }).catch(() => []);
+        expect(files.filter((name) => name.endsWith('.json'))).toEqual([]);
+      }
+    } finally { probe.fault = ''; }
+  }, TIMEOUT);
+
+  it.each([
+    [5, undefined, 'step_limit'], [5, 'An oat flat white.', 'step_limit'], [4, undefined, 'answered'],
+  ] as const)('scores the final permitted step for %i tool rounds with %s', async (rounds, preamble, outcome) => {
+    await scriptQuestion(rounds, preamble);
+    const { run } = await row('terminal', ...cognitive, '--gmi-resend-memory');
+    const c = run.cases[0];
+    expect(c.metadata.questionTurn).toMatchObject({ outcome, modelCalls: 5 });
+    expect(c.metadata.questionTurn.toolCalls).toHaveLength(rounds + 1);
+    expect(c.passed).toBe(outcome === 'answered');
+    expect(c.metadata.wireMemory.blocks).toBe(outcome === 'answered' ? 1 : 0);
+    expect(c.metadata.evidenceDelivery.request.status).toBe(outcome === 'answered' ? 'direct' : 'none');
+    expect(run.totalCases).toBe(1);
+    expect(run.accuracy).toBe(outcome === 'answered' ? 1 : 0);
+    expect(run.byType['single-session-user']).toMatchObject({ n: 1, accuracy: run.accuracy });
+    const second = await during(() => row('terminal-second', ...cognitive, '--gmi-resend-memory', '--judge-model', 'gpt-4o-mini'));
+    expect(second.chat).toHaveLength(0);
+    expect(second.value.run.totalCases).toBe(1);
+    expect(second.value.run.accuracy).toBe(run.accuracy);
+  }, TIMEOUT);
 
   for (const { row: name, mode, runtime, embeds } of ROWS) {
     it(
@@ -384,6 +497,10 @@ describe('the souled-agent driver', () => {
   it('refuses a memory mode, recall settings and the agent driver\'s controls under --driver souled, and --souled-mode elsewhere', async () => {
     for (const args of [
       ['--driver', 'souled', '--agent-memory', 'on'],
+      ['--gmi-resend-memory'],
+      ['--driver', 'gmi', '--gmi-resend-memory'],
+      ['--driver', 'souled', '--souled-mode', 'gmi', '--gmi-resend-memory'],
+      ['--driver', 'souled', '--souled-mode', 'legacy', '--gmi-resend-memory'],
       ['--driver', 'souled', '--souled-mode', 'gmi-memory', '--budget', '600'],
       ['--driver', 'souled', '--souled-mode', 'legacy', '--store-recall-limit', '4'],
       ['--driver', 'agent', '--souled-mode', 'legacy'],

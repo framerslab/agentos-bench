@@ -105,6 +105,11 @@ jobs:
       - name: Install dependencies
         id: install
         run: pnpm install --frozen-lockfile
+      - name: Exercise continuation requests on the released runtime
+        run: |
+          pnpm add --save-dev --save-exact @framers/agentos@0.21.9
+          node -e "require('node:assert/strict').equal(require('@framers/agentos/package.json').version, '0.21.9')"
+          pnpm exec vitest run tests/souledDriver.spec.ts
       - name: Type check
         run: pnpm typecheck
       # The suite runs even when the type check is red, so one run names both kinds of failure.
