@@ -238,6 +238,23 @@ describe('the souled-agent driver', () => {
     process.env.OPENAI_BASE_URL = stub.url;
   }
 
+  it('leaves a one-request question intact and gives replay distinct answer and grade keys', async () => {
+    await scriptQuestion(0);
+    const plain = await during(() => row('plain-single', ...cognitive));
+    const replay = await during(() => row('replay-single', ...cognitive, '--gmi-resend-memory'));
+    expect(replay.chat.map((request) => request.body)).toEqual(plain.chat.map((request) => request.body));
+    expect(replay.value.run.config.gmiResendMemory).toBe(true);
+    expect(replay.value.run.cases[0]).toMatchObject({ answerFrom: 'fresh', gradeFrom: 'fresh',
+      metadata: { replayCapture: 'captured', questionTurn: { modelCalls: 1, toolCalls: [], outcome: 'answered' } } });
+    const key = { benchmarkId: 'longmemeval-s', benchmarkVersion: '1', caseId: 'coffee', judgeModel: 'judge', judgeRubricVersion: '1' };
+    const parts = (on: boolean) => computeCaseRunKeyParts(resolveRunConfig({
+      ...plain.value.run.config, gmiResendMemory: on,
+    }), key);
+    expect(parts(true).runKeyParts).not.toEqual(parts(false).runKeyParts);
+    expect(parts(true).resultKeyParts).not.toEqual(parts(false).resultKeyParts);
+    expect(driverLabel(replay.value.run.config)).toBe('souled-gmi-memory-resend-memory');
+  }, TIMEOUT);
+
   it('restores the original dated user on each tool continuation and measures only that seat', async () => {
     await scriptQuestion(2);
     const plain = await during(() => row('plain', ...cognitive));
