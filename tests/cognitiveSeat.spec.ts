@@ -54,3 +54,13 @@ describe('the cognitive block at the original question', () => {
     }
   });
 });
+
+it('preserves separators and source-like text inside a recalled fact, byte for byte', () => {
+  const multiline = block + '\n\n---\n\nSource: label on the shed door.\n\n## Reminders\n- Bring the key.';
+  const original = user([words(multiline), words(question)]);
+  const replay = questionMemoryReplay<ReturnType<typeof user>>();
+  replay.arm(question);
+  replay.apply([system, original], 0);
+  expect(replay.apply([system, bare, ...exchange], 1)).toEqual([system, original, ...exchange]);
+  expect(cognitiveWirePieces(body([system, original]), body([system, original, ...exchange]), question)).toEqual([multiline]);
+});
