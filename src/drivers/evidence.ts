@@ -205,7 +205,8 @@ function shownItem(memory: ShownMemory, sent: readonly SentSide[]): DeliveredIte
  * ranked candidate by memory id alone, and cognitive memory reports no writes to map an id to a turn; the memories
  * the runtime reports it showed (`memoryShown`) carry their text, which names the side it was filed as. So each
  * shown candidate is an item with its text and turn, and a candidate left out is an item whose source is lost.
- * Selection: every ranked candidate. Request: every memory shown. Undefined when the capture holds no candidate list.
+ * Selection includes every ranked candidate. Request includes shown memories whose text is present in the answering
+ * cognitive block. Undefined when the capture holds no candidate list.
  */
 export function gmiRecallStages(
   memoryRecall: unknown,
