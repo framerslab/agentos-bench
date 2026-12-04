@@ -13,11 +13,12 @@ import { agent } from '@framers/agentos/api/agent';
 import type { BenchCase, BenchContext, CaseRun, RunConfig } from '../core/IBenchmark.js';
 import { checkReturnedSnapshot, pinnedSnapshot } from '../core/snapshots.js';
 import { SetupFaultError } from '../core/setupFault.js';
-import { AGENTOS_VERSION, GMI_DRIVER_INSTRUCTIONS, GMI_DRIVER_VERSION } from './constants.js';
+import { AGENTOS_VERSION, COGNITIVE_MAX_STEPS, GMI_DRIVER_INSTRUCTIONS, GMI_DRIVER_VERSION } from './constants.js';
 import { agentMemoryOf } from './agentMemory.js';
 import { emptyFiling, fileHaystack, type FiledTurn, type FilingCounts, type FilingSession, type SentSide } from './filing.js';
 import { answeringExchange, answeringRequestText, gmiRecallStages } from './evidence.js';
-import { wireMemoryOf } from './wireMemory.js';
+import { cognitiveWirePieces } from './cognitiveSeat.js';
+import { countWireMemory, wireMemoryOf } from './wireMemory.js';
 import { recordEvidenceDelivery, type DeliveredItem } from '../core/metrics/computeEvidenceDelivery.js';
 import { atLeastRelease, planTurnDates, turnDatesAgentosProblem, turnDatesOf, type TurnDatesMode, type TurnDatesRecord } from './turnDates.js';
 import { startReplayProxy, type ReplayProxy, type ReplayScript } from './replayProxy.js';
@@ -182,7 +183,10 @@ export interface DriverCaseSpec {
    */
   metadata?: (o: { answeringBody?: string }) => Record<string, unknown>;
   /** Called once the haystack is filed, just before the question is sent. */
-  asking?: () => void;
+  asking?: (question: string) => void;
+  /** Cognitive rows have a dedicated wire seat and a known tool-step limit. */
+  cognitive?: boolean;
+  verifyReplay?: (exchanges: number) => string;
   /**
    * The items of the delivered-evidence record's stages, once the question is answered: the ranked candidates
    * (`selection`) and the records the answering request carried (`request`), each naming its dataset turn where the
@@ -281,7 +285,7 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     question = c.questionDate ? `(Today is ${c.questionDate}.)\n${c.question}` : c.question;
     // Under `all` the question goes at its planned date, or with no time; under `filed` and `off`, with none.
     const questionAt = plan.questionAt;
-    spec.asking?.();
+    spec.asking?.(question);
     const result = await (questionAt !== undefined ? session.send(question, { at: questionAt }) : session.send(question));
     const tokensIn = result.usage.promptTokens;
     const tokensOut = result.usage.completionTokens;
@@ -296,7 +300,15 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     // What the answering request carried, read from the forwarded request whose reply is the answer (the question's
     // own words left out of its message), and what recall ranked.
     const exchanges = script.forwardedExchanges();
-    const requestText = answeringRequestText(exchanges, result.text, c.question);
+    const replayCapture = spec.verifyReplay?.(exchanges.length);
+    const toolCalls = (result.toolCalls ?? []).map((call) => ({ name: call.name, failed: call.error !== undefined }));
+    const successful = exchanges.filter((e) => e.ok);
+    const last = exchanges[exchanges.length - 1];
+    const limited = spec.cognitive && successful.length >= COGNITIVE_MAX_STEPS && last?.ok &&
+      last.calledTools && toolCalls.length > 0;
+    const answeringBody = limited ? undefined : answeringExchange(exchanges, result.text)?.body;
+    const pieces = spec.cognitive ? cognitiveWirePieces(exchanges[0]?.body, answeringBody, question) : undefined;
+    const requestText = pieces ? pieces.join('\n') : answeringRequestText(exchanges, result.text, c.question);
     const stages: { selection?: DeliveredItem[]; request?: DeliveredItem[] } =
       spec.evidence?.({ filedTurns, filingMap, sent, memoryRecall: result.memoryRecall, memoryShown: result.memoryShown, requestText }) ?? {};
     const evidenceDelivery = recordEvidenceDelivery(c, {
@@ -307,11 +319,10 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     const latencyMs = Date.now() - start;
     const questionMs = Date.now() - asked;
     // The memory the answering request carried, as sent: the rows of a table are matched on what the reader received.
-    const answeringBody = answeringExchange(exchanges, result.text)?.body;
-    const wireMemory = await wireMemoryOf(answeringBody);
+    const wireMemory = pieces ? await countWireMemory(pieces) : await wireMemoryOf(answeringBody);
     return {
       caseId: c.id,
-      actualOutput: result.text,
+      actualOutput: limited ? '' : result.text,
       latencyMs,
       tokensIn,
       tokensOut,
@@ -333,6 +344,8 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
         turnDates,
         evidenceDelivery,
         wireMemory,
+        ...(spec.cognitive ? { questionTurn: { modelCalls: exchanges.length, toolCalls, outcome: limited ? 'step_limit' : 'answered' } } : {}),
+        ...(replayCapture ? { replayCapture } : {}),
         questionMs,
         forwardedRequests: script.counts().forwarded,
         modelListReads: script.counts().modelReads,
@@ -379,10 +392,11 @@ export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseR
     driverVersion: GMI_DRIVER_VERSION,
     forwardsAt: true,
     embeds: memoryOn,
+    cognitive: memoryOn,
     usesStore: memoryOn && ctx.config.gmiRecall?.store === 'sqlite',
     // The capture names its candidates by memory id alone; a memory the turn showed carries its text, which names the
     // side it was filed as. A candidate left out is an item whose source is lost.
-    evidence: memoryOn ? ({ memoryRecall, memoryShown, sent }) => gmiRecallStages(memoryRecall, memoryShown, sent) : undefined,
+    evidence: memoryOn ? ({ memoryRecall, memoryShown, sent, requestText }) => gmiRecallStages(memoryRecall, memoryShown, sent, requestText) : undefined,
     build: async ({ key, baseUrl, storePath }) =>
       agent({
         runtime: 'gmi',
@@ -393,7 +407,7 @@ export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseR
         baseUrl,
         instructions: GMI_DRIVER_INSTRUCTIONS,
         fallbackProviders: [],
-        ...(memoryOn ? { memory: gmiMemoryOption(ctx.config, storePath) } : {}),
+        ...(memoryOn ? { memory: gmiMemoryOption(ctx.config, storePath), maxSteps: COGNITIVE_MAX_STEPS } : {}),
         ...(storePath ? { learning: { agentKey: `bench-${safe(c.id)}`, mode: 'off' as const } } : {}),
       }) as unknown as DriverAgent,
   });

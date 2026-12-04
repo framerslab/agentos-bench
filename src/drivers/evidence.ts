@@ -211,13 +211,19 @@ export function gmiRecallStages(
   memoryRecall: unknown,
   memoryShown: unknown,
   sent: readonly SentSide[],
+  blockText: string,
 ): { selection: DeliveredItem[]; request?: DeliveredItem[] } | undefined {
   const candidates = (memoryRecall as { candidates?: unknown } | null | undefined)?.candidates;
   if (!Array.isArray(candidates)) return undefined;
   const shown = shownMemoriesOf(memoryShown);
   const byId = new Map(shown.map((memory) => [memory.id, shownItem(memory, sent)]));
   const selection = candidates.map((c: { id?: unknown }) => (typeof c?.id === 'string' ? byId.get(c.id) : undefined) ?? {});
-  return shown.length > 0 ? { selection, request: shown.map((memory) => byId.get(memory.id)!) } : { selection };
+  const carried = normaliseEvidenceText(blockText);
+  const request = shown.filter((memory) => {
+    const text = normaliseEvidenceText(memory.text);
+    return text.length > 0 && carried.includes(text);
+  }).map((memory) => byId.get(memory.id)!);
+  return { selection, request };
 }
 
 /**

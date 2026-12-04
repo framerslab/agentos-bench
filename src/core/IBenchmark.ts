@@ -278,6 +278,8 @@ export interface RunConfig {
    * (drivers/souledDriver.ts). Part of the case-run cache key and named in the driver's label (`souled-<mode>`).
    */
   souledMode?: 'legacy' | 'gmi' | 'gmi-memory';
+  /** Restore the cognitive block at the original question on continuation requests. */
+  gmiResendMemory?: boolean;
 
   /**
    * Driver runs only: what the agent remembers at the question (`--agent-memory`; drivers/agentMemory.ts).
@@ -1071,6 +1073,7 @@ export const OPTIONAL_RUN_CONFIG_KEYS = [
   'typedNetwork',
   'driver',
   'souledMode',
+  'gmiResendMemory',
   'gmiRecall',
   'gmiUpstream',
   'caseIdsFile',

@@ -281,9 +281,7 @@ describe('the souled-agent driver', () => {
     await scriptQuestion(1);
     probe.fault = fault;
     try {
-      const errors = await quietly(() => cli('--results-dir', resultsDir, ...cognitive, '--gmi-resend-memory'));
-      expect(process.exitCode).not.toBe(0);
-      expect(errors).toMatch(/memory replay/i);
+      await expect(cli('--results-dir', resultsDir, ...cognitive, '--gmi-resend-memory')).rejects.toThrow(/memory replay/i);
       expect(stub.chat).toHaveLength(2);
       for (const ns of ['case-run', 'case-result', 'judge']) {
         const files = await fs.readdir(path.join(dataDir, 'cache', ns), { recursive: true }).catch(() => []);
