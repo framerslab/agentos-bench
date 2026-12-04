@@ -105,21 +105,10 @@ jobs:
       - name: Install dependencies
         id: install
         run: pnpm install --frozen-lockfile
-      - name: Exercise continuation requests on the released runtime
+      - name: Verify the installed runtime and frozen dependency graph
         run: |
-          pnpm add --save-dev --save-exact @framers/agentos@0.21.9
           node -e "require('node:assert/strict').equal(require('@framers/agentos/package.json').version, '0.21.9')"
-          pnpm exec vitest run tests/souledDriver.spec.ts
-      - name: Verify the suite uses the committed dependency graph
-        id: frozen-graph
-        run: git diff --exit-code --stat -- package.json pnpm-lock.yaml
-      - name: Save the resolved release lockfile
-        if: failure() && steps.frozen-graph.outcome == 'failure'
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-lockfile
-          path: pnpm-lock.yaml
-          if-no-files-found: error
+          git diff --exit-code --stat -- package.json pnpm-lock.yaml
       - name: Type check
         run: pnpm typecheck
       # The suite runs even when the type check is red, so one run names both kinds of failure.
