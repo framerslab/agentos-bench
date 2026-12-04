@@ -19,7 +19,11 @@ function cognitivePiece(value: unknown): string | undefined {
   if (typeof value !== 'string') return;
   if (value.startsWith('<memory>\n') && value.endsWith('\n</memory>')) return value;
   if (!value.startsWith(frame)) return;
-  const sections = value.slice(frame.length).split(separator)
+  const note = value.slice(frame.length);
+  // The benchmark supplies no host note or other retrieval source. A separator or Source: line
+  // inside a filed fact is part of the original rendering.
+  if (section.test(note)) return value;
+  const sections = note.split(separator)
     .map((part) => part.replace(/^Source: cognitive_memory\nContent: /, '').split(/\n\nSource: /)[0]!)
     .filter((part) => section.test(part));
   if (sections.length === 1) return frame + sections[0];
@@ -121,9 +125,10 @@ export function questionMemoryReplay<M extends Message>() {
           // The souled row has only the memory note and the person's exact words on the first request.
           const first = saved.messages[initial.anchor]!;
           const content = first.content as unknown[];
-          replacement[found.anchor] = { ...messages[found.anchor]!, content: [
-            { ...(content[0] as object), text: initial.block }, structuredClone(content[1]),
-          ] };
+          replacement[found.anchor] = textPart(content[0]) === initial.block ? structuredClone(first) :
+            { ...messages[found.anchor]!, content: [
+              { ...(content[0] as object), text: initial.block }, structuredClone(content[1]),
+            ] };
         }
         return replacement;
       } catch {
