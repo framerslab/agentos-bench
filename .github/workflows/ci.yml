@@ -105,6 +105,10 @@ jobs:
       - name: Install dependencies
         id: install
         run: pnpm install --frozen-lockfile
+      - name: Verify the installed runtime and frozen dependency graph
+        run: |
+          node -e "require('node:assert/strict').equal(require('@framers/agentos/package.json').version, '0.21.9')"
+          git diff --exit-code --stat -- package.json pnpm-lock.yaml
       - name: Type check
         run: pnpm typecheck
       # The suite runs even when the type check is red, so one run names both kinds of failure.

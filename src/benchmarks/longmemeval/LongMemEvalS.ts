@@ -1191,6 +1191,13 @@ export class LongMemEvalS implements IBenchmark {
   }
 
   async scoreCase(c: BenchCase, run: CaseRun, ctx: BenchContext): Promise<CaseResult> {
+    const turn = run.metadata?.questionTurn as { outcome?: string } | undefined;
+    if (turn?.outcome === 'step_limit') {
+      return this.attachPerCaseMetrics(c, run, {
+        ...run, score: 0, passed: false,
+        scoreMetadata: { judgeModel: ctx.judge.model, rubricVersion: ctx.judge.rubricVersion, reasoning: 'Tool step limit reached.' },
+      });
+    }
     const judgment = await ctx.cache.memoize(
       'judge',
       () =>

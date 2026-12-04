@@ -18,6 +18,7 @@ import { filedTurnAt, isFiledTurn } from './turnDates.js';
 export interface DriverTurnResult {
   text: string;
   usage: { promptTokens: number; completionTokens: number };
+  toolCalls?: ReadonlyArray<{ name: string; error?: string }>;
   memoryRecall?: unknown;
   /** The memories the turn showed the model, under the GMI runtime's `recall.capture: 'metadata+text'`. */
   memoryShown?: unknown;

@@ -83,7 +83,10 @@ export function wireMemoryPieces(body: string | undefined): string[] {
 
 /** The memory a request body carried, counted ({@link wireMemoryPieces}); none for no body. */
 export async function wireMemoryOf(body: string | undefined): Promise<WireMemory> {
-  const pieces = wireMemoryPieces(body);
+  return countWireMemory(wireMemoryPieces(body));
+}
+
+export async function countWireMemory(pieces: readonly string[]): Promise<WireMemory> {
   if (pieces.length === 0) return { encoding: WIRE_MEMORY_ENCODING, blocks: 0, chars: 0, tokens: 0 };
   // Loaded on first use: the encoder's tables are large, and a run with no driver never needs them.
   const { countTokens } = await import('gpt-tokenizer');

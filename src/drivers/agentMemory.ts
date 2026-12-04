@@ -106,6 +106,7 @@ export function driverLabel(config: {
   driver?: DriverName;
   agentMemory?: AgentMemoryMode;
   souledMode?: SouledMode;
+  gmiResendMemory?: boolean;
   turnDates?: 'all' | 'filed' | 'off';
   memoryFraming?: MemoryFraming;
   storeRecallLimit?: number;
@@ -120,6 +121,7 @@ export function driverLabel(config: {
         ? 'gmi'
         : `${config.driver}-${mode}`,
   ];
+  if (config.gmiResendMemory) parts.push('resend-memory');
   const recallLimit = namedStoreRecallLimit(config);
   if (recallLimit !== undefined) parts.push(`recall-limit-${recallLimit}`);
   if (config.agentMemoryBudget !== undefined) parts.push(`memory-budget-${config.agentMemoryBudget}`);

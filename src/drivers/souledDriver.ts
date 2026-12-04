@@ -24,7 +24,9 @@ import path from 'node:path';
 import type { BenchCase, BenchContext, CaseRun } from '../core/IBenchmark.js';
 import { SetupFaultError } from '../core/setupFault.js';
 import { souledAgentosProblem, souledModeOf, type SouledMode } from './agentMemory.js';
-import { GMI_DRIVER_INSTRUCTIONS, SOULED_DRIVER_VERSION } from './constants.js';
+import { questionMemoryReplay } from './cognitiveSeat.js';
+import type { agent } from '@framers/agentos/api/agent';
+import { COGNITIVE_MAX_STEPS, GMI_DRIVER_INSTRUCTIONS, SOULED_DRIVER_VERSION } from './constants.js';
 import { gmiRecallStages } from './evidence.js';
 import { gmiMemoryOption, runDriverCase, type DriverAgent } from './gmiDriver.js';
 
@@ -64,6 +66,9 @@ export async function runSouledCase(c: BenchCase, ctx: BenchContext): Promise<Ca
   const releaseProblem = souledAgentosProblem();
   if (releaseProblem) throw new Error(`--driver souled: ${releaseProblem}`);
   const memory = memoryOn ? gmiMemoryOption({ embedderModel: ctx.config.embedderModel }, undefined, '--driver souled') : undefined;
+  type Hook = NonNullable<Parameters<typeof agent>[0]['onBeforeGeneration']>;
+  const replay = ctx.config.gmiResendMemory ? questionMemoryReplay<Parameters<Hook>[0]['messages'][number]>() : undefined;
+  if (replay && !memoryOn) throw new SetupFaultError('--gmi-resend-memory requires --souled-mode gmi-memory');
   let workspace: string | undefined;
   let candidates: SouledCandidates = 'not resolved';
 
@@ -72,6 +77,9 @@ export async function runSouledCase(c: BenchCase, ctx: BenchContext): Promise<Ca
     driverVersion: SOULED_DRIVER_VERSION,
     // A souled agent's session passes a turn's time on: the soul's provider files each side at it and recalls at it.
     forwardsAt: true,
+    cognitive: memoryOn,
+    asking: replay?.arm,
+    verifyReplay: replay?.verify,
     embeds: memoryOn,
     // The soul's store lives in the case's workspace, which the case removes.
     usesStore: false,
@@ -93,7 +101,11 @@ export async function runSouledCase(c: BenchCase, ctx: BenchContext): Promise<Ca
           soul: folder,
           compile: false,
           runtime,
-          ...(memory ? { memory } : {}),
+          ...(memory ? { memory, maxSteps: COGNITIVE_MAX_STEPS } : {}),
+          ...(replay ? { onBeforeGeneration: (async (ctx) => {
+            const messages = replay.apply(ctx.messages, ctx.step);
+            if (messages) return { ...ctx, messages };
+          }) satisfies Hook } : {}),
         });
       } catch (err: unknown) {
         // A soul the library could not read is the run's setup, as a plain agent in its place is.
@@ -112,15 +124,16 @@ export async function runSouledCase(c: BenchCase, ctx: BenchContext): Promise<Ca
     // Cognitive memory's capture names its candidates by memory id, and the memories it showed carry their text, as
     // under --driver gmi. The soul store's recall returns no candidates: the request is read by its text.
     evidence: memoryOn
-      ? ({ memoryRecall, memoryShown, sent }) => {
+      ? ({ memoryRecall, memoryShown, sent, requestText }) => {
           if (memoryRecall !== undefined && memoryRecall !== null) candidates = 'memoryRecall';
-          return gmiRecallStages(memoryRecall, memoryShown, sent);
+          return gmiRecallStages(memoryRecall, memoryShown, sent, requestText);
         }
       : undefined,
     metadata: () => ({
       // The memory is the soul's: --agent-memory names none of this driver's rows.
       agentMemory: 'soul',
       souledMode: mode,
+      gmiResendMemory: Boolean(replay),
       runtime,
       cognitiveMemory: memoryOn,
       souledCandidates: candidates,

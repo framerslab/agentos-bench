@@ -259,7 +259,7 @@ describe('gmiRecallStages', () => {
       { source: 'memory', id: 'm-reply', speaker: 'assistant', text: 'You said: 7:15' },
       { source: 'memory', id: 'm-user', speaker: 'user', text: '(Conversation of 2026-04-03)\nWhich sailing?' },
     ];
-    const stages = gmiRecallStages(capture, shown, sent)!;
+    const stages = gmiRecallStages(capture, shown, sent, shown.map((m) => m.text).join('\n'))!;
     expect(stages.selection).toEqual([
       { sessionId: 's2', turns: [1], text: 'You said: 7:15' },
       { sessionId: 's2', turns: [0], text: '(Conversation of 2026-04-03)\nWhich sailing?' },
@@ -281,15 +281,17 @@ describe('gmiRecallStages', () => {
         { source: 'memory', id: 'm-other', speaker: 'user', text: 'Something never filed.' },
       ],
       twice,
+      'You said: 7:15',
     )!;
     expect(stages.selection).toEqual([{ text: 'You said: 7:15' }, { text: 'Something never filed.' }]);
+    expect(stages.request).toEqual([{ text: 'You said: 7:15' }]);
   });
 
   it('counts the candidates as lost sources when the runtime reports no shown memory', () => {
-    const stages = gmiRecallStages({ candidates: [{ id: 'm1', outcome: 'included' }] }, undefined, sent)!;
+    const stages = gmiRecallStages({ candidates: [{ id: 'm1', outcome: 'included' }] }, undefined, sent, '')!;
     expect(stages.selection).toEqual([{}]);
-    expect(stages.request).toBeUndefined();
-    expect(gmiRecallStages(undefined, undefined, sent)).toBeUndefined();
+    expect(stages.request).toEqual([]);
+    expect(gmiRecallStages(undefined, undefined, sent, '')).toBeUndefined();
   });
 });
 

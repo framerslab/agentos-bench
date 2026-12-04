@@ -55,7 +55,7 @@ function embed(text: string): number[] {
 }
 
 export async function startOpenAiStub(
-  onChat: (chat: StubChat) => string,
+  onChat: (chat: StubChat) => string | { text?: string; calls: Array<{ name: string; args: Record<string, unknown> }> },
   options: StubChatOptions = {},
 ): Promise<OpenAiStub> {
   const chat: StubChat[] = [];
@@ -102,7 +102,12 @@ export async function startOpenAiStub(
           res.end(JSON.stringify({ error: { message: failure.message, type: 'invalid_request_error', code: failure.code } }));
           return;
         }
-        const text = onChat(seen);
+        const reply = onChat(seen);
+        const text = typeof reply === 'string' ? reply : reply.text ?? null;
+        const calls = typeof reply === 'string' ? [] : reply.calls.map((call, index) => ({
+          id: `call-${chat.length}-${index}`, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) },
+        }));
+        const finish = calls.length ? 'tool_calls' : 'stop';
         const named = options.model ? options.model(seen) : undefined;
         const model = named === undefined ? body.model : named;
         const base = { id: `stub-${chat.length}`, created: 0, ...(model === null ? {} : { model }) };
@@ -112,8 +117,19 @@ export async function startOpenAiStub(
           res.write(
             `data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] })}\n\n`,
           );
+          for (const [index, call] of calls.entries()) {
+            const args = call.function.arguments;
+            const mid = Math.ceil(args.length / 2);
+            for (const delta of [
+              { ...call, index, function: { name: call.function.name, arguments: args.slice(0, mid) } },
+              { index, function: { arguments: args.slice(mid) } },
+            ]) {
+              const chunk = { ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls: [delta] }, finish_reason: null }] };
+              res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+            }
+          }
           res.write(
-            `data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage })}\n\n`,
+            `data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: finish }], usage })}\n\n`,
           );
           res.end('data: [DONE]\n\n');
         } else {
@@ -122,7 +138,7 @@ export async function startOpenAiStub(
             JSON.stringify({
               ...base,
               object: 'chat.completion',
-              choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+              choices: [{ index: 0, message: { role: 'assistant', content: text, ...(calls.length ? { tool_calls: calls } : {}) }, finish_reason: finish }],
               usage,
             }),
           );

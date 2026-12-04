@@ -220,6 +220,7 @@ export function resolveRunConfig(cfg: RunConfig): BenchContext['config'] {
     driver: cfg.driver,
     // The souled driver's row (--souled-mode).
     souledMode: cfg.souledMode,
+    gmiResendMemory: cfg.gmiResendMemory ?? false,
     gmiRecall: cfg.gmiRecall,
     gmiUpstream:
       cfg.gmiUpstream !== undefined
@@ -466,6 +467,10 @@ export function computeCaseRunKeyParts(
   if (config.driver) {
     const version =
       config.driver === 'agent' ? AGENT_DRIVER_VERSION : config.driver === 'souled' ? SOULED_DRIVER_VERSION : GMI_DRIVER_VERSION;
+    if (config.driver === 'gmi' && agentMemoryOf(config) === 'on') {
+      runKeyParts.push('cognitive-seat:1');
+      resultKeyParts.push('cognitive-seat:1');
+    }
     const driverTag = `driver:${config.driver}:${version}:agentos@${AGENTOS_VERSION}:${config.gmiUpstream ?? ''}:${JSON.stringify(config.gmiRecall ?? {})}`;
     runKeyParts.push(driverTag);
     resultKeyParts.push(driverTag);
@@ -477,6 +482,10 @@ export function computeCaseRunKeyParts(
     }
     // A souled run's row: its runtime and whether cognitive memory runs. Unset is `gmi`, keyed as `gmi`.
     if (config.driver === 'souled') {
+      if (config.gmiResendMemory) {
+        runKeyParts.push('resend-memory');
+        resultKeyParts.push('resend-memory');
+      }
       runKeyParts.push(`souled-mode:${souledModeOf(config)}`);
       resultKeyParts.push(`souled-mode:${souledModeOf(config)}`);
     }
@@ -1239,6 +1248,9 @@ export class BenchmarkRunner {
       if (layoutProblem) throw new Error(`--driver gmi: ${layoutProblem}`);
     }
     // A souled row named for another driver, or for none, would be a row that changed nothing.
+    if (config.gmiResendMemory && (config.driver !== 'souled' || config.souledMode !== 'gmi-memory')) {
+      throw new Error('--gmi-resend-memory requires --driver souled --souled-mode gmi-memory');
+    }
     if (config.souledMode !== undefined && config.driver !== 'souled') {
       throw new Error(`--souled-mode picks a souled agent's row: it takes effect only with --driver souled`);
     }

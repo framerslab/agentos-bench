@@ -52,6 +52,8 @@ export interface ForwardedExchange {
   ok: boolean;
   /** The reply's text ({@link responseText}); null for a refused request or a reply with no text. */
   reply: string | null;
+  /** A tool step can carry both calls and a text preamble. */
+  calledTools?: true;
 }
 
 export interface ReplayProxy {
@@ -133,32 +135,28 @@ export function responseModel(body: Buffer, contentType: string | null): string 
  * The text a chat completion's reply carries: the JSON body's first message's, or an event stream's deltas joined.
  * Null when it carries none (a tool call alone) or does not parse.
  */
-export function responseText(body: Buffer, contentType: string | null): string | null {
+function responseChoice(body: Buffer, contentType: string | null): Pick<ForwardedExchange, 'reply' | 'calledTools'> {
   const text = body.toString('utf8');
-  if ((contentType ?? '').includes('text/event-stream')) {
-    let joined = '';
-    let any = false;
-    for (const line of text.split('\n')) {
-      const data = /^data:\s*(.+)$/.exec(line.trim())?.[1];
-      if (!data || data === '[DONE]') continue;
-      try {
-        const content = (JSON.parse(data) as { choices?: Array<{ delta?: { content?: unknown } }> } | null)?.choices?.[0]?.delta?.content;
-        if (typeof content === 'string') {
-          joined += content;
-          any = true;
-        }
-      } catch {
-        // A chunk that is not JSON carries no text.
-      }
+  const streaming = (contentType ?? '').includes('text/event-stream');
+  const payloads = streaming ? text.split('\n').map((line) => /^data:\s*(.+)$/.exec(line.trim())?.[1]) : [text];
+  let reply: string | null = null;
+  let calledTools = false;
+  for (const payload of payloads) {
+    if (!payload || payload === '[DONE]') continue;
+    try {
+      const choice = JSON.parse(payload)?.choices?.[0];
+      const message = streaming ? choice?.delta : choice?.message;
+      if (typeof message?.content === 'string') reply = (reply ?? '') + message.content;
+      if (choice?.finish_reason === 'tool_calls' || message?.tool_calls?.length) calledTools = true;
+    } catch {
+      // Incomplete events provide no completion data.
     }
-    return any ? joined : null;
   }
-  try {
-    const content = (JSON.parse(text) as { choices?: Array<{ message?: { content?: unknown } }> } | null)?.choices?.[0]?.message?.content;
-    return typeof content === 'string' ? content : null;
-  } catch {
-    return null;
-  }
+  return { reply, ...(calledTools ? { calledTools: true } : {}) };
+}
+
+export function responseText(body: Buffer, contentType: string | null): string | null {
+  return responseChoice(body, contentType).reply;
 }
 
 export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApiKey: string }): Promise<ReplayProxy> {
@@ -216,7 +214,7 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
           state.exchanges.push({
             body: sent,
             ok: upstream.ok,
-            reply: upstream.ok ? responseText(forwardedBody, contentType) : null,
+            ...(upstream.ok ? responseChoice(forwardedBody, contentType) : { reply: null }),
           });
           if (state.keep) {
             let request: unknown;
