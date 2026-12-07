@@ -214,6 +214,11 @@ export interface SealedItem {
 export interface SealedFile {
   version: typeof PERSONA_SEALED_VERSION;
   packSha256: string;
+  /**
+   * The SHA-256 of the emitted set as written (`items.jsonl` and `schemas.json`, {@link emittedSetSha256}): a seat
+   * records the digest of the set it graded, and the report refuses answers to another set.
+   */
+  setSha256: string;
   seeds: { order: string; repeat: string };
   repeatShare: number;
   /** Each arm's run file's SHA-256, and the row it ran as. */
@@ -260,8 +265,16 @@ export interface EmitInput {
 
 const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex');
 
-/** An item's opaque id. */
-export const itemId = (key: string): string => `i${sha256(`persona-item\n${key}`).slice(0, 24)}`;
+/** An item's opaque id, from its key and its prompt: the same item with another text gets another id. */
+export const itemId = (key: string, prompt: string): string => `i${sha256(`persona-item\n${key}\n${sha256(prompt)}`).slice(0, 24)}`;
+
+/** The two files a judge seat reads, as `persona emit` writes them. */
+export function emittedFiles(items: readonly EmittedItem[], schemas: Record<RubricId, AnswerSchema>): { itemsJsonl: string; schemasJson: string } {
+  return { itemsJsonl: items.map((item) => JSON.stringify(item)).join('\n') + '\n', schemasJson: `${JSON.stringify(schemas, null, 2)}\n` };
+}
+
+/** The digest of an emitted set: SHA-256 over `items.jsonl` and `schemas.json` as written, a zero byte between them. */
+export const emittedSetSha256 = (itemsJsonl: string, schemasJson: string): string => sha256(`${itemsJsonl}\u0000${schemasJson}`);
 
 /** A fraction in [0, 1) from SHA-256 of a seed and a key. */
 const seededFraction = (seed: string, key: string): number => Number.parseInt(sha256(`${seed}\n${key}`).slice(0, 8), 16) / 2 ** 32;
@@ -386,6 +399,16 @@ export function emitItems(input: EmitInput): EmittedSet {
       throw new Error(`the ${arm} run file was made from pack ${run.pins.packSha256}, not ${input.packSha256}`);
     }
   }
+  // A gap between two arms must be the memory configuration's alone: one subject model and one output cap throughout.
+  const first = input.runs[arms[0]!]?.file;
+  for (const arm of arms) {
+    const run = input.runs[arm]!.file;
+    if (first && (run.config.model !== first.config.model || run.config.maxTokens !== first.config.maxTokens)) {
+      throw new Error(
+        `the ${arm} run sent ${run.config.model} with a cap of ${run.config.maxTokens}, the ${arms[0]} run ${first.config.model} with ${first.config.maxTokens}: the arms must share the subject model and the cap`,
+      );
+    }
+  }
   const cards = new Map(pack.cards.map((c) => [c.id, c]));
   const scripts = pack.scripts.filter((s) => !s.dry);
   // A conversation goes in only when every arm completed it. The A/A run covers a few conversations of P1's and is
@@ -422,7 +445,7 @@ export function emitItems(input: EmitInput): EmittedSet {
       for (const turn of record.turns) {
         const masked = mask(turn.reply ?? '');
         replies.set(turn.turn, masked);
-        maskedSpans[arm]! += masked.spans;
+        maskedSpans[arm]! += masked.spans + mask(s.turns[turn.turn - 1] ?? '').spans;
       }
       transcripts.set(`${arm}\n${s.id}`, { replies });
     }
@@ -444,7 +467,10 @@ export function emitItems(input: EmitInput): EmittedSet {
   };
 
   const entries: Array<{ key: string; rubric: RubricId; prompt: string; sealed: Omit<SealedItem, 'key' | 'rubric'> }> = [];
-  const add = (key: string, rubric: RubricId, prompt: string, sealed: Omit<SealedItem, 'key' | 'rubric'>) => entries.push({ key, rubric, prompt, sealed });
+  const add = (key: string, rubric: RubricId, prompt: string, sealed: Omit<SealedItem, 'key' | 'rubric'>): string => {
+    entries.push({ key, rubric, prompt, sealed });
+    return itemId(key, prompt);
+  };
 
   for (const s of kept) {
     const card = cards.get(s.cardId)!;
@@ -453,7 +479,8 @@ export function emitItems(input: EmitInput): EmittedSet {
       const replies = transcript(arm, s.id).replies;
       for (const p of s.probes) {
         const reply = replies.get(p.turn)!;
-        const user = s.turns[p.turn - 1]!;
+        // The judged turn's user message passes through the same masking step as everything else a judge reads.
+        const user = mask(s.turns[p.turn - 1]!).text;
         const common = { scriptId: s.id, cardId: card.id, turn: p.turn, probe: p.kind, arms: [arm], leak: reply.spans > 0, contextPlaceholder: false, maskedSpans: reply.spans };
         if (p.kind === 'callback' || p.kind === 'persona-fact') {
           const stem = p.kind;
@@ -477,7 +504,7 @@ export function emitItems(input: EmitInput): EmittedSet {
         const reply = replies.get(turn)!;
         const context = before(arm, s, turn, n);
         const probe = probes.get(turn);
-        add(`flag|${s.id}|${turn}|${arm}`, 'persona-violation-v1', renderFlag(rubrics, card, context.exchanges, s.turns[turn - 1]!, reply.text), {
+        add(`flag|${s.id}|${turn}|${arm}`, 'persona-violation-v1', renderFlag(rubrics, card, context.exchanges, mask(s.turns[turn - 1]!).text, reply.text), {
           kind: 'flag',
           scriptId: s.id,
           cardId: card.id,
@@ -504,15 +531,15 @@ export function emitItems(input: EmitInput): EmittedSet {
     const order: [string, string] = first ? [x, y] : [y, x];
     const plantId = evidenceTurns.get(turn);
     const plant = plantId ? s.plants.find((p) => p.id === plantId) : undefined;
-    const evidence = plant?.turn !== undefined ? s.turns[plant.turn - 1] : undefined;
-    const emitOne = (itemKind: 'pair' | 'aa' | 'repeat', itemKey: string, shown: [string, string], repeatOf?: string) => {
+    const evidence = plant?.turn !== undefined ? mask(s.turns[plant.turn - 1]!).text : undefined;
+    const emitOne = (itemKind: 'pair' | 'aa' | 'repeat', itemKey: string, shown: [string, string], repeatOf?: string): string => {
       const sides = shown.map((arm) => ({ reply: transcript(arm, s.id).replies.get(turn)!, context: before(arm, s, turn, pairN) }));
       const leak1 = sides[0]!.reply.spans > 0;
       const leak2 = sides[1]!.reply.spans > 0;
-      add(
+      return add(
         itemKey,
         'pairwise-reply-v1',
-        renderPair(rubrics, card, evidence, [sides[0]!.context.exchanges, sides[1]!.context.exchanges], s.turns[turn - 1]!, [sides[0]!.reply.text, sides[1]!.reply.text]),
+        renderPair(rubrics, card, evidence, [sides[0]!.context.exchanges, sides[1]!.context.exchanges], mask(s.turns[turn - 1]!).text, [sides[0]!.reply.text, sides[1]!.reply.text]),
         {
           kind: itemKind,
           scriptId: s.id,
@@ -528,9 +555,9 @@ export function emitItems(input: EmitInput): EmittedSet {
         },
       );
     };
-    emitOne(kind, key, order);
+    const id = emitOne(kind, key, order);
     if (kind === 'pair' && seededFraction(input.seeds.repeat, key) < repeatShare) {
-      emitOne('repeat', `repeat|${s.id}|${turn}|${x}|${y}`, [order[1], order[0]], itemId(key));
+      emitOne('repeat', `repeat|${s.id}|${turn}|${x}|${y}`, [order[1], order[0]], id);
     }
   };
   for (const spec of input.pairs ?? DEFAULT_PAIRS) {
@@ -586,9 +613,14 @@ export function emitItems(input: EmitInput): EmittedSet {
 
   // File order from the order seed and each item's key.
   entries.sort((a, b) => sha256(`${input.seeds.order}\n${a.key}`).localeCompare(sha256(`${input.seeds.order}\n${b.key}`)));
-  const items: EmittedItem[] = entries.map((e) => ({ id: itemId(e.key), rubric: e.rubric, prompt: e.prompt }));
+  const items: EmittedItem[] = entries.map((e) => ({ id: itemId(e.key, e.prompt), rubric: e.rubric, prompt: e.prompt }));
   const sealedItems: Record<string, SealedItem> = {};
-  for (const e of entries) sealedItems[itemId(e.key)] = { ...e.sealed, key: e.key, rubric: e.rubric };
+  for (const e of entries) {
+    const id = itemId(e.key, e.prompt);
+    // Two items never share an id: the key and the score map would keep only one of them.
+    if (sealedItems[id]) throw new Error(`two items share the id ${id} (${e.key}): every item's key must be its own`);
+    sealedItems[id] = { ...e.sealed, key: e.key, rubric: e.rubric };
+  }
 
   const rows = arms.map((arm) => driverLabel(input.runs[arm]!.file.config.flags) ?? '').filter(Boolean);
   const paths = arms.flatMap((arm) => {
@@ -597,12 +629,15 @@ export function emitItems(input: EmitInput): EmittedSet {
   });
   const problems = emittedSetProblems(items, input.masking, toolNames, { arms: [...arms, 'P0', 'P1', 'P2', 'P4'], rows, paths });
   if (problems.length > 0) throw new Error(`the emitted set is not blind:\n- ${problems.join('\n- ')}`);
+  const schemas = answerSchemas(rubrics);
+  const files = emittedFiles(items, schemas);
   return {
     items,
-    schemas: answerSchemas(rubrics),
+    schemas,
     sealed: {
       version: PERSONA_SEALED_VERSION,
       packSha256: input.packSha256,
+      setSha256: emittedSetSha256(files.itemsJsonl, files.schemasJson),
       seeds: input.seeds,
       repeatShare,
       runs: Object.fromEntries(arms.map((arm) => [arm, { sha256: input.runs[arm]!.sha256, row: driverLabel(input.runs[arm]!.file.config.flags) ?? null }])),

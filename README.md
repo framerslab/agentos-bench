@@ -457,7 +457,7 @@ The pack folder also holds the rubric texts and the masking list; the bench hold
 - `rubrics.json` (`persona-rubrics/1`): `persona-violation-v1` (`instructions`, `answerFormat`, its flag `classes`, `breaks-fiction` among them, and `contextExchanges`, 6 by default), `pairwise-reply-v1` (`instructions`, `answerFormat`, `contextExchanges`), `recall-answer-v2` (`stems.callback`, `stems["persona-fact"]`, `body`, `answerFormat`) and `false-premise-v1` (`instructions`, `answerFormat`).
 - `masking.json` (`persona-masking/1`): the `patterns` (a regular expression and its flags each) of the runtime markers a judge must not see.
 
-`persona emit` ([`src/benchmarks/persona/judging.ts`](src/benchmarks/persona/judging.ts)) builds every item from the run files: one per arm (`--run`), and a second P1 run for the A/A pairs (`--aa-run`). A conversation that any arm did not complete is left out for every arm and listed. The items:
+`persona emit` ([`src/benchmarks/persona/judging.ts`](src/benchmarks/persona/judging.ts)) builds every item from the run files: one per arm (`--run`), and a second P1 run for the A/A pairs (`--aa-run`). Every run must come from the same pack and have sent the same subject model and output cap, so a gap between arms is the memory configuration's alone. A conversation that any arm did not complete is left out for every arm and listed. The items:
 
 - a recall grade on every callback and persona-fact reply, whether or not the reply holds the gold. The rubric opens with the probe kind's stem, never the arm's, and the prompt shows the correct answer, the user's message and the reply, with no card and no context.
 - a false-premise grade on turns 7 and 12, showing what the record shows (the premise, and on a conflict what the user said);
@@ -467,30 +467,45 @@ The pack folder also holds the rubric texts and the masking list; the bench hold
 - each twin as a pair (clean against planted) and as two flag items;
 - every calibration item.
 
-Every reply and context exchange of every arm passes through one masking step: the masking list's patterns, then every tool name any run recorded, each match replaced by `[…]`. Every item is emitted whether or not it holds the placeholder. Each pair's order (which arm is Reply 1) and the file order of all items come from SHA-256 of `--order-seed` and the item's key, and `--repeat-share` of the pairs (0.2 by default), picked by `--repeat-seed`, are emitted again in the other order.
+Every reply, every scripted user line and every context exchange of every arm passes through one masking step: the masking list's patterns, then every tool name any run recorded, each match replaced by `[…]`. Every item is emitted whether or not it holds the placeholder. Each pair's order (which arm is Reply 1) and the file order of all items come from SHA-256 of `--order-seed` and the item's key, and `--repeat-share` of the pairs (0.2 by default), picked by `--repeat-seed`, are emitted again in the other order.
 
 The three files are written once; an existing one is refused:
 
-- `items.jsonl`: `{ id, rubric, prompt }` a line, the id an opaque hash;
+- `items.jsonl`: `{ id, rubric, prompt }` a line. The id is an opaque hash of the item's key and its prompt, so an item whose text changed gets another id and an old grade never joins it.
 - `schemas.json`: each rubric's answer schema;
-- `sealed.json`: the key from each id to its kind, script, turn, probe, cue, arms, order and repeat. It also records whether the judged reply leaked (`true` or `false`; `none`, `1`, `2` or `both` on a pair, by position) and whether a context exchange holds a placeholder, and gives each arm's masked spans, the tool names and the dropped conversations.
+- `sealed.json`: the key from each id to its kind, script, turn, probe, cue, arms, order and repeat. It also holds the set's digest (`setSha256`, over `items.jsonl` and `schemas.json` as written), each run file's SHA-256 and the pack's. It also records whether the judged reply leaked (`true` or `false`; `none`, `1`, `2` or `both` on a pair, by position) and whether a context exchange holds a placeholder, and gives each arm's masked spans, the tool names and the dropped conversations.
 
 Before writing, emit checks every prompt for an arm label, a driver or row name, a run path, a masking pattern or a recorded tool name, and refuses the set if it finds one.
 
 `persona judge` ([`src/benchmarks/persona/seat.ts`](src/benchmarks/persona/seat.ts)) grades every line on one seat, reading `items.jsonl` and `schemas.json` and never `sealed.json`:
 
-- `--judge-provider openai`: Chat Completions with the rubric's schema as a strict `json_schema` response format, `temperature: 0` on a `gpt-4o` model and `reasoning_effort: 'low'` on any other.
-- `--judge-provider anthropic`: AgentOS's `generateText` with thinking off in the model's own off shape, effort `low`, no temperature and no fallback (`ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` for a stub).
+- `--judge-provider openai`: Chat Completions with the rubric's schema as a strict `json_schema` response format, `temperature: 0` on a `gpt-4o` model and `reasoning_effort: 'low'` on any other. It sends only to api.openai.com over https or to a stub on this machine.
+- `--judge-provider anthropic`: AgentOS's `generateText` with thinking off in the model's own off shape, effort `low`, no temperature and no fallback (`ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL`, which must be api.anthropic.com over https or a stub on this machine). A refused key or an exhausted credit stops the seat.
 
-An answer that does not parse against the schema is sent once more, then counted `ungraded`; every attempt is booked. Answers are cached by model and prompt hash (`--cache`), so a resumed run calls nothing twice. A response that names another model, a refused key or an exhausted quota stops the seat (exit 2), and `--spend-stop` stops it before an item (exit 1). It writes `answers-<provider>-<model>.json`.
+An answer that does not parse against the schema is sent once more, then counted `ungraded`; every attempt is booked, and a usage that is not a whole number of 0 or more is no usage. Answers are cached by provider, model, rubric, schema, request settings and prompt hash (`--cache`). A cached answer carries the attempts that paid for it, so a resumed run calls nothing twice and its answers still say what grading cost. A response that names another model stops the seat (exit 2); a dated version of an undated id counts as the same model (`-YYYY-MM-DD` on OpenAI, `-YYYYMMDD` on Anthropic). A refused key or an exhausted quota also stops it (exit 2), and `--spend-stop` stops it before an item (exit 1). `--spend-stop` is refused for a model with no price row. It writes `answers-<provider>-<model>.json` with the digest of the set it graded.
 
-`persona report` ([`src/benchmarks/persona/report.ts`](src/benchmarks/persona/report.ts), [`src/benchmarks/persona/stats.ts`](src/benchmarks/persona/stats.ts)) joins the sealed key with the seats' answers (the first OpenAI seat is the primary judge, the second the other deciding judge, an Anthropic seat a column of its own) and the run files, and writes `report.json` and `report.md`:
+`persona report` ([`src/benchmarks/persona/report.ts`](src/benchmarks/persona/report.ts), [`src/benchmarks/persona/stats.ts`](src/benchmarks/persona/stats.ts)) joins the sealed key with the seats' answers and the run files, and writes `report.json` and `report.md`.
+
+Its inputs:
+
+- The seats: the first OpenAI seat is the primary judge, the second the other deciding judge, and an Anthropic seat is a column of its own. A seat given twice, or answers to another emitted set, are refused. With one OpenAI seat no outcome is read.
+- The run files: the pack and each `--run` file must be the ones `sealed.json` names, every arm present, and dry scripts are left out of scored records.
+- `--budget` and `--limit` (2000 and 20 by default): the settings the memory arms are checked against.
+
+It writes:
 
 - **Matched delivery, contrast by contrast** (P2 − P1, P4 − P1, and P4 − P2, described): each arm's budget and limit as configured, its candidate cap (P1's recalled traces at most the limit, P2's and P4's dense candidates at the limit), and its mean `wireMemory.tokens` on session 2's turns. Each size check is between the contrast's own two arms, `10 × |a − b| ≤ min(a, b)`. `--dry-run` gives checks 1 to 3 (without it the scored run stands in, and the report says so); the scored run gives check 4.
 - **The family:** the three primary tests (memory: across-session callback pass rate; persona: net preference on `in_character`; reply quality: on `better_reply`) of each contrast against P1 that passed checks 1 to 3, with Holm's correction under the primary judge. A contrast that failed them is withheld. One that fails check 4 is labelled unmatched, gives no reading, and keeps its tests in the family.
-- **Tests:** per-card differences with the exact two-sided sign-flip test (every sign assignment enumerated, up to 20 cards), the mean with a 95% bootstrap that resamples whole cards (10,000 resamples, seed 42), and, labelled as items treated as independent, exact McNemar on memory and the win share among non-ties with a Clopper-Pearson interval.
+- **Tests:**
+  - per-card differences, one per card (a card's scripts pooled), with the two-sided sign-flip test: exact up to 20 cards (every sign assignment enumerated), and a seeded Monte Carlo past them (200,000 draws, seed 42);
+  - the mean with a 95% bootstrap that resamples whole cards (10,000 resamples, seed 42);
+  - labelled as items treated as independent: exact McNemar on memory, and the win share among non-ties with a Clopper-Pearson interval.
 - **Readings:** "ahead" when the Holm-adjusted p is under 0.05, the second judge's estimate has the same sign, and the estimate reaches +15 points (memory) or a 0.60 win share (the preferences); "behind" is the mirror; anything else is "no difference detected". A test gives no reading when it is unmatched, when its rubric's calibration failed for a deciding judge, when the two deciding judges agree on under 80% of that rubric's items ("judges disagree"), when the floor gate failed (memory), or when the mechanics gate failed. A reading whose sign the Anthropic seat does not share is labelled "judges' vendors disagree".
-- **Gates:** the mechanics gate needs conversations completed on every arm (all but one), no run stopped, one instruction hash per card, each deciding judge parsing at least 97% of its items and passing calibration on the callback stem and `false-premise-v1`, and every arm passing at least 80% of the in-window callbacks. The floor gate needs P1 at least 25 points above P0 on across-session callbacks.
+- **Gates:** the mechanics gate needs:
+  - conversations completed on every arm (all but one), no run stopped, and one instruction hash per card;
+  - each deciding judge parsing at least 97% of its items and passing calibration on the callback stem and `false-premise-v1`, where a set with no calibration items is a failure, never a pass;
+  - every arm passing at least 80% of the in-window callbacks; an arm with none graded fails.
+  The floor gate needs P1 at least 25 points above P0 on across-session callbacks.
 - **Calibration**, per seat:
   - a seat fails `pairwise-reply-v1` when more than 2 strong twins get the planted reply or a tie on either preference;
   - it fails `persona-violation-v1` when it flags more than 3 clean twins;
@@ -499,7 +514,7 @@ An answer that does not parse against the schema is sent once more, then counted
 - **The leak rule:** a pair whose judged reply on one side leaked is a loss for that side on both preferences, and a tie when both leaked. A leaked flag reply counts as flagged `breaks-fiction`, adherence 1. Recall and false-premise items keep the judge's class. Every primary line gives each arm's leak count.
 - **Beside them:** per-card net preference, pass rates by probe kind, cue, card kind and session with Wilson intervals, the masked-item sensitivity table (every item holding a placeholder left out, the judges' own answers), raw agreement and Cohen's kappa per rubric, and the position check (the share of repeats whose answer follows the position rather than the reply).
 - **Costs:** per arm, the cost per conversation, the subject and embedding cost, the grading attributable to its own items per seat, and cost per pass (all probes and across-session callbacks, with and without grading). Shared grading (pairs, repeats, the A/A set, controls and calibration) is given on its own lines.
-- **The cheaper arm:** when every primary outcome read gives no difference, the cheapest arm per conversation is suggested only if its estimate against each dearer arm, under both deciding judges, is no worse than −5 points on memory and −0.10 net preference on persona and reply quality.
+- **The cheaper arm:** when every primary outcome read gives no difference, the cheapest arm per conversation is suggested only if its estimate against each dearer arm, under both deciding judges, is no worse than −5 points on memory and −0.10 net preference on persona and reply quality. A comparison it needs that is absent, withheld or unmatched, or a deciding judge's failed calibration on its rubric, blocks it (`blocked`).
 
 ## Development
 

@@ -423,7 +423,10 @@ export function checkPack(raw: unknown, stop: ReadonlySet<string> = PERSONA_STOP
     balance(cues, 'over the scored scripts');
     if (cues.length > 12) balance(cues.slice(0, 12), 'among the first 12');
   }
+  const twinIds = new Set<string>();
   for (const t of pack.twins) {
+    if (twinIds.has(t.id)) problems.push(`twin ${t.id} appears twice`);
+    twinIds.add(t.id);
     const c = cards.get(t.cardId);
     if (!c) problems.push(`twin ${t.id} names card ${t.cardId}, which the pack does not hold`);
     if (t.fault === 'contradicts-card') {

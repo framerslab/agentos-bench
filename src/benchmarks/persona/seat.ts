@@ -20,6 +20,7 @@ import path from 'node:path';
 import type { CostTracker } from '../../core/CostTracker.js';
 import { SetupFaultError } from '../../core/setupFault.js';
 import { isDatedSnapshot } from '../../core/snapshots.js';
+import { gmiUpstreamProblem } from '../../drivers/upstream.js';
 import { answerProblem, type AnswerSchema, type EmittedItem, type RubricId } from './judging.js';
 
 export const PERSONA_ANSWERS_VERSION = 'persona-answers/1';
@@ -56,7 +57,7 @@ export interface JudgeAnswer {
   /** The parsed answer; null when the item is ungraded. */
   answer: Record<string, unknown> | null;
   ungraded: boolean;
-  /** Taken from the cache: no call was made this run. */
+  /** Taken from the cache: no call was made this run, and `attempts` are the ones that paid for it then. */
   cached: boolean;
   attempts: JudgeAttempt[];
 }
@@ -65,7 +66,10 @@ export interface JudgeAnswer {
 export interface JudgeRun {
   version: typeof PERSONA_ANSWERS_VERSION;
   seat: JudgeSeat;
+  /** The digest of the emitted set the seat graded (`sealed.json`'s `setSha256`); the report refuses another. */
+  setSha256: string;
   answers: JudgeAnswer[];
+  /** This invocation's spend: a cached answer's earlier attempts are in its `attempts`, never counted here again. */
   costs: { usd: number; attempts: number; calls: number; cachedItems: number };
   stopped: null | { reason: 'spend-stop' | 'model' | 'setup-fault'; message: string; before?: string };
 }
@@ -78,11 +82,36 @@ export function openaiSeatSettings(model: string): { temperature: 0 } | { reason
   return /^gpt-4o(-|$)/.test(model) ? { temperature: 0 } : { reasoning_effort: 'low' };
 }
 
-/** Whether a response's model is the seat's: the same id, or a dated snapshot of an undated one. */
-export function sameJudgeModel(requested: string, returned: string | null): boolean {
+/**
+ * Whether a response's model is the seat's: the same id, or, for an undated id, a dated version of it: OpenAI's
+ * `-YYYY-MM-DD` snapshot, or Anthropic's compact `-YYYYMMDD`.
+ */
+export function sameJudgeModel(requested: string, returned: string | null, provider: JudgeSeat['provider'] = 'openai'): boolean {
   if (returned === null) return false;
   if (returned === requested) return true;
-  return !isDatedSnapshot(requested) && returned.startsWith(`${requested}-`) && isDatedSnapshot(returned);
+  if (!returned.startsWith(`${requested}-`)) return false;
+  const suffix = returned.slice(requested.length + 1);
+  if (provider === 'anthropic') return /^\d{8}$/.test(suffix) && !/-\d{8}$/.test(requested);
+  return !isDatedSnapshot(requested) && isDatedSnapshot(returned);
+}
+
+/** A usage count: a whole number of 0 or more, else null. */
+const count = (value: unknown): number | null => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null);
+
+/** Why a seat's endpoint cannot take the key and the prompts: only the vendor's own host over https, or this machine. */
+export function seatEndpointProblem(provider: JudgeSeat['provider'], baseUrl: string): string | null {
+  if (provider === 'openai') return gmiUpstreamProblem(baseUrl, false);
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return `ANTHROPIC_BASE_URL '${baseUrl}' is not a URL`;
+  }
+  if (/[?#]/.test(baseUrl)) return `ANTHROPIC_BASE_URL must not carry a query or a fragment, got '${baseUrl}'`;
+  const host = url.hostname.toLowerCase();
+  if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]') return null;
+  if (host !== 'api.anthropic.com') return `ANTHROPIC_BASE_URL points at ${host}: a judge seat sends only to api.anthropic.com or to a stub on this machine`;
+  return url.protocol === 'https:' ? null : `ANTHROPIC_BASE_URL must reach api.anthropic.com over https, got '${baseUrl}'`;
 }
 
 /** The answer object a reply's text holds: the whole text as JSON, else its first `{...}` span; undefined if none. */
@@ -108,6 +137,9 @@ export function seatCaller(seat: JudgeSeat, env: NodeJS.ProcessEnv = process.env
     const key = env.OPENAI_API_KEY?.trim();
     if (!key) throw new SetupFaultError('--judge-provider openai: OPENAI_API_KEY is not set');
     const base = (env.OPENAI_BASE_URL?.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
+    // The key and the blind prompts go only to OpenAI over https, or to a stub on this machine.
+    const endpoint = seatEndpointProblem('openai', base);
+    if (endpoint) throw new SetupFaultError(`--judge-provider openai: ${endpoint}`);
     return async (prompt, rubric, schema) => {
       const response = await fetch(`${base}/chat/completions`, {
         method: 'POST',
@@ -137,45 +169,79 @@ export function seatCaller(seat: JudgeSeat, env: NodeJS.ProcessEnv = process.env
       return {
         text: body?.choices?.[0]?.message?.content ?? '',
         model: body?.model ?? null,
-        promptTokens: body?.usage?.prompt_tokens ?? null,
-        completionTokens: body?.usage?.completion_tokens ?? null,
+        promptTokens: count(body?.usage?.prompt_tokens),
+        completionTokens: count(body?.usage?.completion_tokens),
       };
     };
   }
   const key = env.ANTHROPIC_API_KEY?.trim();
   if (!key) throw new SetupFaultError('--judge-provider anthropic: ANTHROPIC_API_KEY is not set');
   const baseUrl = env.ANTHROPIC_BASE_URL?.trim() || undefined;
+  if (baseUrl) {
+    const endpoint = seatEndpointProblem('anthropic', baseUrl);
+    if (endpoint) throw new SetupFaultError(`--judge-provider anthropic: ${endpoint}`);
+  }
   return async (prompt) => {
     const { generateText } = await import('@framers/agentos');
-    const result = await generateText({
-      provider: 'anthropic',
-      model: seat.model,
-      prompt,
-      apiKey: key,
-      ...(baseUrl ? { baseUrl } : {}),
-      // Thinking off in the model's own off shape, effort low, no temperature; no fallback to another provider.
-      thinking: false,
-      effort: 'low',
-      maxAttempts: 1,
-      fallbackProviders: [],
-    } as Parameters<typeof generateText>[0]);
-    const usage = result.usage as { promptTokens?: number; completionTokens?: number } | undefined;
+    let result: Awaited<ReturnType<typeof generateText>>;
+    try {
+      result = await generateText({
+        provider: 'anthropic',
+        model: seat.model,
+        prompt,
+        apiKey: key,
+        ...(baseUrl ? { baseUrl } : {}),
+        // Thinking off in the model's own off shape, effort low, no temperature; no fallback to another provider.
+        thinking: false,
+        effort: 'low',
+        maxAttempts: 1,
+        fallbackProviders: [],
+      } as Parameters<typeof generateText>[0]);
+    } catch (error: unknown) {
+      // A refused key, a forbidden organisation or an exhausted credit stops the seat, as on OpenAI: every later item
+      // would meet it. The provider's status may sit on the error or on what it wraps.
+      let status: number | undefined;
+      let kind = '';
+      const messages: string[] = [];
+      for (let e: unknown = error, depth = 0; e && depth < 4; e = (e as { cause?: unknown }).cause, depth += 1) {
+        const x = e as { httpStatus?: unknown; status?: unknown; anthropicErrorType?: unknown; message?: unknown };
+        status ??= typeof x.httpStatus === 'number' ? x.httpStatus : typeof x.status === 'number' ? x.status : undefined;
+        if (!kind && typeof x.anthropicErrorType === 'string') kind = x.anthropicErrorType;
+        if (typeof x.message === 'string') messages.push(x.message);
+      }
+      const refused =
+        status === 401 || status === 403 || kind === 'authentication_error' || kind === 'permission_error' ||
+        messages.some((m) => /credit balance is too low|invalid x-api-key|authentication_error/i.test(m));
+      if (refused) throw new SetupFaultError(`the judge provider refused the call (${status !== undefined ? `HTTP ${status}` : kind || 'refused'})`);
+      throw error;
+    }
+    const usage = result.usage as { promptTokens?: unknown; completionTokens?: unknown } | undefined;
     // The model the provider reported, else the one the run resolved: a fallback to another model is a model change.
     const returned = result.responseModel ?? result.model ?? null;
-    return { text: result.text ?? '', model: returned, promptTokens: usage?.promptTokens ?? null, completionTokens: usage?.completionTokens ?? null };
+    return { text: result.text ?? '', model: returned, promptTokens: count(usage?.promptTokens), completionTokens: count(usage?.completionTokens) };
   };
 }
 
 const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex');
 
-/** The cache file of an item's answer on a model: by the model and the prompt's hash. */
-export function cacheFileOf(cacheDir: string, model: string, prompt: string): string {
-  return path.join(cacheDir, `${sha256(`${model}\n${sha256(prompt)}`)}.json`);
+/** The cache's version: part of every key, so a change to what a cached answer means never reads an older one. */
+export const JUDGE_CACHE_VERSION = 'persona-judge-cache/1';
+
+/**
+ * The cache file of an item's answer: by the provider, the model, the rubric, its answer schema, the request
+ * settings the seat sends and the prompt's hash. A grade is reused only for the same call.
+ */
+export function cacheFileOf(cacheDir: string, seat: JudgeSeat, rubric: RubricId, schema: AnswerSchema, prompt: string): string {
+  const settings = seat.provider === 'openai' ? openaiSeatSettings(seat.model) : { thinking: false, effort: 'low' };
+  const key = JSON.stringify({ v: JUDGE_CACHE_VERSION, provider: seat.provider, model: seat.model, rubric, schema, settings, prompt: sha256(prompt) });
+  return path.join(cacheDir, `${sha256(key)}.json`);
 }
 
 /** What `judgeItems` is given beside the items. */
 export interface JudgeOptions {
   seat: JudgeSeat;
+  /** The digest of the emitted set (`emittedSetSha256` over the two files read). */
+  setSha256: string;
   call: SeatCall;
   schemas: Record<RubricId, AnswerSchema>;
   costTracker: CostTracker;
@@ -195,6 +261,7 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
   const run: JudgeRun = {
     version: PERSONA_ANSWERS_VERSION,
     seat: o.seat,
+    setSha256: o.setSha256,
     answers: [],
     costs: { usd: 0, attempts: 0, calls: 0, cachedItems: 0 },
     stopped: null,
@@ -202,13 +269,14 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
   for (const item of items) {
     const schema = o.schemas[item.rubric];
     if (!schema) throw new Error(`item ${item.id}: no answer schema for rubric ${item.rubric}`);
-    const cacheFile = cacheFileOf(o.cacheDir, o.seat.model, item.prompt);
+    const cacheFile = cacheFileOf(o.cacheDir, o.seat, item.rubric, schema, item.prompt);
     const cached = await fs
       .readFile(cacheFile, 'utf8')
-      .then((raw) => JSON.parse(raw) as { answer: Record<string, unknown> })
+      .then((raw) => JSON.parse(raw) as { answer: Record<string, unknown>; attempts?: JudgeAttempt[] })
       .catch(() => undefined);
     if (cached && answerProblem(cached.answer, schema) === null) {
-      run.answers.push({ id: item.id, rubric: item.rubric, model: o.seat.model, answer: cached.answer, ungraded: false, cached: true, attempts: [] });
+      // The attempts that paid for the answer come with it, so a resumed run's answers still say what grading cost.
+      run.answers.push({ id: item.id, rubric: item.rubric, model: o.seat.model, answer: cached.answer, ungraded: false, cached: true, attempts: cached.attempts ?? [] });
       run.costs.cachedItems += 1;
       continue;
     }
@@ -247,14 +315,18 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
       answer.attempts.push({ ok: true, parsed: problem === null, promptTokens: reply.promptTokens, completionTokens: reply.completionTokens, usd });
       run.costs.attempts += 1;
       run.costs.usd += usd;
-      if (!sameJudgeModel(o.seat.model, reply.model)) {
+      if (!sameJudgeModel(o.seat.model, reply.model, o.seat.provider)) {
         run.stopped = { reason: 'model', message: `the judge response names ${reply.model ?? 'no model'}; the seat is ${o.seat.model}`, before: item.id };
         return run;
       }
       if (problem === null) {
         answer.answer = parsed as Record<string, unknown>;
         answer.ungraded = false;
-        await fs.writeFile(cacheFile, `${JSON.stringify({ model: o.seat.model, rubric: item.rubric, answer: answer.answer })}\n`, 'utf8');
+        await fs.writeFile(
+          cacheFile,
+          `${JSON.stringify({ v: JUDGE_CACHE_VERSION, seat: o.seat, returnedModel: reply.model, rubric: item.rubric, answer: answer.answer, attempts: answer.attempts })}\n`,
+          'utf8',
+        );
         break;
       }
     }

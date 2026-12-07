@@ -9,12 +9,12 @@ import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Command } from 'commander';
-import { CostTracker } from '../../core/CostTracker.js';
+import { CostTracker, hasModelPrice } from '../../core/CostTracker.js';
 import { SetupFaultError } from '../../core/setupFault.js';
 import { gmiUpstreamBaseUrl, gmiUpstreamProblem } from '../../drivers/upstream.js';
 import { checkPack, packSha256, personaPackSchema } from './pack.js';
 import { addFirstPass, parsePersonaArm, personaRunFileName, personaRunHeader, runPersona, type PersonaArm, type PersonaRunFile, type PersonaRunRequest } from './run.js';
-import { AA_ARM, emitItems, maskingSchema, rubricsSchema, type AnswerSchema, type EmittedItem, type RubricId, type SealedFile } from './judging.js';
+import { AA_ARM, emitItems, emittedFiles, emittedSetSha256, maskingSchema, rubricsSchema, type AnswerSchema, type EmittedItem, type RubricId, type SealedFile } from './judging.js';
 import { judgeItems, seatCaller, type JudgeRun } from './seat.js';
 import { armRecordsOf, buildReport, reportMarkdown, type ArmRecords } from './report.js';
 import { createHash } from 'node:crypto';
@@ -77,7 +77,7 @@ async function readJson(file: string, flag: string): Promise<{ bytes: Buffer; va
 }
 
 /** Reads `items.jsonl` and `schemas.json` from an items folder: never `sealed.json`. */
-export async function readItems(dir: string): Promise<{ items: EmittedItem[]; schemas: Record<RubricId, unknown> } | { error: string }> {
+export async function readItems(dir: string): Promise<{ items: EmittedItem[]; schemas: Record<RubricId, unknown>; setSha256: string } | { error: string }> {
   let lines: string;
   try {
     lines = await fs.readFile(path.join(dir, 'items.jsonl'), 'utf8');
@@ -87,7 +87,7 @@ export async function readItems(dir: string): Promise<{ items: EmittedItem[]; sc
   const schemas = await readJson(path.join(dir, 'schemas.json'), '--items');
   if ('error' in schemas) return schemas;
   const items = lines.split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line) as EmittedItem);
-  return { items, schemas: schemas.value as Record<RubricId, unknown> };
+  return { items, schemas: schemas.value as Record<RubricId, unknown>, setSha256: emittedSetSha256(lines, schemas.bytes.toString('utf8')) };
 }
 
 /** Adds the `persona` commands to the program. */
@@ -266,8 +266,10 @@ export function registerPersonaCommands(program: Command): void {
       } catch (error) {
         return refuse(error instanceof Error ? error.message : String(error));
       }
-      await fs.writeFile(path.join(opts.out, 'items.jsonl'), set.items.map((item) => JSON.stringify(item)).join('\n') + '\n', { encoding: 'utf8', flag: 'wx' });
-      await fs.writeFile(path.join(opts.out, 'schemas.json'), `${JSON.stringify(set.schemas, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+      // The bytes the set's digest (sealed.json's setSha256) was taken over.
+      const files = emittedFiles(set.items, set.schemas);
+      await fs.writeFile(path.join(opts.out, 'items.jsonl'), files.itemsJsonl, { encoding: 'utf8', flag: 'wx' });
+      await fs.writeFile(path.join(opts.out, 'schemas.json'), files.schemasJson, { encoding: 'utf8', flag: 'wx' });
       await fs.writeFile(path.join(opts.out, 'sealed.json'), `${JSON.stringify(set.sealed, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
       console.log(`[persona] emitted ${set.items.length} items; ${set.sealed.dropped.length} conversations left out; masked spans ${JSON.stringify(set.sealed.maskedSpans)}; ${opts.out}`);
     });
@@ -287,6 +289,10 @@ export function registerPersonaCommands(program: Command): void {
     .action(async (opts: { items: string; judgeProvider: 'openai' | 'anthropic'; judgeModel: string; cache?: string; spendStop?: number; out: string }) => {
       const read = await readItems(opts.items);
       if ('error' in read) return refuse(read.error);
+      // A spend stop counts booked dollars: a model the tracker cannot price would book 0 and never reach it.
+      if (opts.spendStop !== undefined && !hasModelPrice(opts.judgeModel)) {
+        return refuse(`--spend-stop: there is no price for ${opts.judgeModel}, so its spend could not reach the stop`);
+      }
       let call: ReturnType<typeof seatCaller>;
       try {
         call = seatCaller({ provider: opts.judgeProvider, model: opts.judgeModel });
@@ -296,6 +302,7 @@ export function registerPersonaCommands(program: Command): void {
       await fs.mkdir(opts.out, { recursive: true });
       const run: JudgeRun = await judgeItems(read.items, {
         seat: { provider: opts.judgeProvider, model: opts.judgeModel },
+        setSha256: read.setSha256,
         call,
         schemas: read.schemas as Record<RubricId, AnswerSchema>,
         costTracker: new CostTracker(),
@@ -320,12 +327,20 @@ export function registerPersonaCommands(program: Command): void {
     .requiredOption('--answers <files...>', 'The seats\' answers files: the primary OpenAI seat first, then the second, and the Anthropic seat')
     .requiredOption('--run <files...>', 'The scored run file of each arm')
     .option('--dry-run <files...>', 'The dry run file of each arm, for matched-delivery checks 1 to 3')
+    .option('--budget <tokens>', 'The budget every memory arm ran at (2000 by default)', positiveInteger('--budget'))
+    .option('--limit <n>', 'The recall limit every memory arm ran at (20 by default)', positiveInteger('--limit'))
     .requiredOption('--out <dir>', 'The folder report.json and report.md are written to')
-    .action(async (opts: { pack: string; sealed: string; answers: string[]; run: string[]; dryRun?: string[]; out: string }) => {
+    .action(async (opts: { pack: string; sealed: string; answers: string[]; run: string[]; dryRun?: string[]; budget?: number; limit?: number; out: string }) => {
       const read = await readPack(opts.pack);
       if ('error' in read) return refuse(read.error);
       const sealed = await readJson(opts.sealed, '--sealed');
       if ('error' in sealed) return refuse(sealed.error);
+      const key = sealed.value as SealedFile;
+      if (key.packSha256 !== packSha256(read.bytes)) return refuse(`--pack ${opts.pack}: its SHA-256 is not the one sealed.json was emitted from`);
+      const pack = personaPackSchema.parse(read.raw);
+      const expect = { budget: opts.budget ?? 2000, limit: opts.limit ?? 20 };
+      const scoredScripts = new Set(pack.scripts.filter((s) => !s.dry).map((s) => s.id));
+      const dryScripts = new Set(pack.scripts.filter((s) => s.dry).map((s) => s.id));
       const seats: JudgeRun[] = [];
       for (const file of opts.answers) {
         const answers = await readJson(file, '--answers');
@@ -337,18 +352,32 @@ export function registerPersonaCommands(program: Command): void {
         const run = await readJson(file, '--run');
         if ('error' in run) return refuse(run.error);
         const value = run.value as PersonaRunFile;
-        records.scored[value.arm] = armRecordsOf(value);
+        // The run whose replies the seats graded: its bytes' SHA-256 is the one sealed.json names for the arm.
+        const named = key.runs[value.arm];
+        if (!named) return refuse(`--run ${file}: sealed.json has no ${value.arm} run`);
+        if (named.sha256 !== createHash('sha256').update(run.bytes).digest('hex')) return refuse(`--run ${file}: not the ${value.arm} run sealed.json was emitted from`);
+        if (records.scored[value.arm]) return refuse(`--run ${file}: a second run file for ${value.arm}`);
+        records.scored[value.arm] = armRecordsOf(value, expect, scoredScripts);
       }
+      const missing = Object.keys(key.runs).filter((arm) => arm !== AA_ARM && !records.scored[arm]);
+      if (missing.length > 0) return refuse(`--run: no run file for ${missing.join(', ')}, which sealed.json was emitted from`);
       if (opts.dryRun) {
         records.dry = {};
         for (const file of opts.dryRun) {
           const run = await readJson(file, '--dry-run');
           if ('error' in run) return refuse(run.error);
           const value = run.value as PersonaRunFile;
-          records.dry[value.arm] = armRecordsOf(value).delivery;
+          // A dry run file holds the dry scripts; one with none of them is read whole.
+          const holdsDry = value.conversations.some((c) => dryScripts.has(c.scriptId));
+          records.dry[value.arm] = armRecordsOf(value, expect, holdsDry ? dryScripts : undefined).delivery;
         }
       }
-      const report = buildReport({ pack: personaPackSchema.parse(read.raw), sealed: sealed.value as SealedFile, seats, records });
+      let report: ReturnType<typeof buildReport>;
+      try {
+        report = buildReport({ pack, sealed: key, seats, records });
+      } catch (error) {
+        return refuse(error instanceof Error ? error.message : String(error));
+      }
       await fs.mkdir(opts.out, { recursive: true });
       await fs.writeFile(path.join(opts.out, 'report.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
       await fs.writeFile(path.join(opts.out, 'report.md'), reportMarkdown(report), 'utf8');

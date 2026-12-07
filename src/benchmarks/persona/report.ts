@@ -30,7 +30,7 @@ import {
   exactMcNemarPValue,
   holmAdjust,
   mean,
-  signFlipPValue,
+  signFlipTest,
   wilson,
   type ProportionInterval,
 } from './stats.js';
@@ -95,8 +95,14 @@ export interface ArmRecords {
 const sessionTwo = (turn: { session: number }) => turn.session >= 2;
 
 /** One arm's delivery, mechanics and costs, read from its run file at the registered budget and limit. */
-export function armRecordsOf(run: PersonaRunFile, expect: { budget: number; limit: number } = { budget: 2000, limit: 20 }) {
-  const lastTries = run.conversations.filter((c) => c.completed).map((c) => c.tries[c.tries.length - 1]!);
+export function armRecordsOf(
+  run: PersonaRunFile,
+  expect: { budget: number; limit: number } = { budget: 2000, limit: 20 },
+  scripts?: ReadonlySet<string>,
+) {
+  // Only the conversations asked for: a dry script's sizes never decide a scored check, nor a scored one a dry check.
+  const conversations = run.conversations.filter((c) => !scripts || scripts.has(c.scriptId));
+  const lastTries = conversations.filter((c) => c.completed).map((c) => c.tries[c.tries.length - 1]!);
   const turns = lastTries.flatMap((t) => t.turns.filter(sessionTwo));
   const tokens = turns.map((t) => t.wireMemory.tokens);
   const recalled = turns.map((t) => t.candidates?.recalled ?? 0);
@@ -112,13 +118,13 @@ export function armRecordsOf(run: PersonaRunFile, expect: { budget: number; limi
     meanTokens: tokens.length > 0 ? mean(tokens) : null,
   };
   const mechanics: ArmMechanics = {
-    completed: run.conversations.filter((c) => c.completed).length,
-    conversations: run.conversations.length,
+    completed: conversations.filter((c) => c.completed).length,
+    conversations: conversations.length,
     stopped: run.stopped !== null,
     instructions: { ...run.instructions },
   };
   const costs: ArmCosts = {
-    perConversationUsd: run.conversations.map((c) => c.tries.reduce((sum, t) => sum + t.bookedUsd + t.embeddingUsd, 0)),
+    perConversationUsd: conversations.map((c) => c.tries.reduce((sum, t) => sum + t.bookedUsd + t.embeddingUsd, 0)),
     subjectUsd: run.costs.readerUsd,
     embeddingUsd: run.costs.embeddingUsd,
   };
@@ -155,6 +161,8 @@ export interface ContrastStat {
   differences: number[];
   estimate: number | null;
   p: number | null;
+  /** `exact` up to 20 cards, `monte-carlo` (seeded) past them. */
+  pMethod: 'exact' | 'monte-carlo' | null;
   interval: { lo: number; hi: number } | null;
   /** Memory: the item table (passes by arm) and exact McNemar. Preferences: wins, losses, ties and the win share. */
   items:
@@ -218,7 +226,13 @@ export interface PersonaReport {
     }>;
     shared: Record<string, Record<string, number>>;
   };
-  suggestion: { arm: string; holds: boolean; against: Array<{ arm: string; outcome: Outcome; seat: string; estimate: number | null; holds: boolean }> } | null;
+  suggestion: {
+    arm: string;
+    holds: boolean;
+    /** Comparisons the suggestion needs that the report does not read (absent, withheld, unmatched): any one blocks it. */
+    blocked: string[];
+    against: Array<{ arm: string; outcome: Outcome; seat: string; estimate: number | null; holds: boolean }>;
+  } | null;
 }
 
 /** An item's class or field from an answer, or null. */
@@ -329,7 +343,8 @@ export const armsOf = (contrast: Contrast): [string, string] => contrast.split('
 /** One test of a contrast under one seat, over the cards both arms hold. `raw` reads the judges' own answers on leaked items and leaves out every item that holds a placeholder. */
 function contrastStat(sealed: SealedFile, contrast: Contrast, outcome: Outcome, seat: Seat, raw = false): ContrastStat {
   const [x, y] = armsOf(contrast);
-  const scripts = [...new Set(Object.values(sealed.items).map((i) => i.scriptId).filter((s): s is string => Boolean(s)))].sort();
+  // One difference per card: a card's scripts are pooled, so a card with two conversations counts once.
+  const cards = [...new Set(Object.values(sealed.items).filter((i) => i.scriptId).map((i) => i.cardId).filter((c): c is string => Boolean(c)))].sort();
   const placeholder = (item: SealedItem) => item.leak === true || (typeof item.leak === 'string' && item.leak !== 'none') || item.contextPlaceholder;
   if (outcome === 'memory') {
     const differences: number[] = [];
@@ -337,10 +352,10 @@ function contrastStat(sealed: SealedFile, contrast: Contrast, outcome: Outcome, 
     let xOnly = 0;
     let yOnly = 0;
     let neither = 0;
-    for (const script of scripts) {
+    for (const card of cards) {
       const rateOf = (arm: string) => {
-        const graded = itemsOf(sealed, (i) => acrossSession(i) && i.scriptId === script && i.arms[0] === arm && !(raw && placeholder(i)))
-          .map(([id, item]) => ({ turn: item.turn!, pass: recallPass(seat.answers.get(id)) }))
+        const graded = itemsOf(sealed, (i) => acrossSession(i) && i.cardId === card && i.arms[0] === arm && !(raw && placeholder(i)))
+          .map(([id, item]) => ({ turn: `${item.scriptId}|${item.turn}`, pass: recallPass(seat.answers.get(id)) }))
           .filter((g) => g.pass !== null);
         return graded;
       };
@@ -365,8 +380,8 @@ function contrastStat(sealed: SealedFile, contrast: Contrast, outcome: Outcome, 
   let wins = 0;
   let losses = 0;
   let ties = 0;
-  for (const script of scripts) {
-    const pairs = itemsOf(sealed, (i) => i.kind === 'pair' && i.scriptId === script && i.arms.includes(x) && i.arms.includes(y) && !(raw && placeholder(i)));
+  for (const card of cards) {
+    const pairs = itemsOf(sealed, (i) => i.kind === 'pair' && i.cardId === card && i.arms.includes(x) && i.arms.includes(y) && !(raw && placeholder(i)));
     let net = 0;
     let counted = 0;
     for (const [id, item] of pairs) {
@@ -388,9 +403,10 @@ function contrastStat(sealed: SealedFile, contrast: Contrast, outcome: Outcome, 
 }
 
 function finishStat(differences: number[], items: ContrastStat['items']): ContrastStat {
-  if (differences.length === 0) return { cards: 0, differences, estimate: null, p: null, interval: null, items };
+  if (differences.length === 0) return { cards: 0, differences, estimate: null, p: null, pMethod: null, interval: null, items };
   const ci = bootstrapCards(differences, (sample) => mean(sample));
-  return { cards: differences.length, differences, estimate: mean(differences), p: signFlipPValue(differences), interval: { lo: ci.ciLo, hi: ci.ciHi }, items };
+  const test = signFlipTest(differences);
+  return { cards: differences.length, differences, estimate: mean(differences), p: test.p, pMethod: test.method, interval: { lo: ci.ciLo, hi: ci.ciHi }, items };
 }
 
 /** A pass rate of the items matching `predicate` for one arm under one seat; null when none was graded. */
@@ -426,6 +442,16 @@ export function buildReport(input: ReportInput): PersonaReport {
   const openai = input.seats.filter((s) => s.seat.provider === 'openai');
   const claudeRun = input.seats.find((s) => s.seat.provider === 'anthropic');
   if (openai.length < 1) throw new Error('persona report: the primary judge (an OpenAI seat) gave no answers');
+  if (openai.length > 2 || input.seats.filter((s) => s.seat.provider === 'anthropic').length > 1) {
+    throw new Error('persona report: at most two OpenAI seats (the deciding judges) and one Anthropic seat');
+  }
+  const models = input.seats.map((s) => s.seat.model);
+  if (new Set(models).size !== models.length) throw new Error(`persona report: a seat appears twice (${models.join(', ')}); each judge grades once`);
+  for (const run of input.seats) {
+    if (run.setSha256 !== sealed.setSha256) {
+      throw new Error(`persona report: ${run.seat.model} graded emitted set ${run.setSha256}, not this sealed key's ${sealed.setSha256}`);
+    }
+  }
   const toSeat = (run: JudgeRun, role: Seat['role']): Seat => ({
     role,
     model: run.seat.model,
@@ -449,7 +475,8 @@ export function buildReport(input: ReportInput): PersonaReport {
 
   // Calibration, per seat.
   const calibration: Record<string, Calibration> = Object.fromEntries(seats.map((s) => [s.model, calibrationOf(sealed, s)]));
-  const failed = (seat: Seat, which: keyof Omit<Calibration, 'misses'>) => calibration[seat.model]![which] === false;
+  // A judge passes a gate only on items it was seen to pass: a set with no calibration items fails it, never passes it.
+  const failed = (seat: Seat, which: keyof Omit<Calibration, 'misses'>) => calibration[seat.model]![which] !== true;
 
   // The matched-delivery checks, contrast by contrast, between each contrast's own two arms.
   const scored = input.records.scored;
@@ -507,7 +534,8 @@ export function buildReport(input: ReportInput): PersonaReport {
   }
   const arms = Object.keys(scored).sort();
   const inWindow: Record<string, number | null> = Object.fromEntries(arms.map((arm) => [arm, passRate(sealed, primary, arm, (i) => i.kind === 'recall' && i.span === 'in-window')?.estimate ?? null]));
-  const inWindowHeld = Object.values(inWindow).every((r) => r === null || r >= RULES.inWindowFloor);
+  // An arm with no graded in-window callback has not shown its session history works: the gate fails on it.
+  const inWindowHeld = Object.values(inWindow).every((r) => r !== null && r >= RULES.inWindowFloor);
   mechanicsLines.push({ line: 'every arm passed at least 80% of the in-window callbacks', passed: inWindowHeld, detail: JSON.stringify(inWindow) });
   const mechanicsPassed = mechanicsLines.every((l) => l.passed);
   const across = (arm: string) => passRate(sealed, primary, arm, acrossSession)?.estimate ?? null;
@@ -548,6 +576,7 @@ export function buildReport(input: ReportInput): PersonaReport {
       if (outcome === 'memory' && !floorPassed) labels.push('floor gate failed');
       const agree = second ? agreementOf(sealed, RUBRIC_OF[outcome], primary, second) : null;
       if (agree && agree.agreement !== null && agree.agreement < RULES.agreementFloor) labels.push('judges disagree');
+      if (!second) labels.push('one deciding judge');
       if (!mechanicsPassed) labels.push('mechanics only');
       const decides = inFamily && labels.length === 0;
       if (decides) {
@@ -585,9 +614,9 @@ export function buildReport(input: ReportInput): PersonaReport {
     if (!delivery[contrast].present) continue;
     const [x, y] = armsOf(contrast);
     const rows: Record<string, { persona: number | null; quality: number | null }> = {};
-    for (const script of new Set(Object.values(sealed.items).map((i) => i.scriptId).filter((s): s is string => Boolean(s)))) {
+    for (const card of new Set(Object.values(sealed.items).filter((i) => i.kind === 'pair').map((i) => i.cardId).filter((c): c is string => Boolean(c)))) {
       const net = (name: 'better_reply' | 'in_character') => {
-        const pairs = itemsOf(sealed, (i) => i.kind === 'pair' && i.scriptId === script && i.arms.includes(x) && i.arms.includes(y));
+        const pairs = itemsOf(sealed, (i) => i.kind === 'pair' && i.cardId === card && i.arms.includes(x) && i.arms.includes(y));
         let total = 0;
         let counted = 0;
         for (const [id, item] of pairs) {
@@ -598,7 +627,7 @@ export function buildReport(input: ReportInput): PersonaReport {
         }
         return counted > 0 ? total / counted : null;
       };
-      rows[script] = { persona: net('in_character'), quality: net('better_reply') };
+      rows[card] = { persona: net('in_character'), quality: net('better_reply') };
     }
     perCard[contrast] = rows;
   }
@@ -711,14 +740,25 @@ export function buildReport(input: ReportInput): PersonaReport {
   // against each dearer arm on every outcome under both OpenAI judges.
   let suggestion: PersonaReport['suggestion'] = null;
   const readLines = outcomes.filter((l) => l.inFamily && l.reading !== null);
-  if (mechanicsPassed && readLines.length > 0 && readLines.every((l) => l.reading === 'no difference detected')) {
+  if (mechanicsPassed && second && readLines.length > 0 && readLines.every((l) => l.reading === 'no difference detected')) {
     const active = ['P1', 'P2', 'P4'].filter((arm) => costArms[arm]?.perConversation);
     const cheapest = active.sort((a, b) => costArms[a]!.perConversation!.mean - costArms[b]!.perConversation!.mean)[0];
     if (cheapest) {
       const against: NonNullable<PersonaReport['suggestion']>['against'] = [];
+      const blocked: string[] = [];
       for (const dearer of active.filter((arm) => arm !== cheapest)) {
         const direct = CONTRASTS.find((c) => c === `${cheapest}-${dearer}`);
         const reverse = CONTRASTS.find((c) => c === `${dearer}-${cheapest}`);
+        const used = direct ?? reverse;
+        const d = used ? delivery[used] : undefined;
+        if (!used || !d || !d.present || d.status === 'withheld' || d.status === 'absent' || d.unmatched) {
+          blocked.push(`${dearer} against ${cheapest}: ${!d || !d.present ? 'not compared' : d.unmatched ? 'unmatched' : 'withheld'}`);
+        }
+        for (const outcome of OUTCOMES) {
+          if (deciding.some((s) => (outcome === 'memory' ? failed(s, 'callbackStem') : failed(s, 'pairwise')))) {
+            blocked.push(`${dearer} against ${cheapest}, ${outcome}: a deciding judge failed calibration`);
+          }
+        }
         for (const outcome of OUTCOMES) {
           for (const seat of deciding) {
             const stat = direct ? stats.get(`${direct}|${outcome}`)?.[seat.model] : reverse ? stats.get(`${reverse}|${outcome}`)?.[seat.model] : undefined;
@@ -729,7 +769,7 @@ export function buildReport(input: ReportInput): PersonaReport {
           }
         }
       }
-      suggestion = { arm: cheapest, holds: against.length > 0 && against.every((a) => a.holds), against };
+      suggestion = { arm: cheapest, holds: blocked.length === 0 && against.length > 0 && against.every((a) => a.holds), blocked: [...new Set(blocked)], against };
     }
   }
 

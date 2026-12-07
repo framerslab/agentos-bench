@@ -13,6 +13,40 @@ export { exactMcNemarPValue };
 /** The most differences the sign-flip test enumerates: 2^20 sign assignments. */
 export const SIGN_FLIP_MAX_N = 20;
 
+/** Draws of the seeded Monte Carlo sign-flip test past {@link SIGN_FLIP_MAX_N} differences. */
+export const SIGN_FLIP_DRAWS = 200_000;
+
+/** A seeded generator of numbers in [0, 1) (mulberry32). */
+function seeded(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * The two-sided sign-flip test of `differences`: exact (every sign assignment) up to {@link SIGN_FLIP_MAX_N}
+ * differences, and past it a seeded Monte Carlo estimate over {@link SIGN_FLIP_DRAWS} random assignments (seed 42),
+ * counting the observed one, so a larger set gets a p-value and never an error.
+ */
+export function signFlipTest(differences: readonly number[]): { p: number; method: 'exact' | 'monte-carlo' } {
+  if (differences.length <= SIGN_FLIP_MAX_N) return { p: signFlipPValue(differences), method: 'exact' };
+  const observed = Math.abs(differences.reduce((sum, d) => sum + d, 0));
+  const tolerance = 1e-9 * Math.max(1, observed);
+  const random = seeded(42);
+  let extreme = 1;
+  for (let draw = 0; draw < SIGN_FLIP_DRAWS; draw += 1) {
+    let sum = 0;
+    for (const d of differences) sum += random() < 0.5 ? -d : d;
+    if (Math.abs(sum) >= observed - tolerance) extreme += 1;
+  }
+  return { p: extreme / (SIGN_FLIP_DRAWS + 1), method: 'monte-carlo' };
+}
+
 /**
  * The exact two-sided sign-flip permutation p-value of `differences` (one per card): the share of the 2^n sign
  * assignments whose sum is at least as far from 0 as the observed sum. Every assignment is enumerated, so the value is

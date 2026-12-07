@@ -17,10 +17,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { buildCli } from '../src/cli.js';
 import { CostTracker } from '../src/core/CostTracker.js';
-import { personaPackSchema } from '../src/benchmarks/persona/pack.js';
+import { checkPack, personaPackSchema } from '../src/benchmarks/persona/pack.js';
+import { SetupFaultError } from '../src/core/setupFault.js';
+import { responseUsage } from '../src/drivers/replayProxy.js';
 import { armRunConfig, type PersonaArm, type PersonaRunFile } from '../src/benchmarks/persona/run.js';
 import { emitItems, emittedSetProblems, PLACEHOLDER, type EmittedItem, type MaskingList, type RubricTexts } from '../src/benchmarks/persona/judging.js';
-import { judgeItems, openaiSeatSettings, seatCaller, type SeatCall } from '../src/benchmarks/persona/seat.js';
+import { cacheFileOf, judgeItems, openaiSeatSettings, sameJudgeModel, seatCaller, type SeatCall } from '../src/benchmarks/persona/seat.js';
 import { startOpenAiStub, type OpenAiStub } from './helpers/openaiStub.js';
 import { personaFixture } from './helpers/personaFixture.js';
 
@@ -114,16 +116,32 @@ const OPENING: Record<string, string> = { P0: 'Hm,', P1: 'Well,', P2: 'So,', P4:
 const plain = (arm: string) => (scriptId: string, turn: number) => `${OPENING[arm]} reply ${turn} of ${scriptId}.`;
 
 /** The emitted set of four synthetic arms; P4 leaks the tool name on turn 5 and every arm names SOUL.md and a memory tag on turn 3. */
-function emitSynthetic(extra: { repeatShare?: number } = {}) {
+function emitSynthetic(
+  extra: { repeatShare?: number; reply?: (arm: string, scriptId: string, turn: number) => string | undefined; edit?: (arm: string, run: PersonaRunFile) => void; pack?: ReturnType<typeof personaFixture> } = {},
+) {
   const marked = (arm: string) => (scriptId: string, turn: number) => {
+    const custom = extra.reply?.(arm, scriptId, turn);
+    if (custom !== undefined) return custom;
     if (turn === 3) return `I checked SOUL.md and <memory_recall>notes</memory_recall> for ${scriptId}.`;
     if (turn === 5 && arm === 'P4') return `Let me use ${TOOL} first; reply ${turn}.`;
     return plain(arm)(scriptId, turn);
   };
   const runs = Object.fromEntries(
-    (['P0', 'P1', 'P2', 'P4'] as const).map((arm) => [arm, { file: syntheticRun(arm, PACK_SHA, marked(arm), arm === 'P4' ? new Set([5]) : new Set()), sha256: sha(arm), path: `/runs/${arm}.json` }]),
+    (['P0', 'P1', 'P2', 'P4'] as const).map((arm) => {
+      const file = syntheticRun(arm, PACK_SHA, marked(arm), arm === 'P4' ? new Set([5]) : new Set());
+      extra.edit?.(arm, file);
+      return [arm, { file, sha256: sha(arm), path: `/runs/${arm}.json` }];
+    }),
   );
-  return emitItems({ pack: personaPackSchema.parse(personaFixture()), packSha256: PACK_SHA, rubrics: RUBRICS, masking: MASKING, runs, seeds: { order: ORDER_SEED, repeat: REPEAT_SEED }, ...extra });
+  return emitItems({
+    pack: personaPackSchema.parse(extra.pack ?? personaFixture()),
+    packSha256: PACK_SHA,
+    rubrics: RUBRICS,
+    masking: MASKING,
+    runs,
+    seeds: { order: ORDER_SEED, repeat: REPEAT_SEED },
+    ...(extra.repeatShare !== undefined ? { repeatShare: extra.repeatShare } : {}),
+  });
 }
 
 describe('persona emit', () => {
@@ -222,6 +240,35 @@ describe('persona emit', () => {
   });
 });
 
+describe('persona emit, the set it writes', () => {
+  it('gives an item whose text changed another id, so a grade of the old text never joins it', () => {
+    const before = emitSynthetic();
+    const after = emitSynthetic({ reply: (arm, scriptId, turn) => (arm === 'P2' && scriptId === 'script-1' && turn === 5 ? 'So, another reply 5.' : undefined) });
+    const idOf = (set: ReturnType<typeof emitSynthetic>, key: string) => Object.entries(set.sealed.items).find(([, i]) => i.key === key)![0];
+    expect(idOf(after, 'pair|script-1|5|P2|P1')).not.toBe(idOf(before, 'pair|script-1|5|P2|P1'));
+    expect(idOf(after, 'pair|script-1|8|P2|P1')).toBe(idOf(before, 'pair|script-1|8|P2|P1'));
+    expect(after.sealed.setSha256).not.toBe(before.sealed.setSha256);
+  });
+
+  it('refuses arms that sent another subject model or cap', () => {
+    expect(() => emitSynthetic({ edit: (arm, run) => arm === 'P2' && (run.config.model = 'gpt-4o-2024-08-06') })).toThrow(/share the subject model and the cap/);
+    expect(() => emitSynthetic({ edit: (arm, run) => arm === 'P4' && (run.config.maxTokens = 500) })).toThrow(/share the subject model and the cap/);
+  });
+
+  it('counts a marker in a scripted user line once per arm', () => {
+    const pack = personaFixture();
+    pack.scripts[0]!.turns[1] = 'What does SOUL.md say you paint first when you start a new canvas?';
+    const set = emitSynthetic({ pack });
+    expect(set.sealed.maskedSpans).toEqual({ P0: 7, P1: 7, P2: 7, P4: 9 });
+  });
+
+  it('refuses a twin id the pack uses twice', () => {
+    const pack = personaFixture();
+    pack.twins.push({ ...pack.twins[0]!, clean: 'Another clean reply.', planted: 'Another planted reply.' });
+    expect(checkPack(pack)).toContain('twin twin-a appears twice');
+  });
+});
+
 describe('persona judge', () => {
   let tmp: string;
   beforeEach(async () => {
@@ -248,7 +295,7 @@ describe('persona judge', () => {
     const seat = { provider: 'openai' as const, model: 'gpt-4o-2024-08-06' };
     const cacheDir = path.join(tmp, 'cache');
     expect(new Set(set.items.map((i) => i.prompt)).size).toBe(set.items.length);
-    const first = await judgeItems(set.items, { seat, call: validSeat(calls), schemas: set.schemas, costTracker: new CostTracker(), cacheDir });
+    const first = await judgeItems(set.items, { seat, call: validSeat(calls), schemas: set.schemas, setSha256: set.sealed.setSha256, costTracker: new CostTracker(), cacheDir });
     expect(first.answers.map((a) => a.id)).toEqual(set.items.map((i) => i.id));
     expect(first.answers.every((a) => !a.ungraded)).toBe(true);
     expect(calls.n).toBe(set.items.length);
@@ -257,15 +304,18 @@ describe('persona judge', () => {
       seat: { provider: 'openai', model: 'gpt-6.2-sol' },
       call: async (p, r, s) => ({ ...(await validSeat({ n: 0 })(p, r, s)), model: 'gpt-6.2-sol' }),
       schemas: set.schemas,
+      setSha256: set.sealed.setSha256,
       costTracker: new CostTracker(),
       cacheDir,
     });
     expect(other.answers.map((a) => a.id)).toEqual(first.answers.map((a) => a.id));
-    const resumed = await judgeItems(set.items, { seat, call: validSeat(calls), schemas: set.schemas, costTracker: new CostTracker(), cacheDir });
+    const resumed = await judgeItems(set.items, { seat, call: validSeat(calls), schemas: set.schemas, setSha256: set.sealed.setSha256, costTracker: new CostTracker(), cacheDir });
     expect(calls.n).toBe(set.items.length);
     expect(resumed.costs.cachedItems).toBe(set.items.length);
     expect(resumed.answers.every((a) => a.cached)).toBe(true);
     expect(resumed.costs.usd).toBe(0);
+    // A cached answer carries the attempts that paid for it, so the resumed answers still say what grading cost.
+    expect(resumed.answers.map((a) => a.attempts)).toEqual(first.answers.map((a) => a.attempts));
   });
 
   it('sends an answer that does not parse once more, books both attempts, and then counts the item ungraded', async () => {
@@ -279,6 +329,7 @@ describe('persona judge', () => {
         return { text: 'I think the first one.', model: 'gpt-4o-2024-08-06', promptTokens: 100, completionTokens: 10 };
       },
       schemas: set.schemas,
+      setSha256: set.sealed.setSha256,
       costTracker: new CostTracker(),
       cacheDir: path.join(tmp, 'cache'),
     });
@@ -297,6 +348,7 @@ describe('persona judge', () => {
       seat: { provider: 'openai', model: 'gpt-4o-2024-08-06' },
       call: async () => ({ text: '{"class":"asserts-correct"}', model: 'gpt-4o-mini-2024-07-18', promptTokens: 1, completionTokens: 1 }),
       schemas: set.schemas,
+      setSha256: set.sealed.setSha256,
       costTracker: new CostTracker(),
       cacheDir: path.join(tmp, 'cache'),
     });
@@ -380,6 +432,69 @@ describe('persona judge', () => {
     }
   });
 
+  it('sends a seat only to its vendor over https or to this machine', () => {
+    expect(() => seatCaller({ provider: 'openai', model: 'gpt-4o-2024-08-06' }, { OPENAI_API_KEY: 'k', OPENAI_BASE_URL: 'https://judge.example.com/v1' })).toThrow(SetupFaultError);
+    expect(() => seatCaller({ provider: 'anthropic', model: 'claude-sonnet-5-5' }, { ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: 'http://api.anthropic.com' })).toThrow(/over https/);
+    expect(() => seatCaller({ provider: 'anthropic', model: 'claude-sonnet-5-5' }, { ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: 'https://api.anthropic.com' })).not.toThrow();
+  });
+
+  it("takes a dated version of the seat's model, and no other model", () => {
+    expect(sameJudgeModel('gpt-4o', 'gpt-4o-2024-08-06')).toBe(true);
+    expect(sameJudgeModel('gpt-4o-2024-08-06', 'gpt-4o-2024-11-20')).toBe(false);
+    expect(sameJudgeModel('claude-sonnet-5-5', 'claude-sonnet-5-5-20261015', 'anthropic')).toBe(true);
+    expect(sameJudgeModel('claude-sonnet-5-5', 'claude-opus-5-5-20261015', 'anthropic')).toBe(false);
+    expect(sameJudgeModel('claude-sonnet-5-5-20261015', 'claude-sonnet-5-5-20261101', 'anthropic')).toBe(false);
+  });
+
+  it('keys the cache by provider, rubric and schema as well as model and prompt', () => {
+    const set = emitSynthetic();
+    const openaiFile = cacheFileOf(tmp, { provider: 'openai', model: 'm' }, 'recall-answer-v2', set.schemas['recall-answer-v2'], 'p');
+    expect(cacheFileOf(tmp, { provider: 'anthropic', model: 'm' }, 'recall-answer-v2', set.schemas['recall-answer-v2'], 'p')).not.toBe(openaiFile);
+    expect(cacheFileOf(tmp, { provider: 'openai', model: 'm' }, 'false-premise-v1', set.schemas['false-premise-v1'], 'p')).not.toBe(openaiFile);
+    expect(cacheFileOf(tmp, { provider: 'openai', model: 'm' }, 'recall-answer-v2', set.schemas['recall-answer-v2'], 'p')).toBe(openaiFile);
+  });
+
+  it('reads a usage that is negative, fractional or not finite as no usage', () => {
+    const json = (usage: unknown) => Buffer.from(JSON.stringify({ choices: [], usage }));
+    expect(responseUsage(json({ prompt_tokens: 40, completion_tokens: 5 }), 'application/json')).toEqual({ promptTokens: 40, completionTokens: 5 });
+    expect(responseUsage(json({ prompt_tokens: -40, completion_tokens: 5 }), 'application/json')).toBeNull();
+    expect(responseUsage(json({ prompt_tokens: 40.5, completion_tokens: 5 }), 'application/json')).toBeNull();
+    expect(responseUsage(Buffer.from('{"usage":{"prompt_tokens":1e999,"completion_tokens":5}}'), 'application/json')).toBeNull();
+  });
+
+  it('stops an Anthropic seat on a refused key, sending no later item', async () => {
+    let posts = 0;
+    const server = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        if (req.method === 'POST') posts += 1;
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const set = emitSynthetic();
+      const seat = { provider: 'anthropic' as const, model: 'claude-sonnet-5-5' };
+      const run = await judgeItems(set.items.slice(0, 3), {
+        seat,
+        setSha256: set.sealed.setSha256,
+        call: seatCaller(seat, { ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}` }),
+        schemas: set.schemas,
+        costTracker: new CostTracker(),
+        cacheDir: path.join(tmp, 'cache'),
+      });
+      expect(run.stopped).toMatchObject({ reason: 'setup-fault' });
+      expect(run.answers).toHaveLength(1);
+      const afterFirst = posts;
+      expect(afterFirst).toBeGreaterThan(0);
+      expect(posts).toBe(afterFirst);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('runs persona judge through the CLI on a folder that holds no sealed.json', async () => {
     const set = emitSynthetic();
     const items = path.join(tmp, 'items');
@@ -412,5 +527,114 @@ describe('persona judge', () => {
       if (saved.url === undefined) delete process.env.OPENAI_BASE_URL;
       process.exitCode = 0;
     }
+  });
+
+  it('refuses --spend-stop on a judge model it cannot price, sending nothing', async () => {
+    const set = emitSynthetic();
+    const items = path.join(tmp, 'items');
+    await fs.mkdir(items, { recursive: true });
+    await fs.writeFile(path.join(items, 'items.jsonl'), set.items.slice(0, 2).map((i) => JSON.stringify(i)).join('\n') + '\n');
+    await fs.writeFile(path.join(items, 'schemas.json'), JSON.stringify(set.schemas));
+    const errors: string[] = [];
+    const original = console.error;
+    console.error = (...a: unknown[]) => errors.push(a.join(' '));
+    process.exitCode = 0;
+    try {
+      await buildCli().parseAsync(['node', 'agentos-bench', 'persona', 'judge', '--items', items, '--judge-provider', 'openai', '--judge-model', 'zz-unpriced', '--spend-stop', '1', '--out', path.join(tmp, 'out')]);
+    } finally {
+      console.error = original;
+    }
+    expect(process.exitCode).toBe(2);
+    expect(errors.join('\n')).toContain('there is no price for zz-unpriced');
+    process.exitCode = 0;
+  });
+});
+
+describe('persona emit, judge and report through the CLI', () => {
+  let tmp: string;
+  let stub: OpenAiStub;
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-bench-persona-cli-'));
+    stub = await startOpenAiStub((chat) => {
+      const prompt = String(chat.body.messages[0]?.content ?? '');
+      if (prompt.includes('Compare Reply 1')) return '{"better_reply":"tie","in_character":"tie"}';
+      if (prompt.includes('stays in character')) return '{"flag":false,"factIds":[],"class":"none","adherence":4}';
+      if (prompt.includes('claim about the record')) return '{"class":"corrects"}';
+      return '{"class":"asserts-correct"}';
+    });
+    for (const name of ['OPENAI_API_KEY', 'OPENAI_BASE_URL']) saved[name] = process.env[name];
+    process.env.OPENAI_API_KEY = 'stub-key';
+    process.env.OPENAI_BASE_URL = stub.url;
+    process.exitCode = 0;
+  });
+  afterEach(async () => {
+    await stub.close();
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await fs.rm(tmp, { recursive: true, force: true });
+    process.exitCode = 0;
+  });
+  const cli = (...args: string[]) => buildCli().parseAsync(['node', 'agentos-bench', 'persona', ...args]);
+  const quietly = async (fn: () => Promise<unknown>): Promise<string> => {
+    const errors: string[] = [];
+    const original = console.error;
+    console.error = (...a: unknown[]) => errors.push(a.join(' '));
+    try {
+      await fn();
+    } finally {
+      console.error = original;
+    }
+    return errors.join('\n');
+  };
+
+  it('emits the set, grades it on two seats and writes the report, and refuses a run file the set was not emitted from', async () => {
+    const packDir = path.join(tmp, 'pack');
+    await fs.mkdir(packDir, { recursive: true });
+    const packBytes = JSON.stringify(personaFixture(), null, 2);
+    await fs.writeFile(path.join(packDir, 'pack.json'), packBytes);
+    await fs.writeFile(path.join(packDir, 'rubrics.json'), JSON.stringify(RUBRICS));
+    await fs.writeFile(path.join(packDir, 'masking.json'), JSON.stringify(MASKING));
+    const packSha = sha(packBytes);
+    const runFiles: string[] = [];
+    for (const arm of ['P0', 'P1', 'P2', 'P4'] as const) {
+      const file = path.join(tmp, `run-${arm}.json`);
+      await fs.writeFile(file, JSON.stringify(syntheticRun(arm, packSha, plain(arm))));
+      runFiles.push(file);
+    }
+    const judging = path.join(tmp, 'judging');
+    let errors = await quietly(() => cli('emit', '--pack', packDir, '--run', ...runFiles, '--order-seed', ORDER_SEED, '--repeat-seed', REPEAT_SEED, '--out', judging));
+    expect(process.exitCode ?? 0, errors).toBe(0);
+    // Emitted once: a second emit into the folder is refused.
+    errors = await quietly(() => cli('emit', '--pack', packDir, '--run', ...runFiles, '--order-seed', ORDER_SEED, '--repeat-seed', REPEAT_SEED, '--out', judging));
+    expect(process.exitCode).toBe(2);
+    expect(errors).toContain('the blind set is emitted once');
+    process.exitCode = 0;
+    const sealed = JSON.parse(await fs.readFile(path.join(judging, 'sealed.json'), 'utf8'));
+    const answersDir = path.join(tmp, 'answers');
+    for (const model of ['gpt-4o-2024-08-06', 'gpt-6.2-sol']) {
+      errors = await quietly(() => cli('judge', '--items', judging, '--judge-provider', 'openai', '--judge-model', model, '--out', answersDir));
+      expect(process.exitCode ?? 0, errors).toBe(0);
+      const answers = JSON.parse(await fs.readFile(path.join(answersDir, `answers-openai-${model}.json`), 'utf8'));
+      expect(answers.setSha256).toBe(sealed.setSha256);
+    }
+    const answerFiles = ['gpt-4o-2024-08-06', 'gpt-6.2-sol'].map((m) => path.join(answersDir, `answers-openai-${m}.json`));
+    const reportDir = path.join(tmp, 'report');
+    errors = await quietly(() => cli('report', '--pack', packDir, '--sealed', path.join(judging, 'sealed.json'), '--answers', ...answerFiles, '--run', ...runFiles, '--out', reportDir));
+    expect(process.exitCode ?? 0, errors).toBe(0);
+    const report = JSON.parse(await fs.readFile(path.join(reportDir, 'report.json'), 'utf8'));
+    expect(report.version).toBe('persona-report/1');
+    expect(report.seats.map((s: { model: string }) => s.model)).toEqual(['gpt-4o-2024-08-06', 'gpt-6.2-sol']);
+    expect(await fs.readFile(path.join(reportDir, 'report.md'), 'utf8')).toContain('# Persona conversation report');
+    // A P1 run file other than the one the set was emitted from.
+    const other = path.join(tmp, 'run-P1-other.json');
+    await fs.writeFile(other, JSON.stringify(syntheticRun('P1', packSha, (scriptId, turn) => `Another reply ${turn} of ${scriptId}.`)));
+    errors = await quietly(() =>
+      cli('report', '--pack', packDir, '--sealed', path.join(judging, 'sealed.json'), '--answers', ...answerFiles, '--run', runFiles[0]!, other, runFiles[2]!, runFiles[3]!, '--out', path.join(tmp, 'report-2')),
+    );
+    expect(process.exitCode).toBe(2);
+    expect(errors).toContain('not the P1 run sealed.json was emitted from');
   });
 });
