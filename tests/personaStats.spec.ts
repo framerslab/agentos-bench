@@ -4,7 +4,7 @@
  * Holm's adjustment, Clopper-Pearson and Wilson intervals, Cohen's kappa, and a bootstrap that resamples whole cards.
  */
 import { describe, expect, it } from 'vitest';
-import { bootstrapCards, clopperPearson, cohensKappa, holmAdjust, signFlipPValue, wilson } from '../src/benchmarks/persona/stats.js';
+import { bootstrapCards, clopperPearson, cohensKappa, holmAdjust, signFlipPValue, signFlipTest, wilson } from '../src/benchmarks/persona/stats.js';
 
 describe('the sign-flip permutation test', () => {
   it('matches the p-values enumerated by hand', () => {
@@ -90,7 +90,30 @@ describe('the card bootstrap', () => {
     expect(result.resamples).toBe(10_000);
     expect(result.ciLo).toBeLessThanOrEqual(result.value);
     expect(result.ciHi).toBeGreaterThanOrEqual(result.value);
-    // The seed is fixed: the same cards give the same interval.
-    expect(bootstrapCards(cards, (s) => s.length)).toEqual(bootstrapCards(cards, (s) => s.length));
+    // The seed is fixed: two runs draw the same cards in the same order, and the draws differ from one another.
+    const draws = (): string[] => {
+      const sequence: string[] = [];
+      bootstrapCards(cards, (sample) => {
+        sequence.push(sample.map((card) => card.id).join(''));
+        return 0;
+      });
+      return sequence;
+    };
+    const first = draws();
+    expect(first.length).toBeGreaterThan(1000);
+    expect(new Set(first).size).toBeGreaterThan(1);
+    expect(draws()).toEqual(first);
+  });
+});
+
+describe('the seeded Monte Carlo sign-flip test', () => {
+  it('gives the same p-value on two runs over differences whose p depends on the draws', () => {
+    // 24 cards, 16 up and 8 down by the same size: about 0.15 by the binomial, a value the draws decide.
+    const differences = Array.from({ length: 24 }, (_, i) => (i % 3 === 0 ? -0.25 : 0.25));
+    const first = signFlipTest(differences);
+    expect(first.method).toBe('monte-carlo');
+    expect(first.p).toBeGreaterThan(0.1);
+    expect(first.p).toBeLessThan(0.2);
+    expect(signFlipTest(differences)).toEqual(first);
   });
 });

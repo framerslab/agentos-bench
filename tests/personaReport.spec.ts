@@ -204,6 +204,14 @@ function reportOf(s: Scenario, records: ArmRecords, seats: SeatPlan[] = [{ model
 }
 const line = (r: PersonaReport, contrast: Contrast, outcome: 'memory' | 'persona' | 'quality') => r.outcomes.find((o) => o.contrast === contrast && o.outcome === outcome)!;
 
+/** The key with 5,000 neutral items more, so a seat can leave a contrast's pairs ungraded and still parse 97% of its items. */
+function padded(sealed: SealedFile): SealedFile {
+  for (let i = 0; i < 5000; i += 1) {
+    sealed.items[`pad|${i}`] = { kind: 'repeat', rubric: 'false-premise-v1', key: `pad|${i}`, arms: [], leak: 'none', contextPlaceholder: false, maskedSpans: 0 };
+  }
+  return sealed;
+}
+
 /** P1 passes one of three across-session callbacks everywhere, P0 none; P2 and P4 as given. */
 const memoryOf = (p2: (card: number) => number, p4: (card: number) => number = () => 1) => (arm: Arm, card: number) =>
   arm === 'P0' ? 0 : arm === 'P1' ? 1 : arm === 'P2' ? p2(card) : p4(card);
@@ -368,6 +376,114 @@ describe('the persona report', () => {
     expect(stat.pMethod).toBe('monte-carlo');
     expect(stat.p!).toBeLessThan(0.001);
     expect(line(r, 'P2-P1', 'memory').reading).toBe('ahead');
+  });
+
+  it('gives the same Monte Carlo p-value on two runs over mixed card differences', () => {
+    // P2 passes none on a third of the cards and two on the rest, against P1's one: the p-value depends on the draws.
+    const scenario = { memory: memoryOf((card) => (card % 3 === 0 ? 0 : 2)), cards: 24 };
+    const first = line(reportOf(scenario, recordsOf(EVEN, EVEN)), 'P2-P1', 'memory').bySeat['gpt-4o-2024-08-06']!;
+    const again = line(reportOf(scenario, recordsOf(EVEN, EVEN)), 'P2-P1', 'memory').bySeat['gpt-4o-2024-08-06']!;
+    expect(first.pMethod).toBe('monte-carlo');
+    expect(first.p!).toBeGreaterThan(0.01);
+    expect(first.p!).toBeLessThan(0.99);
+    expect(again.p).toBe(first.p);
+    expect(again.interval).toEqual(first.interval);
+  });
+
+  it('fails a calibration stem a judge never got right, though its misses are within the limit', () => {
+    const s = { memory: memoryOf(() => 3) };
+    const sealed = sealedOf(s);
+    // One callback calibration item, answered wrong: one miss, within the two allowed, and no item right.
+    for (const id of Object.keys(sealed.items)) if (id.startsWith('calibration|callback-') && id !== 'calibration|callback-0') delete sealed.items[id];
+    const r = buildReport({ pack, sealed, seats: [seatOf(sealed, s, { model: 'gpt-4o-2024-08-06', fail: ['callback'] }), seatOf(sealed, s, { model: 'gpt-6.2-sol' })], records: recordsOf(EVEN, EVEN) });
+    expect(r.calibration['gpt-4o-2024-08-06']!.callbackStem).toBe(false);
+    expect(r.calibration['gpt-6.2-sol']!.callbackStem).toBe(true);
+    expect(r.mechanicsOnly).toBe(true);
+  });
+
+  it('reads a card\'s memory difference on the callbacks graded on both arms only', () => {
+    // Both arms pass turn 4 and fail 10 and 13; the primary judge left P2's turn 13 ungraded.
+    const r = reportOf({ memory: memoryOf(() => 1) }, recordsOf(EVEN, EVEN), [
+      { model: 'gpt-4o-2024-08-06', ungraded: (i) => i.kind === 'recall' && i.turn === 13 && i.arms[0] === 'P2' },
+      { model: 'gpt-6.2-sol' },
+    ]);
+    const stat = line(r, 'P2-P1', 'memory').bySeat['gpt-4o-2024-08-06']!;
+    expect(stat.differences.every((d) => d === 0)).toBe(true);
+    expect(stat.items).toMatchObject({ kind: 'memory', both: CARDS, xOnly: 0, yOnly: 0, neither: CARDS });
+  });
+
+  it('refuses two seats whose models resolved to the same snapshot', () => {
+    const s = { memory: memoryOf(() => 3) };
+    const sealed = sealedOf(s);
+    const alias = seatOf(sealed, s, { model: 'gpt-4o' });
+    for (const a of alias.answers) a.returnedModel = 'gpt-4o-2024-08-06';
+    expect(() => buildReport({ pack, sealed, seats: [alias, seatOf(sealed, s, { model: 'gpt-4o-2024-08-06' })], records: recordsOf(EVEN, EVEN) })).toThrow(/both graded on gpt-4o-2024-08-06/);
+  });
+
+  it('counts a paid attempt that answered for two items once', () => {
+    const s = { memory: memoryOf(() => 1) };
+    const sealed = sealedOf(s);
+    const primary = seatOf(sealed, s, { model: 'gpt-4o-2024-08-06' });
+    const before = buildReport({ pack, sealed, seats: [primary, seatOf(sealed, s, { model: 'gpt-6.2-sol' })], records: recordsOf(EVEN, EVEN) });
+    // P1 and P2 gave one reply on card 0's turn 4: one call graded it, and the second item took the cached grade.
+    const shared = { id: 'key:paying-item:1', ok: true, parsed: true, promptTokens: 100, completionTokens: 10, usd: 0.5 };
+    for (const id of ['recall|script-0|4|P1', 'recall|script-0|4|P2']) primary.answers.find((a) => a.id === id)!.attempts = [shared];
+    const after = buildReport({ pack, sealed, seats: [primary, seatOf(sealed, s, { model: 'gpt-6.2-sol' })], records: recordsOf(EVEN, EVEN) });
+    const grading = (r: PersonaReport, arm: string) => r.costs.arms[arm]!.gradingUsd['gpt-4o-2024-08-06']!;
+    expect(grading(after, 'P1') + grading(after, 'P2')).toBeCloseTo(grading(before, 'P1') + grading(before, 'P2') - 0.002 + 0.5, 10);
+    expect(grading(after, 'P1')).toBeCloseTo(grading(before, 'P1') - 0.001 + 0.25, 10);
+  });
+
+  it('gives no reading, and no p, to a test with nothing graded under the primary judge', () => {
+    const s = { memory: memoryOf(() => 1) };
+    const sealed = padded(sealedOf(s));
+    const r = buildReport({
+      pack,
+      sealed,
+      seats: [seatOf(sealed, s, { model: 'gpt-4o-2024-08-06', ungraded: (i) => i.kind === 'pair' && i.arms.join('-') === 'P2-P1' }), seatOf(sealed, s, { model: 'gpt-6.2-sol' })],
+      records: recordsOf(EVEN, EVEN),
+    });
+    expect(r.mechanicsOnly).toBe(false);
+    for (const outcome of ['persona', 'quality'] as const) {
+      expect(r.family.find((f) => f.contrast === 'P2-P1' && f.outcome === outcome)).toMatchObject({ rawP: null, holmP: null });
+      expect(line(r, 'P2-P1', outcome).reading).toBeNull();
+      expect(line(r, 'P2-P1', outcome).labels).toContain('no graded items under the primary judge');
+    }
+    // The empty tests keep their slots: the family is still six tests, and the rest read.
+    expect(r.family).toHaveLength(6);
+    expect(line(r, 'P2-P1', 'memory').reading).toBe('no difference detected');
+  });
+
+  it("reads the second judge's sign on the pairs both deciding judges graded", () => {
+    const s = { memory: memoryOf(() => 1), prefer: (contrast: Contrast) => (contrast === 'P2-P1' ? 'x' as const : 'tie' as const) };
+    const sealed = padded(sealedOf(s));
+    const half = (from: number, to: number) => (i: SealedItem) => i.kind === 'pair' && i.arms.join('-') === 'P2-P1' && Number(i.scriptId!.split('-')[1]) >= from && Number(i.scriptId!.split('-')[1]) < to;
+    // The primary judge graded P2 − P1's pairs on cards 0 to 7 alone, the second judge on cards 8 to 15 alone.
+    const r = buildReport({
+      pack,
+      sealed,
+      seats: [seatOf(sealed, s, { model: 'gpt-4o-2024-08-06', ungraded: half(8, 16) }), seatOf(sealed, s, { model: 'gpt-6.2-sol', ungraded: half(0, 8) })],
+      records: recordsOf(EVEN, EVEN),
+    });
+    expect(r.mechanicsOnly).toBe(false);
+    expect(line(r, 'P2-P1', 'persona').bySeat['gpt-4o-2024-08-06']!.estimate).toBe(1);
+    expect(line(r, 'P2-P1', 'persona').reading).toBeNull();
+    expect(line(r, 'P2-P1', 'persona').labels).toContain('the deciding judges share no graded item');
+  });
+
+  it('suggests no cheaper arm from a primary outcome that gives no reading, or from a comparison that fails its delivery checks', () => {
+    // P0 passes as many callbacks as P1: the floor gate withholds every memory reading, and the preferences read no difference.
+    const floor = reportOf({ memory: (arm) => (arm === 'P0' ? 1 : 1) }, recordsOf(EVEN, EVEN, { P0: 0.005, P1: 0.01, P2: 0.02, P4: 0.03 }));
+    expect(floor.gates.floor.passed).toBe(false);
+    expect(floor.suggestion).toMatchObject({ arm: 'P1', holds: false });
+    expect(floor.suggestion!.blocked.some((b) => b.startsWith('P2 against P1, memory: no reading'))).toBe(true);
+    // P2 is cheapest; P2 − P1 and P4 − P1 pass their size checks, the described P4 − P2 does not.
+    const means = { P0: 2000, P1: 2000, P2: 1820, P4: 2200 };
+    const described = reportOf({ memory: memoryOf(() => 1) }, recordsOf(means, means, { P0: 0.005, P1: 0.02, P2: 0.01, P4: 0.03 }));
+    expect(described.gates.delivery['P4-P2'].status).toBe('described');
+    expect(described.gates.delivery['P4-P2'].checks123).toBe(false);
+    expect(described.suggestion).toMatchObject({ arm: 'P2', holds: false });
+    expect(described.suggestion!.blocked).toContain('P4 against P2: withheld');
   });
 
   it("scores leaked replies by the leak rule and gives every arm's leak count", () => {

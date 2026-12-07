@@ -41,6 +41,11 @@ export interface SeatReply {
 
 /** One attempt, as booked. */
 export interface JudgeAttempt {
+  /**
+   * The paid call: its cache key, the item that paid for it and the try. Items that share a prompt share the cached
+   * grade and so this id, which lets a report count the call once.
+   */
+  id?: string;
   ok: boolean;
   parsed: boolean;
   promptTokens: number | null;
@@ -56,6 +61,8 @@ export interface JudgeAnswer {
   model: string;
   /** The parsed answer; null when the item is ungraded. */
   answer: Record<string, unknown> | null;
+  /** The model the graded response named (the seat's model as it resolved); a cached grade's from the cache. */
+  returnedModel?: string | null;
   ungraded: boolean;
   /** Taken from the cache: no call was made this run, and `attempts` are the ones that paid for it then. */
   cached: boolean;
@@ -298,11 +305,20 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
     const cacheFile = cacheFileOf(o.cacheDir, o.seat, item.rubric, schema, item.prompt, o.endpoint ?? '');
     const cached = await fs
       .readFile(cacheFile, 'utf8')
-      .then((raw) => JSON.parse(raw) as { answer: Record<string, unknown>; attempts?: JudgeAttempt[] })
+      .then((raw) => JSON.parse(raw) as { answer: Record<string, unknown>; returnedModel?: string | null; attempts?: JudgeAttempt[] })
       .catch(() => undefined);
     if (cached && answerProblem(cached.answer, schema) === null) {
       // The attempts that paid for the answer come with it, so a resumed run's answers still say what grading cost.
-      run.answers.push({ id: item.id, rubric: item.rubric, model: o.seat.model, answer: cached.answer, ungraded: false, cached: true, attempts: cached.attempts ?? [] });
+      run.answers.push({
+        id: item.id,
+        rubric: item.rubric,
+        model: o.seat.model,
+        answer: cached.answer,
+        returnedModel: cached.returnedModel ?? null,
+        ungraded: false,
+        cached: true,
+        attempts: cached.attempts ?? [],
+      });
       run.costs.cachedItems += 1;
       continue;
     }
@@ -311,6 +327,7 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
       break;
     }
     const answer: JudgeAnswer = { id: item.id, rubric: item.rubric, model: o.seat.model, answer: null, ungraded: true, cached: false, attempts: [] };
+    const callKey = path.basename(cacheFile, '.json').slice(0, 16);
     run.answers.push(answer);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       run.costs.calls += 1;
@@ -327,7 +344,7 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
           promptTokens !== null
             ? o.costTracker.record({ category: 'judge', model: o.seat.model, tokensIn: promptTokens, tokensOut: completionTokens ?? 0, tag: `${item.id}:${attempt + 1}` })
             : 0;
-        answer.attempts.push({ ok: false, parsed: false, promptTokens, completionTokens, usd, error: error instanceof Error ? error.message : String(error) });
+        answer.attempts.push({ id: `${callKey}:${item.id}:${attempt + 1}`, ok: false, parsed: false, promptTokens, completionTokens, usd, error: error instanceof Error ? error.message : String(error) });
         run.costs.attempts += 1;
         run.costs.usd += usd;
         if (error instanceof SetupFaultError) {
@@ -344,7 +361,7 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
           : 0;
       const parsed = parseAnswerText(reply.text);
       const problem = parsed === undefined ? 'the reply holds no JSON object' : answerProblem(parsed, schema);
-      answer.attempts.push({ ok: true, parsed: problem === null, promptTokens, completionTokens, usd });
+      answer.attempts.push({ id: `${callKey}:${item.id}:${attempt + 1}`, ok: true, parsed: problem === null, promptTokens, completionTokens, usd });
       run.costs.attempts += 1;
       run.costs.usd += usd;
       if (!sameJudgeModel(o.seat.model, reply.model, o.seat.provider)) {
@@ -353,6 +370,7 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
       }
       if (problem === null) {
         answer.answer = parsed as Record<string, unknown>;
+        answer.returnedModel = reply.model;
         answer.ungraded = false;
         try {
           await fs.writeFile(

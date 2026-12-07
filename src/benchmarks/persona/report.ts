@@ -322,7 +322,8 @@ function calibrationOf(sealed: SealedFile, seat: Seat): Calibration {
     if (entries.length === 0) return null;
     const n = entries.filter(([id, item]) => missed(item, seat.answers.get(id))).length;
     misses[name] = n;
-    return n <= limit;
+    // Within the miss limit, and right at least once: a judge never passes on items it got wrong.
+    return n <= limit && entries.length - n >= 1;
   };
   const wrongClass = (item: SealedItem, answer: Record<string, unknown> | null | undefined) => field(answer, 'class') !== item.expected;
   return {
@@ -371,8 +372,11 @@ const RUBRIC_OF: Record<Outcome, string> = { memory: 'recall-answer-v2', persona
 /** A contrast's two arms. */
 export const armsOf = (contrast: Contrast): [string, string] => contrast.split('-') as [string, string];
 
-/** One test of a contrast under one seat, over the cards both arms hold. `raw` reads the judges' own answers on leaked items and leaves out every item that holds a placeholder. */
-function contrastStat(sealed: SealedFile, contrast: Contrast, outcome: Outcome, seat: Seat, raw = false): ContrastStat {
+/**
+ * One test of a contrast under one seat, over the cards both arms hold. `raw` reads the judges' own answers on leaked
+ * items and leaves out every item that holds a placeholder; `keep` leaves out every item whose id it refuses.
+ */
+function contrastStat(sealed: SealedFile, contrast: Contrast, outcome: Outcome, seat: Seat, raw = false, keep: (id: string) => boolean = () => true): ContrastStat {
   const [x, y] = armsOf(contrast);
   // One difference per card: a card's scripts are pooled, so a card with two conversations counts once.
   const cards = [...new Set(Object.values(sealed.items).filter((i) => i.scriptId).map((i) => i.cardId).filter((c): c is string => Boolean(c)))].sort();
@@ -386,21 +390,21 @@ function contrastStat(sealed: SealedFile, contrast: Contrast, outcome: Outcome, 
     for (const card of cards) {
       const rateOf = (arm: string) => {
         const graded = itemsOf(sealed, (i) => acrossSession(i) && i.cardId === card && i.arms[0] === arm && !(raw && placeholder(i)))
+          .filter(([id]) => keep(id))
           .map(([id, item]) => ({ turn: `${item.scriptId}|${item.turn}`, pass: recallPass(seat.answers.get(id)) }))
-          .filter((g) => g.pass !== null);
+          .filter((g): g is { turn: string; pass: boolean } => g.pass !== null);
         return graded;
       };
-      const gx = rateOf(x);
-      const gy = rateOf(y);
-      if (gx.length === 0 || gy.length === 0) continue;
-      differences.push(gx.filter((g) => g.pass).length / gx.length - gy.filter((g) => g.pass).length / gy.length);
-      const byTurn = new Map(gy.map((g) => [g.turn, g.pass]));
-      for (const g of gx) {
-        const other = byTurn.get(g.turn);
-        if (other === undefined) continue;
-        if (g.pass && other) both += 1;
-        else if (g.pass) xOnly += 1;
-        else if (other) yOnly += 1;
+      // Both arms' rates over the callbacks graded on both, joined by script and turn: a turn graded on one arm alone
+      // never moves the card's difference.
+      const byTurn = new Map(rateOf(y).map((g) => [g.turn, g.pass]));
+      const joined = rateOf(x).flatMap((g) => (byTurn.has(g.turn) ? [{ x: g.pass, y: byTurn.get(g.turn)! }] : []));
+      if (joined.length === 0) continue;
+      differences.push(joined.filter((j) => j.x).length / joined.length - joined.filter((j) => j.y).length / joined.length);
+      for (const j of joined) {
+        if (j.x && j.y) both += 1;
+        else if (j.x) xOnly += 1;
+        else if (j.y) yOnly += 1;
         else neither += 1;
       }
     }
@@ -412,7 +416,7 @@ function contrastStat(sealed: SealedFile, contrast: Contrast, outcome: Outcome, 
   let losses = 0;
   let ties = 0;
   for (const card of cards) {
-    const pairs = itemsOf(sealed, (i) => i.kind === 'pair' && i.cardId === card && i.arms.includes(x) && i.arms.includes(y) && !(raw && placeholder(i)));
+    const pairs = itemsOf(sealed, (i) => i.kind === 'pair' && i.cardId === card && i.arms.includes(x) && i.arms.includes(y) && !(raw && placeholder(i))).filter(([id]) => keep(id));
     let net = 0;
     let counted = 0;
     for (const [id, item] of pairs) {
@@ -478,6 +482,15 @@ export function buildReport(input: ReportInput): PersonaReport {
   }
   const models = input.seats.map((s) => s.seat.model);
   if (new Set(models).size !== models.length) throw new Error(`persona report: a seat appears twice (${models.join(', ')}); each judge grades once`);
+  // Two seats are one judge when the models they resolved to meet (gpt-4o answered as gpt-4o-2024-08-06, and a seat
+  // that asked for gpt-4o-2024-08-06): each grade's resolved model is in the answers, a cached grade's too.
+  const resolved = input.seats.map((s) => new Set([s.seat.model, ...s.answers.map((a) => a.returnedModel).filter((m): m is string => typeof m === 'string' && m.length > 0)]));
+  for (let i = 0; i < resolved.length; i += 1) {
+    for (let j = i + 1; j < resolved.length; j += 1) {
+      const met = [...resolved[i]!].filter((m) => resolved[j]!.has(m));
+      if (met.length > 0) throw new Error(`persona report: ${models[i]} and ${models[j]} both graded on ${met.join(', ')}; each judge grades once`);
+    }
+  }
   for (const run of input.seats) {
     if (run.setSha256 !== sealed.setSha256) {
       throw new Error(`persona report: ${run.seat.model} graded emitted set ${run.setSha256}, not this sealed key's ${sealed.setSha256}`);
@@ -542,9 +555,10 @@ export function buildReport(input: ReportInput): PersonaReport {
     }
   }
   const familyTests = PRIMARY.filter((c) => delivery[c].status === 'in family').flatMap((contrast) => OUTCOMES.map((outcome) => ({ contrast, outcome })));
-  const rawPs = familyTests.map((t) => stats.get(`${t.contrast}|${t.outcome}`)?.[primary.model]?.p ?? 1);
-  const holmPs = holmAdjust(rawPs);
-  const family = familyTests.map((t, i) => ({ ...t, rawP: rawPs[i] ?? null, holmP: holmPs[i] ?? null }));
+  // A test with no observations keeps its slot in the correction at p = 1, and publishes no p of its own.
+  const rawPs = familyTests.map((t) => stats.get(`${t.contrast}|${t.outcome}`)?.[primary.model]?.p ?? null);
+  const holmPs = holmAdjust(rawPs.map((p) => p ?? 1));
+  const family = familyTests.map((t, i) => ({ ...t, rawP: rawPs[i] ?? null, holmP: rawPs[i] === null || rawPs[i] === undefined ? null : holmPs[i] ?? null }));
 
   // The gates.
   const mechanicsLines: PersonaReport['gates']['mechanics']['lines'] = [];
@@ -609,10 +623,17 @@ export function buildReport(input: ReportInput): PersonaReport {
       if (agree && agree.agreement !== null && agree.agreement < RULES.agreementFloor) labels.push('judges disagree');
       if (!second) labels.push('one deciding judge');
       if (!mechanicsPassed) labels.push('mechanics only');
+      const own = bySeat[primary.model];
+      if (inFamily && (!own || own.estimate === null || own.p === null)) labels.push('no graded items under the primary judge');
+      // The second judge's sign is read on the items both deciding judges graded, never on items the primary did not.
+      const shared = inFamily && second
+        ? contrastStat(sealed, contrast, outcome, second, false, (id) => primary.answers.get(id) != null && second.answers.get(id) != null)
+        : undefined;
+      if (shared && shared.estimate === null) labels.push('the deciding judges share no graded item');
       const decides = inFamily && labels.length === 0;
       if (decides) {
         const p = bySeat[primary.model]!;
-        const s2 = second ? bySeat[second.model]! : undefined;
+        const s2 = shared;
         const estimate = p.estimate ?? 0;
         const sameSign = s2 ? Math.sign(s2.estimate ?? 0) === Math.sign(estimate) && estimate !== 0 : true;
         const share = p.items.kind === 'preference' ? p.items.winShare?.estimate ?? null : null;
@@ -719,12 +740,19 @@ export function buildReport(input: ReportInput): PersonaReport {
     }
   }
 
-  // Costs: per arm, the subject and embedding cost, its attributable grading per seat, and cost per pass.
+  // Costs: per arm, the subject and embedding cost, its attributable grading per seat, and cost per pass. A paid
+  // attempt that answers for several items (one prompt, one cached grade) is split among them, so it counts once.
+  const holders = new Map<Seat, Map<string, number>>();
+  for (const seat of seats) {
+    const count = new Map<string, number>();
+    for (const a of seat.run.answers) for (const at of a.attempts) if (at.id) count.set(at.id, (count.get(at.id) ?? 0) + 1);
+    holders.set(seat, count);
+  }
   const gradingOf = (seat: Seat, predicate: (item: SealedItem) => boolean): number =>
     seat.run.answers.filter((a) => {
       const item = sealed.items[a.id];
       return item !== undefined && predicate(item);
-    }).reduce((sum, a) => sum + a.attempts.reduce((s, at) => s + at.usd, 0), 0);
+    }).reduce((sum, a) => sum + a.attempts.reduce((s, at) => s + (at.id ? at.usd / (holders.get(seat)!.get(at.id) ?? 1) : at.usd), 0), 0);
   const costArms: PersonaReport['costs']['arms'] = {};
   for (const arm of arms) {
     const r = scored[arm]!.costs;
@@ -782,8 +810,15 @@ export function buildReport(input: ReportInput): PersonaReport {
         const reverse = CONTRASTS.find((c) => c === `${dearer}-${cheapest}`);
         const used = direct ?? reverse;
         const d = used ? delivery[used] : undefined;
-        if (!used || !d || !d.present || d.status === 'withheld' || d.status === 'absent' || d.unmatched) {
-          blocked.push(`${dearer} against ${cheapest}: ${!d || !d.present ? 'not compared' : d.unmatched ? 'unmatched' : 'withheld'}`);
+        // Every comparison the suggestion uses must be matched on both checks, a described one too.
+        if (!used || !d || !d.present || !d.checks123 || !d.check4.passed) {
+          blocked.push(`${dearer} against ${cheapest}: ${!d || !d.present ? 'not compared' : !d.checks123 ? 'withheld' : 'unmatched'}`);
+        }
+        // A primary outcome that gives no reading (the floor gate, a failed calibration, judges who disagree) is no
+        // estimate to suggest from.
+        for (const outcome of OUTCOMES) {
+          const read = outcomes.find((o) => o.contrast === used && o.outcome === outcome);
+          if (read?.inFamily && read.reading === null) blocked.push(`${dearer} against ${cheapest}, ${outcome}: no reading (${read.labels.join('; ')})`);
         }
         for (const outcome of OUTCOMES) {
           if (deciding.some((s) => (outcome === 'memory' ? failed(s, 'callbackStem') : failed(s, 'pairwise')))) {
