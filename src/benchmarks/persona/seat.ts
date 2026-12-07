@@ -71,7 +71,11 @@ export interface JudgeRun {
   answers: JudgeAnswer[];
   /** This invocation's spend: a cached answer's earlier attempts are in its `attempts`, never counted here again. */
   costs: { usd: number; attempts: number; calls: number; cachedItems: number };
-  stopped: null | { reason: 'spend-stop' | 'model' | 'setup-fault'; message: string; before?: string };
+  /**
+   * Why the seat stopped before its last item: `spend-stop`, a response naming another `model`, a `setup-fault`, or a
+   * `cache` write that failed after a grade was paid for (that grade is kept in `answers`; nothing more is sent).
+   */
+  stopped: null | { reason: 'spend-stop' | 'model' | 'setup-fault' | 'cache'; message: string; before?: string };
 }
 
 /** Sends one prompt to a seat under a schema. Injected in tests; {@link seatCaller} builds the real one. */
@@ -92,11 +96,30 @@ export function sameJudgeModel(requested: string, returned: string | null, provi
   if (!returned.startsWith(`${requested}-`)) return false;
   const suffix = returned.slice(requested.length + 1);
   if (provider === 'anthropic') return /^\d{8}$/.test(suffix) && !/-\d{8}$/.test(requested);
-  return !isDatedSnapshot(requested) && isDatedSnapshot(returned);
+  // The date alone: gpt-4o-mini-2024-07-18 is another model than gpt-4o, though it starts with it and is dated.
+  return !isDatedSnapshot(requested) && /^\d{4}-\d{2}-\d{2}$/.test(suffix);
 }
 
 /** A usage count: a whole number of 0 or more, else null. */
 const count = (value: unknown): number | null => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null);
+
+/**
+ * The endpoint a seat sends to, as its cache key reads it: `OPENAI_BASE_URL` (else api.openai.com) or
+ * `ANTHROPIC_BASE_URL` (else api.anthropic.com), with no credentials, query or fragment.
+ */
+export function seatEndpoint(provider: JudgeSeat['provider'], env: NodeJS.ProcessEnv = process.env): string {
+  const raw = (provider === 'openai' ? env.OPENAI_BASE_URL?.trim() || 'https://api.openai.com/v1' : env.ANTHROPIC_BASE_URL?.trim() || 'https://api.anthropic.com').replace(/\/+$/, '');
+  try {
+    const url = new URL(raw);
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
+    return url.toString().replace(/\/+$/, '');
+  } catch {
+    return raw;
+  }
+}
 
 /** Why a seat's endpoint cannot take the key and the prompts: only the vendor's own host over https, or this machine. */
 export function seatEndpointProblem(provider: JudgeSeat['provider'], baseUrl: string): string | null {
@@ -228,12 +251,13 @@ const sha256 = (value: string): string => createHash('sha256').update(value).dig
 export const JUDGE_CACHE_VERSION = 'persona-judge-cache/1';
 
 /**
- * The cache file of an item's answer: by the provider, the model, the rubric, its answer schema, the request
- * settings the seat sends and the prompt's hash. A grade is reused only for the same call.
+ * The cache file of an item's answer: by the provider, the endpoint ({@link seatEndpoint}), the model, the rubric, its
+ * answer schema, the request settings the seat sends and the prompt's hash. A grade is reused only for the same call,
+ * so a stub's grade never answers for the vendor.
  */
-export function cacheFileOf(cacheDir: string, seat: JudgeSeat, rubric: RubricId, schema: AnswerSchema, prompt: string): string {
+export function cacheFileOf(cacheDir: string, seat: JudgeSeat, rubric: RubricId, schema: AnswerSchema, prompt: string, endpoint = ''): string {
   const settings = seat.provider === 'openai' ? openaiSeatSettings(seat.model) : { thinking: false, effort: 'low' };
-  const key = JSON.stringify({ v: JUDGE_CACHE_VERSION, provider: seat.provider, model: seat.model, rubric, schema, settings, prompt: sha256(prompt) });
+  const key = JSON.stringify({ v: JUDGE_CACHE_VERSION, provider: seat.provider, endpoint, model: seat.model, rubric, schema, settings, prompt: sha256(prompt) });
   return path.join(cacheDir, `${sha256(key)}.json`);
 }
 
@@ -246,6 +270,8 @@ export interface JudgeOptions {
   schemas: Record<RubricId, AnswerSchema>;
   costTracker: CostTracker;
   cacheDir: string;
+  /** The endpoint the seat sends to ({@link seatEndpoint}): part of the cache key. The CLI always gives it. */
+  endpoint?: string;
   /** Stops before an item once the seat's booked cost this run reaches it, in USD. */
   spendStop?: number;
 }
@@ -269,7 +295,7 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
   for (const item of items) {
     const schema = o.schemas[item.rubric];
     if (!schema) throw new Error(`item ${item.id}: no answer schema for rubric ${item.rubric}`);
-    const cacheFile = cacheFileOf(o.cacheDir, o.seat, item.rubric, schema, item.prompt);
+    const cacheFile = cacheFileOf(o.cacheDir, o.seat, item.rubric, schema, item.prompt, o.endpoint ?? '');
     const cached = await fs
       .readFile(cacheFile, 'utf8')
       .then((raw) => JSON.parse(raw) as { answer: Record<string, unknown>; attempts?: JudgeAttempt[] })
@@ -292,12 +318,16 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
       try {
         reply = await o.call(item.prompt, item.rubric, schema);
       } catch (error) {
-        const usage = (error as { usage?: { prompt_tokens?: number; completion_tokens?: number } }).usage;
+        // A failed call's usage is read as a successful one's: a count that is not a whole number of 0 or more is none,
+        // and the attempt is booked unpriced rather than priced from it.
+        const usage = (error as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } }).usage;
+        const promptTokens = count(usage?.prompt_tokens);
+        const completionTokens = count(usage?.completion_tokens);
         const usd =
-          usage?.prompt_tokens !== undefined
-            ? o.costTracker.record({ category: 'judge', model: o.seat.model, tokensIn: usage.prompt_tokens, tokensOut: usage.completion_tokens ?? 0, tag: `${item.id}:${attempt + 1}` })
+          promptTokens !== null
+            ? o.costTracker.record({ category: 'judge', model: o.seat.model, tokensIn: promptTokens, tokensOut: completionTokens ?? 0, tag: `${item.id}:${attempt + 1}` })
             : 0;
-        answer.attempts.push({ ok: false, parsed: false, promptTokens: usage?.prompt_tokens ?? null, completionTokens: usage?.completion_tokens ?? null, usd, error: error instanceof Error ? error.message : String(error) });
+        answer.attempts.push({ ok: false, parsed: false, promptTokens, completionTokens, usd, error: error instanceof Error ? error.message : String(error) });
         run.costs.attempts += 1;
         run.costs.usd += usd;
         if (error instanceof SetupFaultError) {
@@ -306,13 +336,15 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
         }
         continue;
       }
+      const promptTokens = count(reply.promptTokens);
+      const completionTokens = count(reply.completionTokens);
       const usd =
-        reply.promptTokens !== null
-          ? o.costTracker.record({ category: 'judge', model: o.seat.model, tokensIn: reply.promptTokens, tokensOut: reply.completionTokens ?? 0, tag: `${item.id}:${attempt + 1}` })
+        promptTokens !== null
+          ? o.costTracker.record({ category: 'judge', model: o.seat.model, tokensIn: promptTokens, tokensOut: completionTokens ?? 0, tag: `${item.id}:${attempt + 1}` })
           : 0;
       const parsed = parseAnswerText(reply.text);
       const problem = parsed === undefined ? 'the reply holds no JSON object' : answerProblem(parsed, schema);
-      answer.attempts.push({ ok: true, parsed: problem === null, promptTokens: reply.promptTokens, completionTokens: reply.completionTokens, usd });
+      answer.attempts.push({ ok: true, parsed: problem === null, promptTokens, completionTokens, usd });
       run.costs.attempts += 1;
       run.costs.usd += usd;
       if (!sameJudgeModel(o.seat.model, reply.model, o.seat.provider)) {
@@ -322,11 +354,18 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
       if (problem === null) {
         answer.answer = parsed as Record<string, unknown>;
         answer.ungraded = false;
-        await fs.writeFile(
-          cacheFile,
-          `${JSON.stringify({ v: JUDGE_CACHE_VERSION, seat: o.seat, returnedModel: reply.model, rubric: item.rubric, answer: answer.answer, attempts: answer.attempts })}\n`,
-          'utf8',
-        );
+        try {
+          await fs.writeFile(
+            cacheFile,
+            `${JSON.stringify({ v: JUDGE_CACHE_VERSION, seat: o.seat, returnedModel: reply.model, rubric: item.rubric, answer: answer.answer, attempts: answer.attempts })}\n`,
+            'utf8',
+          );
+        } catch (error) {
+          // The grade is paid for and kept; a seat that cannot cache would pay for its later grades again on a resume.
+          const why = (error as { code?: unknown }).code ?? (error instanceof Error ? error.message : String(error));
+          run.stopped = { reason: 'cache', message: `the answer cache could not be written (${String(why)}); the grades so far are kept` };
+          return run;
+        }
         break;
       }
     }

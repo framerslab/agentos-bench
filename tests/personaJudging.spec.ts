@@ -24,7 +24,7 @@ import { armRunConfig, type PersonaArm, type PersonaRunFile } from '../src/bench
 import { AA_ARM, emitItems, emittedSetProblems, PLACEHOLDER, type EmittedItem, type MaskingList, type RubricTexts } from '../src/benchmarks/persona/judging.js';
 import { armRecordsOf, completedCohort } from '../src/benchmarks/persona/report.js';
 import { answersFileName } from '../src/benchmarks/persona/cli.js';
-import { cacheFileOf, judgeItems, openaiSeatSettings, sameJudgeModel, seatCaller, type SeatCall } from '../src/benchmarks/persona/seat.js';
+import { cacheFileOf, judgeItems, openaiSeatSettings, sameJudgeModel, seatCaller, seatEndpoint, type SeatCall } from '../src/benchmarks/persona/seat.js';
 import { startOpenAiStub, type OpenAiStub } from './helpers/openaiStub.js';
 import { personaFixture } from './helpers/personaFixture.js';
 
@@ -348,15 +348,19 @@ describe('persona judge', () => {
     expect(first.answers.every((a) => !a.ungraded)).toBe(true);
     expect(calls.n).toBe(set.items.length);
     expect(first.costs.usd).toBeGreaterThan(0);
+    const otherCalls = { n: 0 };
     const other = await judgeItems(set.items, {
       seat: { provider: 'openai', model: 'gpt-6.2-sol' },
-      call: async (p, r, s) => ({ ...(await validSeat({ n: 0 })(p, r, s)), model: 'gpt-6.2-sol' }),
+      call: async (p, r, s) => ({ ...(await validSeat(otherCalls)(p, r, s)), model: 'gpt-6.2-sol' }),
       schemas: set.schemas,
       setSha256: set.sealed.setSha256,
       costTracker: new CostTracker(),
       cacheDir,
     });
     expect(other.answers.map((a) => a.id)).toEqual(first.answers.map((a) => a.id));
+    // The second seat graded every item itself: none of the first seat's grades answered for it.
+    expect(otherCalls.n).toBe(set.items.length);
+    expect(other.answers.every((a) => !a.cached)).toBe(true);
     const resumed = await judgeItems(set.items, { seat, call: validSeat(calls), schemas: set.schemas, setSha256: set.sealed.setSha256, costTracker: new CostTracker(), cacheDir });
     expect(calls.n).toBe(set.items.length);
     expect(resumed.costs.cachedItems).toBe(set.items.length);
@@ -489,6 +493,8 @@ describe('persona judge', () => {
   it("takes a dated version of the seat's model, and no other model", () => {
     expect(sameJudgeModel('gpt-4o', 'gpt-4o-2024-08-06')).toBe(true);
     expect(sameJudgeModel('gpt-4o-2024-08-06', 'gpt-4o-2024-11-20')).toBe(false);
+    // Another model whose id starts with the seat's and ends in a date.
+    expect(sameJudgeModel('gpt-4o', 'gpt-4o-mini-2024-07-18')).toBe(false);
     expect(sameJudgeModel('claude-sonnet-5-5', 'claude-sonnet-5-5-20261015', 'anthropic')).toBe(true);
     expect(sameJudgeModel('claude-sonnet-5-5', 'claude-opus-5-5-20261015', 'anthropic')).toBe(false);
     expect(sameJudgeModel('claude-sonnet-5-5-20261015', 'claude-sonnet-5-5-20261101', 'anthropic')).toBe(false);
@@ -500,6 +506,58 @@ describe('persona judge', () => {
     expect(cacheFileOf(tmp, { provider: 'anthropic', model: 'm' }, 'recall-answer-v2', set.schemas['recall-answer-v2'], 'p')).not.toBe(openaiFile);
     expect(cacheFileOf(tmp, { provider: 'openai', model: 'm' }, 'false-premise-v1', set.schemas['false-premise-v1'], 'p')).not.toBe(openaiFile);
     expect(cacheFileOf(tmp, { provider: 'openai', model: 'm' }, 'recall-answer-v2', set.schemas['recall-answer-v2'], 'p')).toBe(openaiFile);
+    // The model alone, and the endpoint alone: a stub's grade never answers for the vendor.
+    expect(cacheFileOf(tmp, { provider: 'openai', model: 'n' }, 'recall-answer-v2', set.schemas['recall-answer-v2'], 'p')).not.toBe(openaiFile);
+    const stubbed = cacheFileOf(tmp, { provider: 'openai', model: 'm' }, 'recall-answer-v2', set.schemas['recall-answer-v2'], 'p', seatEndpoint('openai', { OPENAI_BASE_URL: 'http://127.0.0.1:4010/v1' }));
+    const vendor = cacheFileOf(tmp, { provider: 'openai', model: 'm' }, 'recall-answer-v2', set.schemas['recall-answer-v2'], 'p', seatEndpoint('openai', {}));
+    expect(stubbed).not.toBe(vendor);
+    // The endpoint without its credentials: the key never lands in the cache's key.
+    expect(seatEndpoint('openai', { OPENAI_BASE_URL: 'https://user:secret@api.openai.com/v1/?x=1' })).toBe('https://api.openai.com/v1');
+    expect(seatEndpoint('anthropic', {})).toBe('https://api.anthropic.com');
+  });
+
+  it('books a failed or answered call whose usage is malformed, unpriced, never priced from it', async () => {
+    const set = emitSynthetic();
+    const items = set.items.slice(0, 2);
+    const costTracker = new CostTracker();
+    let n = 0;
+    const run = await judgeItems(items, {
+      seat: { provider: 'openai', model: 'gpt-4o-2024-08-06' },
+      call: async () => {
+        n += 1;
+        // The first item's first call fails with a negative count; every later one answers with a fractional count.
+        if (n === 1) throw Object.assign(new Error('the judge call failed (HTTP 500)'), { usage: { prompt_tokens: -5000, completion_tokens: 3 } });
+        return { text: '{"class":"asserts-correct"}', model: 'gpt-4o-2024-08-06', promptTokens: 12.5, completionTokens: 3 };
+      },
+      schemas: set.schemas,
+      setSha256: set.sealed.setSha256,
+      costTracker,
+      cacheDir: path.join(tmp, 'cache'),
+    });
+    const attempts = run.answers.flatMap((a) => a.attempts);
+    expect(attempts.length).toBeGreaterThanOrEqual(3);
+    expect(run.costs.attempts).toBe(attempts.length);
+    expect(attempts.every((a) => a.usd === 0 && a.promptTokens === null)).toBe(true);
+    expect(attempts[0]).toMatchObject({ ok: false, completionTokens: 3 });
+    expect(run.costs.usd).toBe(0);
+    expect(costTracker.totals.totalUsd).toBe(0);
+  });
+
+  it('keeps a grade it paid for when the cache cannot be written, and stops before the next item', async () => {
+    const set = emitSynthetic();
+    const items = set.items.slice(0, 3);
+    const seat = { provider: 'openai' as const, model: 'gpt-4o-2024-08-06' };
+    const cacheDir = path.join(tmp, 'cache');
+    // A folder where the first item's cache file goes: reading it finds no answer, and writing it fails.
+    await fs.mkdir(cacheFileOf(cacheDir, seat, items[0]!.rubric, set.schemas[items[0]!.rubric], items[0]!.prompt, 'https://api.openai.com/v1'), { recursive: true });
+    const calls = { n: 0 };
+    const run = await judgeItems(items, { seat, call: validSeat(calls), schemas: set.schemas, setSha256: set.sealed.setSha256, costTracker: new CostTracker(), cacheDir, endpoint: 'https://api.openai.com/v1' });
+    expect(run.stopped).toMatchObject({ reason: 'cache' });
+    expect(calls.n).toBe(1);
+    expect(run.answers).toHaveLength(1);
+    expect(run.answers[0]).toMatchObject({ id: items[0]!.id, ungraded: false, cached: false });
+    expect(run.answers[0]!.attempts).toHaveLength(1);
+    expect(run.costs.usd).toBeGreaterThan(0);
   });
 
   it('reads a usage that is negative, fractional or not finite as no usage', () => {

@@ -15,7 +15,7 @@ import { gmiUpstreamBaseUrl, gmiUpstreamProblem } from '../../drivers/upstream.j
 import { checkPack, packSha256, personaPackSchema, type PersonaPack } from './pack.js';
 import { addFirstPass, parsePersonaArm, personaRunFileName, personaRunHeader, runPersona, runPreflight, type PersonaArm, type PersonaRunFile, type PersonaRunRequest } from './run.js';
 import { AA_ARM, emitItems, emittedFiles, emittedSetSha256, maskingSchema, rubricsSchema, type AnswerSchema, type EmittedItem, type RubricId, type SealedFile } from './judging.js';
-import { judgeItems, seatCaller, type JudgeRun } from './seat.js';
+import { judgeItems, seatCaller, seatEndpoint, type JudgeRun } from './seat.js';
 import { armRecordsOf, buildReport, completedCohort, dryRunProblem, reportMarkdown, type ArmRecords } from './report.js';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -374,6 +374,7 @@ export function registerPersonaCommands(program: Command): void {
         schemas: read.schemas as Record<RubricId, AnswerSchema>,
         costTracker: new CostTracker(),
         cacheDir: opts.cache ?? path.join(opts.out, 'cache'),
+        endpoint: seatEndpoint(opts.judgeProvider),
         ...(opts.spendStop !== undefined ? { spendStop: opts.spendStop } : {}),
       });
       // Named by the set too: a seat's answers to another emitted set never replace these, and a resumed seat updates its own.
