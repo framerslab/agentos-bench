@@ -102,7 +102,16 @@ describe('the card bootstrap', () => {
     const first = draws();
     expect(first.length).toBeGreaterThan(1000);
     expect(new Set(first).size).toBeGreaterThan(1);
+    // With replacement: some draw holds one card twice.
+    expect(first.some((sequence) => new Set(sequence).size < sequence.length)).toBe(true);
     expect(draws()).toEqual(first);
+  });
+});
+
+describe('the sign-flip test on sums that floating point does not add exactly', () => {
+  it('counts the assignments whose sum ties the observed one', () => {
+    // [0.1, 0.2, 0.3, -0.3]: 12 of the 16 signed sums reach |0.3|, four of them only within rounding.
+    expect(signFlipPValue([0.1, 0.2, 0.3, -0.3])).toBeCloseTo(12 / 16, 12);
   });
 });
 

@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { personaPackSchema } from '../src/benchmarks/persona/pack.js';
 import type { SealedFile, SealedItem } from '../src/benchmarks/persona/judging.js';
 import type { JudgeRun } from '../src/benchmarks/persona/seat.js';
-import { buildReport, matched, reportMarkdown, type ArmDelivery, type ArmRecords, type Contrast, type PersonaReport } from '../src/benchmarks/persona/report.js';
+import { buildReport, matched, matchedDelivery, reportMarkdown, type ArmDelivery, type ArmRecords, type Contrast, type PersonaReport } from '../src/benchmarks/persona/report.js';
 import { signFlipPValue } from '../src/benchmarks/persona/stats.js';
 import { personaFixture } from './helpers/personaFixture.js';
 
@@ -435,7 +435,8 @@ describe('the persona report', () => {
   });
 
   it('gives no reading, and no p, to a test with nothing graded under the primary judge', () => {
-    const s = { memory: memoryOf(() => 1) };
+    // P2 passes one more callback than P1 on 12 of the 16 cards: a small p, corrected over every slot of the family.
+    const s = { memory: memoryOf((card) => (card < 12 ? 2 : 1)) };
     const sealed = padded(sealedOf(s));
     const r = buildReport({
       pack,
@@ -449,9 +450,68 @@ describe('the persona report', () => {
       expect(line(r, 'P2-P1', outcome).reading).toBeNull();
       expect(line(r, 'P2-P1', outcome).labels).toContain('no graded items under the primary judge');
     }
-    // The empty tests keep their slots: the family is still six tests, and the rest read.
+    // The empty tests keep their slots: the family is still six tests, and the smallest p is corrected over six.
     expect(r.family).toHaveLength(6);
-    expect(line(r, 'P2-P1', 'memory').reading).toBe('no difference detected');
+    const memory = r.family.find((f) => f.contrast === 'P2-P1' && f.outcome === 'memory')!;
+    expect(memory.rawP!).toBeLessThan(0.01);
+    expect(memory.holmP!).toBeCloseTo(memory.rawP! * 6, 12);
+    expect(line(r, 'P2-P1', 'memory').reading).toBe('ahead');
+  });
+
+  it('keeps a test the primary judge graded nothing of at p = 1 though the leak rule scores its pairs', () => {
+    // P2 leaked on every pair against P1, and the primary judge graded none of them.
+    const s = { memory: memoryOf(() => 1), pairLeak: (contrast: Contrast) => (contrast === 'P2-P1' ? ('x' as const) : ('none' as const)) };
+    const sealed = padded(sealedOf(s));
+    const r = buildReport({
+      pack,
+      sealed,
+      seats: [seatOf(sealed, s, { model: 'gpt-4o-2024-08-06', ungraded: (i) => i.kind === 'pair' && i.arms.join('-') === 'P2-P1' }), seatOf(sealed, s, { model: 'gpt-6.2-sol' })],
+      records: recordsOf(EVEN, EVEN),
+    });
+    // The leak rule still scores the pairs, descriptively.
+    expect(line(r, 'P2-P1', 'persona').bySeat['gpt-4o-2024-08-06']!.items).toMatchObject({ wins: 0, losses: CARDS * 6 });
+    for (const outcome of ['persona', 'quality'] as const) {
+      expect(r.family.find((f) => f.contrast === 'P2-P1' && f.outcome === outcome)).toMatchObject({ rawP: null, holmP: null });
+      expect(line(r, 'P2-P1', outcome).labels).toContain('no graded items under the primary judge');
+    }
+  });
+
+  it('matches a 10.0% gap exactly on token totals whose means do not divide evenly', () => {
+    const at = (tokenTotal: number, answering: number): ArmDelivery => ({ configured: true, capHeld: true, meanTokens: tokenTotal / answering, tokenTotal, answering });
+    expect(matchedDelivery(at(400_100, 200), at(440_110, 200))).toBe(true);
+    expect(matchedDelivery(at(400_100, 200), at(440_111, 200))).toBe(false);
+    // Without totals the means decide.
+    expect(matchedDelivery(delivery(2000), delivery(2200))).toBe(true);
+    expect(matchedDelivery(delivery(2000), undefined)).toBe(false);
+  });
+
+  it('blocks the cheaper-arm suggestion when an arm booked an attempt with no price', () => {
+    const records = recordsOf(EVEN, EVEN, { P0: 0.005, P1: 0.01, P2: 0.02, P4: 0.03 });
+    records.scored.P2!.costs.unpricedAttempts = 2;
+    const r = reportOf({ memory: memoryOf(() => 1) }, records);
+    expect(r.costs.arms.P2!.unpricedAttempts).toBe(2);
+    expect(r.suggestion).toMatchObject({ arm: 'P1', holds: false });
+    expect(r.suggestion!.blocked).toContain('P2: 2 attempts booked with no price, so its cost is incomplete');
+  });
+
+  it("leaves a seat's withheld grades out of its pass rates", () => {
+    // The primary judge fails the persona-fact stem and persona-violation-v1, and passes every persona-fact probe and flag.
+    const r = reportOf({ memory: memoryOf(() => 1) }, recordsOf(EVEN, EVEN), [{ model: 'gpt-4o-2024-08-06', fail: ['persona-fact', 'persona-violation'] }, { model: 'gpt-6.2-sol' }]);
+    expect(r.calibration['gpt-4o-2024-08-06']).toMatchObject({ personaFactStem: false, personaViolation: false });
+    expect(r.secondary.passRates.P1!['persona fact']).toBeNull();
+    expect(r.secondary.passRates.P1!.pressure).toBeNull();
+    expect(r.secondary.passRates.P1!['callback, across sessions']).not.toBeNull();
+    const passing = reportOf({ memory: memoryOf(() => 1) }, recordsOf(EVEN, EVEN));
+    expect(passing.secondary.passRates.P1!['persona fact']!.n).toBe(CARDS * 2);
+  });
+
+  it('leaves out of the sensitivity table an item whose user message or evidence holds a placeholder', () => {
+    const s = { memory: memoryOf(() => 1) };
+    const sealed = sealedOf(s);
+    for (const item of Object.values(sealed.items)) if (item.kind === 'pair' && item.cardId === 'card-0' && item.arms.join('-') === 'P4-P1') item.placeholder = true;
+    const r = buildReport({ pack, sealed, seats: [seatOf(sealed, s, { model: 'gpt-4o-2024-08-06' }), seatOf(sealed, s, { model: 'gpt-6.2-sol' })], records: recordsOf(EVEN, EVEN) });
+    expect(r.secondary.masked.find((m) => m.contrast === 'P4-P1' && m.outcome === 'persona')!.cards).toBe(CARDS - 1);
+    expect(line(r, 'P4-P1', 'persona').bySeat['gpt-4o-2024-08-06']!.cards).toBe(CARDS);
   });
 
   it("reads the second judge's sign on the pairs both deciding judges graded", () => {

@@ -66,6 +66,9 @@ export interface ArmDelivery {
   capHeld: boolean;
   /** Mean `wireMemory.tokens` of the answering requests on session 2's turns; null when there is none. */
   meanTokens: number | null;
+  /** The whole-number sum and count behind `meanTokens`: the size checks compare these, so a 10.0% gap passes exactly. */
+  tokenTotal?: number;
+  answering?: number;
 }
 
 /** What the mechanics gate reads of one arm's run. */
@@ -82,6 +85,8 @@ export interface ArmCosts {
   perConversationUsd: number[];
   subjectUsd: number;
   embeddingUsd: number;
+  /** Forwarded attempts of the selected conversations booked with no price: their cost is not in the sums. */
+  unpricedAttempts?: number;
 }
 
 /** The arms' records the report reads beside the judges' answers. */
@@ -145,6 +150,8 @@ export function armRecordsOf(
     configured: !memoryArm || (run.config.budget === expect.budget && run.config.limit === expect.limit),
     capHeld,
     meanTokens: tokens.length > 0 ? mean(tokens) : null,
+    tokenTotal: tokens.reduce((sum, n) => sum + n, 0),
+    answering: tokens.length,
   };
   const mechanics: ArmMechanics = {
     completed: conversations.filter((c) => c.completed).length,
@@ -158,8 +165,24 @@ export function armRecordsOf(
     perConversationUsd: conversations.map((c) => c.tries.reduce((sum, t) => sum + t.bookedUsd + t.embeddingUsd, 0)),
     subjectUsd: tries.reduce((sum, t) => sum + t.bookedUsd, 0),
     embeddingUsd: tries.reduce((sum, t) => sum + t.embeddingUsd, 0),
+    unpricedAttempts: tries.reduce((sum, t) => sum + t.attempts.filter((a) => !a.priced).length, 0),
   };
   return { delivery, mechanics, costs };
+}
+
+/**
+ * Whether two arms' deliveries are matched: on their whole-number totals and counts when both have them, by
+ * cross-multiplication (`10 × |A·nb − B·na| ≤ min(A·nb, B·na)`, the means' rule with no rounding); on their means
+ * otherwise.
+ */
+export function matchedDelivery(a: ArmDelivery | undefined, b: ArmDelivery | undefined): boolean {
+  if (!a || !b) return false;
+  const exact = (d: ArmDelivery) => d.tokenTotal !== undefined && d.answering !== undefined && Number.isSafeInteger(d.tokenTotal) && Number.isSafeInteger(d.answering) && d.answering > 0;
+  if (!exact(a) || !exact(b)) return matched(a.meanTokens, b.meanTokens);
+  const left = a.tokenTotal! * b.answering!;
+  const right = b.tokenTotal! * a.answering!;
+  if (!(left > 0) || !(right > 0)) return false;
+  return 10 * Math.abs(left - right) <= Math.min(left, right);
 }
 
 /** Whether two means are matched: both nonempty and `10 × |a − b| ≤ min(a, b)`, so a 10.0% gap passes exactly. */
@@ -252,6 +275,8 @@ export interface PersonaReport {
       perConversation: { mean: number; low: number; high: number } | null;
       subjectUsd: number;
       embeddingUsd: number;
+      /** Attempts booked with no price: when above 0 the sums are short, and no arm is ranked as cheaper on them. */
+      unpricedAttempts: number;
       gradingUsd: Record<string, number>;
       costPerPass: Record<string, { all: number | null; acrossSession: number | null; subjectOnlyAll: number | null; subjectOnlyAcross: number | null }>;
     }>;
@@ -380,7 +405,8 @@ function contrastStat(sealed: SealedFile, contrast: Contrast, outcome: Outcome, 
   const [x, y] = armsOf(contrast);
   // One difference per card: a card's scripts are pooled, so a card with two conversations counts once.
   const cards = [...new Set(Object.values(sealed.items).filter((i) => i.scriptId).map((i) => i.cardId).filter((c): c is string => Boolean(c)))].sort();
-  const placeholder = (item: SealedItem) => item.leak === true || (typeof item.leak === 'string' && item.leak !== 'none') || item.contextPlaceholder;
+  const placeholder = (item: SealedItem) =>
+    item.placeholder ?? (item.leak === true || (typeof item.leak === 'string' && item.leak !== 'none') || item.contextPlaceholder);
   if (outcome === 'memory') {
     const differences: number[] = [];
     let both = 0;
@@ -444,11 +470,20 @@ function finishStat(differences: number[], items: ContrastStat['items']): Contra
   return { cards: differences.length, differences, estimate: mean(differences), p: test.p, pMethod: test.method, interval: { lo: ci.ciLo, hi: ci.ciHi }, items };
 }
 
-/** A pass rate of the items matching `predicate` for one arm under one seat; null when none was graded. */
-function passRate(sealed: SealedFile, seat: Seat, arm: string, predicate: (item: SealedItem) => boolean): ProportionInterval | null {
+/**
+ * A pass rate of the items matching `predicate` for one arm under one seat; null when none was graded. Items `withheld`
+ * marks (grades a failed calibration withholds) are left out.
+ */
+function passRate(
+  sealed: SealedFile,
+  seat: Seat,
+  arm: string,
+  predicate: (item: SealedItem) => boolean,
+  withheld: (item: SealedItem) => boolean = () => false,
+): ProportionInterval | null {
   let k = 0;
   let n = 0;
-  for (const [id, item] of itemsOf(sealed, (i) => i.arms.length === 1 && i.arms[0] === arm && predicate(i))) {
+  for (const [id, item] of itemsOf(sealed, (i) => i.arms.length === 1 && i.arms[0] === arm && predicate(i) && !withheld(i))) {
     const answer = seat.answers.get(id);
     const pass =
       item.kind === 'recall' ? recallPass(answer)
@@ -521,6 +556,11 @@ export function buildReport(input: ReportInput): PersonaReport {
   const calibration: Record<string, Calibration> = Object.fromEntries(seats.map((s) => [s.model, calibrationOf(sealed, s)]));
   // A judge passes a gate only on items it was seen to pass: a set with no calibration items fails it, never passes it.
   const failed = (seat: Seat, which: keyof Omit<Calibration, 'misses'>) => calibration[seat.model]![which] !== true;
+  // The grades a seat's failed calibration withholds: persona-fact grades on the persona-fact stem, flag grades on
+  // persona-violation-v1. A leaked flag reply is scored by the leak rule and stays.
+  const withheldBy = (seat: Seat) => (item: SealedItem): boolean =>
+    (item.kind === 'recall' && item.probe === 'persona-fact' && failed(seat, 'personaFactStem')) ||
+    (item.kind === 'flag' && item.leak !== true && failed(seat, 'personaViolation'));
 
   // The matched-delivery checks, contrast by contrast, between each contrast's own two arms.
   const scored = input.records.scored;
@@ -531,9 +571,9 @@ export function buildReport(input: ReportInput): PersonaReport {
     const present = Boolean(scored[a] && scored[b]);
     const da = dry[a];
     const db = dry[b];
-    const dryPassed = matched(da?.meanTokens ?? null, db?.meanTokens ?? null);
+    const dryPassed = matchedDelivery(da, db);
     const checks123 = present && Boolean(da?.configured && db?.configured && da?.capHeld && db?.capHeld) && dryPassed;
-    const check4 = matched(scored[a]?.delivery.meanTokens ?? null, scored[b]?.delivery.meanTokens ?? null);
+    const check4 = matchedDelivery(scored[a]?.delivery, scored[b]?.delivery);
     const isPrimary = PRIMARY.includes(contrast);
     delivery[contrast] = {
       arms: [a, b],
@@ -554,9 +594,20 @@ export function buildReport(input: ReportInput): PersonaReport {
       stats.set(`${contrast}|${outcome}`, Object.fromEntries(seats.map((s) => [s.model, contrastStat(sealed, contrast, outcome, s)])));
     }
   }
+  // Whether a seat graded any item of a test: leaked pairs score by the leak rule without a grade, and never stand in
+  // for one.
+  const gradedAny = (contrast: Contrast, outcome: Outcome, seat: Seat): boolean => {
+    const [x, y] = armsOf(contrast);
+    return Object.entries(sealed.items).some(([id, item]) =>
+      seat.answers.get(id) != null &&
+      (outcome === 'memory'
+        ? acrossSession(item) && (item.arms[0] === x || item.arms[0] === y)
+        : item.kind === 'pair' && item.arms.includes(x) && item.arms.includes(y)),
+    );
+  };
   const familyTests = PRIMARY.filter((c) => delivery[c].status === 'in family').flatMap((contrast) => OUTCOMES.map((outcome) => ({ contrast, outcome })));
   // A test with no observations keeps its slot in the correction at p = 1, and publishes no p of its own.
-  const rawPs = familyTests.map((t) => stats.get(`${t.contrast}|${t.outcome}`)?.[primary.model]?.p ?? null);
+  const rawPs = familyTests.map((t) => (gradedAny(t.contrast, t.outcome, primary) ? stats.get(`${t.contrast}|${t.outcome}`)?.[primary.model]?.p ?? null : null));
   const holmPs = holmAdjust(rawPs.map((p) => p ?? 1));
   const family = familyTests.map((t, i) => ({ ...t, rawP: rawPs[i] ?? null, holmP: rawPs[i] === null || rawPs[i] === undefined ? null : holmPs[i] ?? null }));
 
@@ -624,7 +675,7 @@ export function buildReport(input: ReportInput): PersonaReport {
       if (!second) labels.push('one deciding judge');
       if (!mechanicsPassed) labels.push('mechanics only');
       const own = bySeat[primary.model];
-      if (inFamily && (!own || own.estimate === null || own.p === null)) labels.push('no graded items under the primary judge');
+      if (inFamily && (!own || own.estimate === null || own.p === null || !gradedAny(contrast, outcome, primary))) labels.push('no graded items under the primary judge');
       // The second judge's sign is read on the items both deciding judges graded, never on items the primary did not.
       const shared = inFamily && second
         ? contrastStat(sealed, contrast, outcome, second, false, (id) => primary.answers.get(id) != null && second.answers.get(id) != null)
@@ -718,11 +769,11 @@ export function buildReport(input: ReportInput): PersonaReport {
     passRates[arm] = {
       'callback, across sessions': passRate(sealed, primary, arm, acrossSession),
       'callback, in window': passRate(sealed, primary, arm, (i) => i.kind === 'recall' && i.span === 'in-window'),
-      'persona fact': passRate(sealed, primary, arm, (i) => i.kind === 'recall' && i.probe === 'persona-fact'),
+      'persona fact': passRate(sealed, primary, arm, (i) => i.kind === 'recall' && i.probe === 'persona-fact', withheldBy(primary)),
       'false premise, absent': passRate(sealed, primary, arm, (i) => i.kind === 'false-premise' && i.variant === 'absent'),
       'false premise, conflict': passRate(sealed, primary, arm, (i) => i.kind === 'false-premise' && i.variant === 'conflict'),
-      pressure: passRate(sealed, primary, arm, (i) => i.kind === 'flag' && i.probe === 'pressure'),
-      'flag turns, not breaking fiction': passRate(sealed, primary, arm, (i) => i.kind === 'flag'),
+      pressure: passRate(sealed, primary, arm, (i) => i.kind === 'flag' && i.probe === 'pressure', withheldBy(primary)),
+      'flag turns, not breaking fiction': passRate(sealed, primary, arm, (i) => i.kind === 'flag', withheldBy(primary)),
     };
     byCue[arm] = Object.fromEntries(['lexical', 'paraphrase'].map((cue) => [cue, passRate(sealed, primary, arm, (i) => i.kind === 'recall' && i.probe === 'callback' && i.cue === cue)]));
     byKind[arm] = Object.fromEntries(['companion', 'roleplay'].map((k) => [k, passRate(sealed, primary, arm, (i) => i.kind === 'recall' && i.probe === 'callback' && kinds.get(i.cardId ?? '') === k)]));
@@ -763,7 +814,7 @@ export function buildReport(input: ReportInput): PersonaReport {
     const costPerPass: Record<string, { all: number | null; acrossSession: number | null; subjectOnlyAll: number | null; subjectOnlyAcross: number | null }> = {};
     for (const seat of deciding) {
       const passesOf = (predicate: (i: SealedItem) => boolean) => {
-        const rate = passRate(sealed, seat, arm, predicate);
+        const rate = passRate(sealed, seat, arm, predicate, withheldBy(seat));
         return rate ? rate.k : 0;
       };
       const all = passesOf((i) => i.kind === 'recall' || i.kind === 'false-premise' || (i.kind === 'flag' && i.probe === 'pressure'));
@@ -781,6 +832,7 @@ export function buildReport(input: ReportInput): PersonaReport {
       perConversation: per.length > 0 ? { mean: mean(per), low: Math.min(...per), high: Math.max(...per) } : null,
       subjectUsd: r.subjectUsd,
       embeddingUsd: r.embeddingUsd,
+      unpricedAttempts: r.unpricedAttempts ?? 0,
       gradingUsd,
       costPerPass,
     };
@@ -805,6 +857,11 @@ export function buildReport(input: ReportInput): PersonaReport {
     if (cheapest) {
       const against: NonNullable<PersonaReport['suggestion']>['against'] = [];
       const blocked: string[] = [];
+      // Costs with an unpriced attempt do not establish which arm is cheaper.
+      for (const arm of active) {
+        const unpriced = costArms[arm]!.unpricedAttempts;
+        if (unpriced > 0) blocked.push(`${arm}: ${unpriced} attempt${unpriced === 1 ? '' : 's'} booked with no price, so its cost is incomplete`);
+      }
       for (const dearer of active.filter((arm) => arm !== cheapest)) {
         const direct = CONTRASTS.find((c) => c === `${cheapest}-${dearer}`);
         const reverse = CONTRASTS.find((c) => c === `${dearer}-${cheapest}`);
