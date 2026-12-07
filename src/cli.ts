@@ -53,6 +53,7 @@ import type { IEmbeddingManager } from '@framers/agentos/core/embeddings/IEmbedd
 import type { MemoryRetrievalProfile } from '@framers/agentos';
 import { SessionSummarizer } from '@framers/agentos/memory';
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamProblem } from './drivers/upstream.js';
+import { registerPersonaCommands } from './benchmarks/persona/cli.js';
 import { gmiMemoryLayoutProblem, parseGmiMemoryLayout, parseGmiRecallMode, parseGmiRerank, type GmiMemoryLayout, type GmiRerank } from './drivers/recall.js';
 import { readCaseIds } from './core/caseIds.js';
 import { isDatedSnapshot } from './core/snapshots.js';
@@ -2060,6 +2061,8 @@ export function buildCli(): Command {
        
       console.log(`Wrote ${outPath}`);
     });
+
+  registerPersonaCommands(program);
 
   return program;
 }

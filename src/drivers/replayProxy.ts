@@ -44,12 +44,28 @@ export interface ReplayScript {
   done(): void;
 }
 
+/** The tokens a forwarded response says it used: its `usage`, from a JSON answer or an event stream's chunks. */
+export interface ExchangeUsage {
+  promptTokens: number;
+  completionTokens: number;
+}
+
 /** One forwarded chat request and what came back. */
 export interface ForwardedExchange {
   /** The request's body as sent (after the script's `rewrite`, when it has one). */
   body: string;
   /** Whether the provider answered it (a 2xx status). */
   ok: boolean;
+  /** The provider's HTTP status; 0 when the request or its response was cut off before a status or a whole body. */
+  status: number;
+  /** Set when the connection failed or the response body was cut off: what the proxy's fetch reported. */
+  transportError?: string;
+  /**
+   * What the response says it used, read from its `usage` (a stream's last chunk that carries one); null when it
+   * carries none (a refused request, or a stream sent without usage). An attempt the agent retried after a failure is
+   * recorded too, so a caller can book every attempt the provider answered, not only the one whose reply was the turn's.
+   */
+  usage: ExchangeUsage | null;
   /** The reply's text ({@link responseText}); null for a refused request or a reply with no text. */
   reply: string | null;
   /** A tool step can carry both calls and a text preamble. */
@@ -155,6 +171,29 @@ function responseChoice(body: Buffer, contentType: string | null): Pick<Forwarde
   return { reply, ...(calledTools ? { calledTools: true } : {}) };
 }
 
+/** The `usage` a chat completion reports, from a JSON body or the last event-stream chunk that carries one; else null. */
+export function responseUsage(body: Buffer, contentType: string | null): ExchangeUsage | null {
+  const text = body.toString('utf8');
+  const streaming = (contentType ?? '').includes('text/event-stream');
+  const payloads = streaming ? text.split('\n').map((line) => /^data:\s*(.+)$/.exec(line.trim())?.[1]) : [text];
+  let usage: ExchangeUsage | null = null;
+  for (const payload of payloads) {
+    if (!payload || payload === '[DONE]') continue;
+    try {
+      const reported = (JSON.parse(payload) as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } } | null)?.usage;
+      if (reported && typeof reported.prompt_tokens === 'number') {
+        usage = {
+          promptTokens: reported.prompt_tokens,
+          completionTokens: typeof reported.completion_tokens === 'number' ? reported.completion_tokens : 0,
+        };
+      }
+    } catch {
+      // A payload that is not JSON reports no usage.
+    }
+  }
+  return usage;
+}
+
 export function responseText(body: Buffer, contentType: string | null): string | null {
   return responseChoice(body, contentType).reply;
 }
@@ -200,20 +239,43 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
           // Rewritten before anything is counted or sent: a rewrite that refuses the request sends nothing.
           const sent = state.rewrite ? state.rewrite(raw.toString('utf8')) : raw.toString('utf8');
           state.forwarded += 1;
-          const upstream = await fetch(`${o.upstreamBaseUrl}/chat/completions`, {
-            method: 'POST',
-            redirect: 'error',
-            headers: { 'content-type': 'application/json', authorization: `Bearer ${o.upstreamApiKey}` },
-            body: sent,
-          });
+          // A request the provider took is an attempt even when its connection drops or its body is cut off: it is
+          // recorded (status 0, or the status that came, and no usage) before the agent sees the proxy's error.
+          let upstream: Response;
+          let forwardedBody: Buffer;
+          let status = 0;
+          try {
+            upstream = await fetch(`${o.upstreamBaseUrl}/chat/completions`, {
+              method: 'POST',
+              redirect: 'error',
+              headers: { 'content-type': 'application/json', authorization: `Bearer ${o.upstreamApiKey}` },
+              body: sent,
+            });
+            status = upstream.status;
+            forwardedBody = Buffer.from(await upstream.arrayBuffer());
+          } catch (error: unknown) {
+            const cause = error instanceof Error ? error.message : String(error);
+            state.exchanges.push({ body: sent, ok: false, status, usage: null, reply: null, transportError: cause });
+            if (state.keep) {
+              let request: unknown;
+              try {
+                request = JSON.parse(sent);
+              } catch {
+                request = sent;
+              }
+              state.kept.push({ request, model: null });
+            }
+            throw error;
+          }
           const contentType = upstream.headers.get('content-type');
-          const forwardedBody = Buffer.from(await upstream.arrayBuffer());
           const model = responseModel(forwardedBody, contentType);
           // Only an answered request names the snapshot that answered: a failed one the agent retries is not checked.
           if (upstream.ok) state.models.push(model);
           state.exchanges.push({
             body: sent,
             ok: upstream.ok,
+            status: upstream.status,
+            usage: responseUsage(forwardedBody, contentType),
             ...(upstream.ok ? responseChoice(forwardedBody, contentType) : { reply: null }),
           });
           if (state.keep) {

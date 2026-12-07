@@ -209,6 +209,11 @@ export class CostTracker {
   }
 }
 
+/** Whether the tracker has a price for `model` (its own row, or its base model's for a dated id). */
+export function hasModelPrice(model: string): boolean {
+  return resolvePrice(model) !== undefined;
+}
+
 /**
  * Look up a price entry. Falls back to a base-model match when the
  * provider echoes back a versioned name (`gpt-4o-2024-11-20` →

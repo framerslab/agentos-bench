@@ -33,7 +33,7 @@ describe('the replay proxy records each forwarded exchange', () => {
       body: JSON.stringify(body),
     });
 
-  it('keeps the body, whether it was answered, and the reply, for a JSON answer and a stream', async () => {
+  it('keeps the body, whether it was answered, its status, its usage and the reply, for a JSON answer and a stream', async () => {
     const script = proxy.script('case-key');
     script.reply('Noted.');
     // A filing request is answered by the script and is not an exchange.
@@ -45,12 +45,50 @@ describe('the replay proxy records each forwarded exchange', () => {
     expect((await post('case-key', first)).status).toBe(500);
     expect((await post('case-key', second)).status).toBe(200);
     await (await post('case-key', third)).text();
+    // Each attempt's status and the usage its response reported (none for the refused one), JSON and stream alike.
+    const used = { promptTokens: 40, completionTokens: 5 };
     expect(script.forwardedExchanges()).toEqual([
-      { body: JSON.stringify(first), ok: false, reply: null },
-      { body: JSON.stringify(second), ok: true, reply: 'The 7:15 ferry.' },
-      { body: JSON.stringify(third), ok: true, reply: 'The 7:15 ferry.' },
+      { body: JSON.stringify(first), ok: false, status: 500, usage: null, reply: null },
+      { body: JSON.stringify(second), ok: true, status: 200, usage: used, reply: 'The 7:15 ferry.' },
+      { body: JSON.stringify(third), ok: true, status: 200, usage: used, reply: 'The 7:15 ferry.' },
     ]);
     script.done();
+  });
+});
+
+describe('the replay proxy records an attempt whose connection drops', () => {
+  it('keeps the attempt, its status and no usage, and answers the agent with an error', async () => {
+    const http = await import('node:http');
+    // An upstream that sends its status and part of a body, then closes the connection.
+    const upstream = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.write('{"id":"cut');
+        setTimeout(() => res.socket?.destroy(), 20);
+      });
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const port = (upstream.address() as { port: number }).port;
+    const proxy = await startReplayProxy({ upstreamBaseUrl: `http://127.0.0.1:${port}/v1`, upstreamApiKey: 'stub-upstream-key' });
+    try {
+      const script = proxy.script('cut-key');
+      script.forward();
+      const body = { model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'cut off' }] };
+      const response = await fetch(`${proxy.url}/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer cut-key', 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(response.ok).toBe(false);
+      expect(script.forwardedExchanges()).toEqual([
+        { body: JSON.stringify(body), ok: false, status: 200, usage: null, reply: null, transportError: expect.any(String) },
+      ]);
+      script.done();
+    } finally {
+      await proxy.close();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
   });
 });
 
