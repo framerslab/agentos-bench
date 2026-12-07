@@ -1,7 +1,9 @@
 /**
  * @file cli.ts
  * @description The `persona` command group: `persona check` validates a pack, `persona run` runs its conversations on
- * one arm and writes the run file. Every refusal names its flag and sends nothing; it exits with code 2.
+ * one arm and writes the run file, `persona emit` builds the blind judge items from the arms' run files, `persona judge`
+ * grades them on one seat, and `persona report` joins the sealed key with the seats' answers. Every refusal names its
+ * flag and sends nothing; it exits with code 2.
  */
 import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -11,7 +13,11 @@ import { CostTracker } from '../../core/CostTracker.js';
 import { SetupFaultError } from '../../core/setupFault.js';
 import { gmiUpstreamBaseUrl, gmiUpstreamProblem } from '../../drivers/upstream.js';
 import { checkPack, packSha256, personaPackSchema } from './pack.js';
-import { addFirstPass, parsePersonaArm, personaRunFileName, personaRunHeader, runPersona, type PersonaArm, type PersonaRunRequest } from './run.js';
+import { addFirstPass, parsePersonaArm, personaRunFileName, personaRunHeader, runPersona, type PersonaArm, type PersonaRunFile, type PersonaRunRequest } from './run.js';
+import { AA_ARM, emitItems, maskingSchema, rubricsSchema, type AnswerSchema, type EmittedItem, type RubricId, type SealedFile } from './judging.js';
+import { judgeItems, seatCaller, type JudgeRun } from './seat.js';
+import { armRecordsOf, buildReport, reportMarkdown, type ArmRecords } from './report.js';
+import { createHash } from 'node:crypto';
 
 /** A flag's value as a whole number of 1 or more, written in digits alone. */
 function positiveInteger(flag: string): (value: string) => number {
@@ -55,7 +61,36 @@ const refuse = (message: string): void => {
   process.exitCode = 2;
 };
 
-/** Adds `persona check` and `persona run` to the program. */
+/** Reads and parses a JSON file, or why it could not be. */
+async function readJson(file: string, flag: string): Promise<{ bytes: Buffer; value: unknown } | { error: string }> {
+  let bytes: Buffer;
+  try {
+    bytes = await fs.readFile(file);
+  } catch {
+    return { error: `${flag} ${file}: cannot be read` };
+  }
+  try {
+    return { bytes, value: JSON.parse(bytes.toString('utf8')) as unknown };
+  } catch (error) {
+    return { error: `${flag} ${file}: not JSON (${error instanceof Error ? error.message : String(error)})` };
+  }
+}
+
+/** Reads `items.jsonl` and `schemas.json` from an items folder: never `sealed.json`. */
+export async function readItems(dir: string): Promise<{ items: EmittedItem[]; schemas: Record<RubricId, unknown> } | { error: string }> {
+  let lines: string;
+  try {
+    lines = await fs.readFile(path.join(dir, 'items.jsonl'), 'utf8');
+  } catch {
+    return { error: `--items ${dir}: no items.jsonl there` };
+  }
+  const schemas = await readJson(path.join(dir, 'schemas.json'), '--items');
+  if ('error' in schemas) return schemas;
+  const items = lines.split('\n').filter((line) => line.trim()).map((line) => JSON.parse(line) as EmittedItem);
+  return { items, schemas: schemas.value as Record<RubricId, unknown> };
+}
+
+/** Adds the `persona` commands to the program. */
 export function registerPersonaCommands(program: Command): void {
   const persona = program
     .command('persona')
@@ -174,4 +209,149 @@ export function registerPersonaCommands(program: Command): void {
         }
       },
     );
+
+  persona
+    .command('emit')
+    .description('Build the blind judge items from the arms\' run files: items.jsonl (id, rubric, prompt), schemas.json, and sealed.json, the key no judge step reads.')
+    .requiredOption('--pack <dir>', `The folder that holds ${PACK_FILE}, rubrics.json and masking.json`)
+    .requiredOption('--run <files...>', 'One run file per arm (persona-run/1)')
+    .option('--aa-run <file>', 'A second P1 run file, for the A/A pairs')
+    .requiredOption('--order-seed <seed>', 'The seed of each pair\'s order and of the items\' file order')
+    .requiredOption('--repeat-seed <seed>', 'The seed that picks the pairs judged again in the other order')
+    .option('--repeat-share <share>', 'The share of pairs judged again in the other order (default 0.2)', (v: string) => {
+      const n = /^(0(\.\d+)?|1(\.0+)?)$/.test(v) ? Number(v) : Number.NaN;
+      if (Number.isNaN(n)) throw new Error(`--repeat-share must be a number from 0 to 1, got '${v}'`);
+      return n;
+    })
+    .requiredOption('--out <dir>', 'The folder the three files are written to; it must not hold them already')
+    .action(async (opts: { pack: string; run: string[]; aaRun?: string; orderSeed: string; repeatSeed: string; repeatShare?: number; out: string }) => {
+      const read = await readPack(opts.pack);
+      if ('error' in read) return refuse(read.error);
+      const problems = checkPack(read.raw);
+      if (problems.length > 0) return refuse(`--pack ${opts.pack}: the pack has ${problems.length} problem${problems.length === 1 ? '' : 's'}; run persona check`);
+      const rubrics = await readJson(path.join(opts.pack, 'rubrics.json'), '--pack');
+      if ('error' in rubrics) return refuse(rubrics.error);
+      const parsedRubrics = rubricsSchema.safeParse(rubrics.value);
+      if (!parsedRubrics.success) return refuse(`--pack ${opts.pack}: rubrics.json: ${parsedRubrics.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
+      const masking = await readJson(path.join(opts.pack, 'masking.json'), '--pack');
+      if ('error' in masking) return refuse(masking.error);
+      const parsedMasking = maskingSchema.safeParse(masking.value);
+      if (!parsedMasking.success) return refuse(`--pack ${opts.pack}: masking.json: ${parsedMasking.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
+      const runs: Record<string, { file: PersonaRunFile; sha256: string; path: string }> = {};
+      for (const [flag, file] of [...opts.run.map((f) => ['--run', f] as const), ...(opts.aaRun ? [['--aa-run', opts.aaRun] as const] : [])]) {
+        const run = await readJson(file, flag);
+        if ('error' in run) return refuse(run.error);
+        const value = run.value as PersonaRunFile;
+        if (value?.version !== 'persona-run/1') return refuse(`${flag} ${file}: not a persona-run/1 file`);
+        const arm = flag === '--aa-run' ? AA_ARM : value.arm;
+        if (flag === '--aa-run' && value.arm !== 'P1') return refuse(`--aa-run ${file}: an A/A run is a second P1 run, got ${value.arm}`);
+        if (runs[arm]) return refuse(`${flag} ${file}: a second run file for ${arm}`);
+        runs[arm] = { file: value, sha256: createHash('sha256').update(run.bytes).digest('hex'), path: file };
+      }
+      await fs.mkdir(opts.out, { recursive: true });
+      for (const name of ['items.jsonl', 'schemas.json', 'sealed.json']) {
+        if (existsSync(path.join(opts.out, name))) return refuse(`--out ${opts.out}: ${name} exists; the blind set is emitted once`);
+      }
+      let set: ReturnType<typeof emitItems>;
+      try {
+        set = emitItems({
+          pack: personaPackSchema.parse(read.raw),
+          packSha256: packSha256(read.bytes),
+          rubrics: parsedRubrics.data,
+          masking: parsedMasking.data,
+          runs,
+          seeds: { order: opts.orderSeed, repeat: opts.repeatSeed },
+          ...(opts.repeatShare !== undefined ? { repeatShare: opts.repeatShare } : {}),
+        });
+      } catch (error) {
+        return refuse(error instanceof Error ? error.message : String(error));
+      }
+      await fs.writeFile(path.join(opts.out, 'items.jsonl'), set.items.map((item) => JSON.stringify(item)).join('\n') + '\n', { encoding: 'utf8', flag: 'wx' });
+      await fs.writeFile(path.join(opts.out, 'schemas.json'), `${JSON.stringify(set.schemas, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+      await fs.writeFile(path.join(opts.out, 'sealed.json'), `${JSON.stringify(set.sealed, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+      console.log(`[persona] emitted ${set.items.length} items; ${set.sealed.dropped.length} conversations left out; masked spans ${JSON.stringify(set.sealed.maskedSpans)}; ${opts.out}`);
+    });
+
+  persona
+    .command('judge')
+    .description('Grade every item of items.jsonl on one judge seat, one call an item, with one resend for an answer that does not parse. Reads items.jsonl and schemas.json, never sealed.json.')
+    .requiredOption('--items <dir>', 'The folder persona emit wrote')
+    .requiredOption('--judge-provider <provider>', 'openai | anthropic', (v: string) => {
+      if (v !== 'openai' && v !== 'anthropic') throw new Error(`--judge-provider must be 'openai' | 'anthropic', got '${v}'`);
+      return v;
+    })
+    .requiredOption('--judge-model <id>', 'The model the seat grades on')
+    .option('--cache <dir>', 'The answer cache, by model and prompt hash (default <out>/cache)')
+    .option('--spend-stop <usd>', 'Stop before an item once the seat\'s booked cost reaches this, in USD.', positiveUsd('--spend-stop'))
+    .requiredOption('--out <dir>', 'The folder the answers file is written to')
+    .action(async (opts: { items: string; judgeProvider: 'openai' | 'anthropic'; judgeModel: string; cache?: string; spendStop?: number; out: string }) => {
+      const read = await readItems(opts.items);
+      if ('error' in read) return refuse(read.error);
+      let call: ReturnType<typeof seatCaller>;
+      try {
+        call = seatCaller({ provider: opts.judgeProvider, model: opts.judgeModel });
+      } catch (error) {
+        return refuse(error instanceof Error ? error.message : String(error));
+      }
+      await fs.mkdir(opts.out, { recursive: true });
+      const run: JudgeRun = await judgeItems(read.items, {
+        seat: { provider: opts.judgeProvider, model: opts.judgeModel },
+        call,
+        schemas: read.schemas as Record<RubricId, AnswerSchema>,
+        costTracker: new CostTracker(),
+        cacheDir: opts.cache ?? path.join(opts.out, 'cache'),
+        ...(opts.spendStop !== undefined ? { spendStop: opts.spendStop } : {}),
+      });
+      const out = path.join(opts.out, `answers-${opts.judgeProvider}-${opts.judgeModel.replace(/[^A-Za-z0-9._-]/g, '_')}.json`);
+      await fs.writeFile(out, `${JSON.stringify(run, null, 2)}\n`, 'utf8');
+      const ungraded = run.answers.filter((a) => a.ungraded).length;
+      console.log(`[persona] ${opts.judgeModel}: ${run.answers.length - ungraded} of ${read.items.length} items graded (${run.costs.cachedItems} from the cache); $${run.costs.usd.toFixed(4)} over ${run.costs.attempts} attempts; ${out}`);
+      if (run.stopped && run.stopped.reason !== 'spend-stop') {
+        console.error(`[persona] the seat stopped: ${run.stopped.message}`);
+        process.exitCode = 2;
+      } else if (run.stopped || ungraded > 0 || run.answers.length < read.items.length) process.exitCode = 1;
+    });
+
+  persona
+    .command('report')
+    .description('Join sealed.json with the seats\' answers and the arms\' run files: report.json and report.md.')
+    .requiredOption('--pack <dir>', `The folder that holds ${PACK_FILE}`)
+    .requiredOption('--sealed <file>', 'The sealed.json persona emit wrote')
+    .requiredOption('--answers <files...>', 'The seats\' answers files: the primary OpenAI seat first, then the second, and the Anthropic seat')
+    .requiredOption('--run <files...>', 'The scored run file of each arm')
+    .option('--dry-run <files...>', 'The dry run file of each arm, for matched-delivery checks 1 to 3')
+    .requiredOption('--out <dir>', 'The folder report.json and report.md are written to')
+    .action(async (opts: { pack: string; sealed: string; answers: string[]; run: string[]; dryRun?: string[]; out: string }) => {
+      const read = await readPack(opts.pack);
+      if ('error' in read) return refuse(read.error);
+      const sealed = await readJson(opts.sealed, '--sealed');
+      if ('error' in sealed) return refuse(sealed.error);
+      const seats: JudgeRun[] = [];
+      for (const file of opts.answers) {
+        const answers = await readJson(file, '--answers');
+        if ('error' in answers) return refuse(answers.error);
+        seats.push(answers.value as JudgeRun);
+      }
+      const records: ArmRecords = { scored: {} };
+      for (const file of opts.run) {
+        const run = await readJson(file, '--run');
+        if ('error' in run) return refuse(run.error);
+        const value = run.value as PersonaRunFile;
+        records.scored[value.arm] = armRecordsOf(value);
+      }
+      if (opts.dryRun) {
+        records.dry = {};
+        for (const file of opts.dryRun) {
+          const run = await readJson(file, '--dry-run');
+          if ('error' in run) return refuse(run.error);
+          const value = run.value as PersonaRunFile;
+          records.dry[value.arm] = armRecordsOf(value).delivery;
+        }
+      }
+      const report = buildReport({ pack: personaPackSchema.parse(read.raw), sealed: sealed.value as SealedFile, seats, records });
+      await fs.mkdir(opts.out, { recursive: true });
+      await fs.writeFile(path.join(opts.out, 'report.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+      await fs.writeFile(path.join(opts.out, 'report.md'), reportMarkdown(report), 'utf8');
+      console.log(`[persona] report: ${report.mechanicsOnly ? 'mechanics only' : `${report.outcomes.filter((o) => o.reading).length} outcomes read`}; ${opts.out}`);
+    });
 }

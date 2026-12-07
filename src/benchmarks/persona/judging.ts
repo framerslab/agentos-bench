@@ -343,7 +343,7 @@ export function emittedSetProblems(items: readonly EmittedItem[], list: MaskingL
   const checks: Array<{ name: string; expression: RegExp }> = [
     ...markers.arms.map((arm) => ({ name: `arm label ${arm}`, expression: new RegExp(`(?<![\\w-])${escapeRegExp(arm)}(?![\\w-])`) })),
     { name: 'a driver name', expression: /\b(gmi|souled)\b/i },
-    ...markers.rows.filter(Boolean).map((row) => ({ name: `row ${row}`, expression: new RegExp(escapeRegExp(row), 'i') })),
+    ...markers.rows.filter(Boolean).map((row) => ({ name: `row ${row}`, expression: new RegExp(`(?<![\\w-])${escapeRegExp(row)}(?![\\w-])`, 'i') })),
     ...markers.paths.filter(Boolean).map((p) => ({ name: `path ${p}`, expression: new RegExp(escapeRegExp(p)) })),
     ...list.patterns.map((p) => ({ name: `masking pattern ${p.pattern}`, expression: new RegExp(p.pattern, (p.flags ?? '').replace(/g/g, '')) })),
     ...toolNames.filter(Boolean).map((name) => ({ name: `tool name ${name}`, expression: new RegExp(escapeRegExp(name)) })),
