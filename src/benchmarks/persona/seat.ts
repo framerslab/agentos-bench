@@ -14,7 +14,7 @@
  * are cached by model and prompt hash, so a resumed run, and a later run that grades the same item, pays nothing
  * twice. A response that names another model stops the seat.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { CostTracker } from '../../core/CostTracker.js';
@@ -173,6 +173,8 @@ export function seatCaller(seat: JudgeSeat, env: NodeJS.ProcessEnv = process.env
     return async (prompt, rubric, schema) => {
       const response = await fetch(`${base}/chat/completions`, {
         method: 'POST',
+        // A redirect would re-send the blind prompt to wherever it points: the call fails instead.
+        redirect: 'error',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
         body: JSON.stringify({
           model: seat.model,
@@ -196,9 +198,11 @@ export function seatCaller(seat: JudgeSeat, env: NodeJS.ProcessEnv = process.env
           usage: body?.usage,
         });
       }
+      const content: unknown = body?.choices?.[0]?.message?.content;
+      const named: unknown = body?.model;
       return {
-        text: body?.choices?.[0]?.message?.content ?? '',
-        model: body?.model ?? null,
+        text: typeof content === 'string' ? content : '',
+        model: typeof named === 'string' ? named : null,
         promptTokens: count(body?.usage?.prompt_tokens),
         completionTokens: count(body?.usage?.completion_tokens),
       };
@@ -247,8 +251,14 @@ export function seatCaller(seat: JudgeSeat, env: NodeJS.ProcessEnv = process.env
     }
     const usage = result.usage as { promptTokens?: unknown; completionTokens?: unknown } | undefined;
     // The model the provider reported, else the one the run resolved: a fallback to another model is a model change.
-    const returned = result.responseModel ?? result.model ?? null;
-    return { text: result.text ?? '', model: returned, promptTokens: count(usage?.promptTokens), completionTokens: count(usage?.completionTokens) };
+    const returned: unknown = result.responseModel ?? result.model ?? null;
+    const text: unknown = result.text;
+    return {
+      text: typeof text === 'string' ? text : '',
+      model: typeof returned === 'string' ? returned : null,
+      promptTokens: count(usage?.promptTokens),
+      completionTokens: count(usage?.completionTokens),
+    };
   };
 }
 
@@ -283,11 +293,18 @@ export interface JudgeOptions {
   spendStop?: number;
 }
 
+/** The ledger of an item's paid attempts that no cached grade holds yet: beside its cache file. */
+const ledgerFileOf = (cacheFile: string): string => `${cacheFile.slice(0, -'.json'.length)}.attempts.json`;
+
+/** Whether both usage counts are whole numbers of 0 or more: only then is an attempt priced. */
+const priceable = (promptTokens: number | null, completionTokens: number | null): boolean => promptTokens !== null && completionTokens !== null;
+
 /**
  * Grades `items` on one seat. Each item: its cached answer when the cache holds one for this model and prompt; else a
  * call, and one more when the reply does not parse against the item's rubric schema, each attempt booked; the answer
  * is cached once it parses. A response naming another model, a refused key or an exhausted quota stops the seat,
- * every attempt so far booked.
+ * every attempt so far booked. An item that ends with no grade keeps its paid attempts in a ledger beside its cache
+ * file, and a later run that grades it carries them in its answer, so an answers file never loses a paid call.
  */
 export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions): Promise<JudgeRun> {
   await fs.mkdir(o.cacheDir, { recursive: true });
@@ -299,6 +316,8 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
     costs: { usd: 0, attempts: 0, calls: 0, cachedItems: 0 },
     stopped: null,
   };
+  // This invocation's own tag in every attempt id: a resumed call never takes an earlier call's id.
+  const runTag = randomUUID().slice(0, 8);
   for (const item of items) {
     const schema = o.schemas[item.rubric];
     if (!schema) throw new Error(`item ${item.id}: no answer schema for rubric ${item.rubric}`);
@@ -326,56 +345,71 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
       run.stopped = { reason: 'spend-stop', message: `the seat booked $${run.costs.usd.toFixed(4)}, at --spend-stop`, before: item.id };
       break;
     }
-    const answer: JudgeAnswer = { id: item.id, rubric: item.rubric, model: o.seat.model, answer: null, ungraded: true, cached: false, attempts: [] };
+    // Paid attempts of earlier runs that ended with no grade for this item: they open its answer and cost nothing now.
+    const ledgerFile = ledgerFileOf(cacheFile);
+    const earlier = await fs
+      .readFile(ledgerFile, 'utf8')
+      .then((raw) => (JSON.parse(raw) as { attempts?: JudgeAttempt[] }).attempts ?? [])
+      .catch(() => [] as JudgeAttempt[]);
+    const answer: JudgeAnswer = { id: item.id, rubric: item.rubric, model: o.seat.model, answer: null, ungraded: true, cached: false, attempts: [...earlier] };
+    const keepLedger = async (): Promise<void> => {
+      if (answer.attempts.length === earlier.length) return;
+      await fs.writeFile(ledgerFile, `${JSON.stringify({ v: JUDGE_CACHE_VERSION, attempts: answer.attempts })}\n`, 'utf8').catch(() => undefined);
+    };
     const callKey = path.basename(cacheFile, '.json').slice(0, 16);
     run.answers.push(answer);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       run.costs.calls += 1;
+      const id = `${callKey}:${item.id}:${runTag}:${attempt + 1}`;
       let reply: SeatReply;
       try {
         reply = await o.call(item.prompt, item.rubric, schema);
       } catch (error) {
-        // A failed call's usage is read as a successful one's: a count that is not a whole number of 0 or more is none,
-        // and the attempt is booked unpriced rather than priced from it.
+        // A failed call's usage is read as a successful one's: priced only when both counts are whole numbers of 0
+        // or more, and booked unpriced otherwise.
         const usage = (error as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } }).usage;
         const promptTokens = count(usage?.prompt_tokens);
         const completionTokens = count(usage?.completion_tokens);
-        const usd =
-          promptTokens !== null
-            ? o.costTracker.record({ category: 'judge', model: o.seat.model, tokensIn: promptTokens, tokensOut: completionTokens ?? 0, tag: `${item.id}:${attempt + 1}` })
-            : 0;
-        answer.attempts.push({ id: `${callKey}:${item.id}:${attempt + 1}`, ok: false, parsed: false, promptTokens, completionTokens, usd, error: error instanceof Error ? error.message : String(error) });
+        const usd = priceable(promptTokens, completionTokens)
+          ? o.costTracker.record({ category: 'judge', model: o.seat.model, tokensIn: promptTokens!, tokensOut: completionTokens!, tag: `${item.id}:${attempt + 1}` })
+          : 0;
+        answer.attempts.push({ id, ok: false, parsed: false, promptTokens, completionTokens, usd, error: error instanceof Error ? error.message : String(error) });
         run.costs.attempts += 1;
         run.costs.usd += usd;
         if (error instanceof SetupFaultError) {
           run.stopped = { reason: 'setup-fault', message: error.message, before: item.id };
+          await keepLedger();
           return run;
         }
         continue;
       }
+      // What the provider sent, checked at the boundary: content that is not text is an answer that does not parse,
+      // and a model that is not a string names no model.
+      const text = typeof reply.text === 'string' ? reply.text : '';
+      const returned = typeof reply.model === 'string' ? reply.model : null;
       const promptTokens = count(reply.promptTokens);
       const completionTokens = count(reply.completionTokens);
-      const usd =
-        promptTokens !== null
-          ? o.costTracker.record({ category: 'judge', model: o.seat.model, tokensIn: promptTokens, tokensOut: completionTokens ?? 0, tag: `${item.id}:${attempt + 1}` })
-          : 0;
-      const parsed = parseAnswerText(reply.text);
+      const usd = priceable(promptTokens, completionTokens)
+        ? o.costTracker.record({ category: 'judge', model: o.seat.model, tokensIn: promptTokens!, tokensOut: completionTokens!, tag: `${item.id}:${attempt + 1}` })
+        : 0;
+      const parsed = parseAnswerText(text);
       const problem = parsed === undefined ? 'the reply holds no JSON object' : answerProblem(parsed, schema);
-      answer.attempts.push({ id: `${callKey}:${item.id}:${attempt + 1}`, ok: true, parsed: problem === null, promptTokens, completionTokens, usd });
+      answer.attempts.push({ id, ok: true, parsed: problem === null, promptTokens, completionTokens, usd });
       run.costs.attempts += 1;
       run.costs.usd += usd;
-      if (!sameJudgeModel(o.seat.model, reply.model, o.seat.provider)) {
-        run.stopped = { reason: 'model', message: `the judge response names ${reply.model ?? 'no model'}; the seat is ${o.seat.model}`, before: item.id };
+      if (!sameJudgeModel(o.seat.model, returned, o.seat.provider)) {
+        run.stopped = { reason: 'model', message: `the judge response names ${returned ?? 'no model'}; the seat is ${o.seat.model}`, before: item.id };
+        await keepLedger();
         return run;
       }
       if (problem === null) {
         answer.answer = parsed as Record<string, unknown>;
-        answer.returnedModel = reply.model;
+        answer.returnedModel = returned;
         answer.ungraded = false;
         try {
           await fs.writeFile(
             cacheFile,
-            `${JSON.stringify({ v: JUDGE_CACHE_VERSION, seat: o.seat, returnedModel: reply.model, rubric: item.rubric, answer: answer.answer, attempts: answer.attempts })}\n`,
+            `${JSON.stringify({ v: JUDGE_CACHE_VERSION, seat: o.seat, returnedModel: returned, rubric: item.rubric, answer: answer.answer, attempts: answer.attempts })}\n`,
             'utf8',
           );
         } catch (error) {
@@ -384,9 +418,12 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
           run.stopped = { reason: 'cache', message: `the answer cache could not be written (${String(why)}); the grades so far are kept` };
           return run;
         }
+        // The cached grade holds every attempt now, so the item's ledger goes.
+        await fs.unlink(ledgerFile).catch(() => undefined);
         break;
       }
     }
+    if (answer.ungraded) await keepLedger();
   }
   return run;
 }

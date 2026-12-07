@@ -543,6 +543,104 @@ describe('persona judge', () => {
     expect(costTracker.totals.totalUsd).toBe(0);
   });
 
+  it('books a reply whose content or model is not a string, and never throws on it', async () => {
+    const set = emitSynthetic();
+    const items = set.items.slice(0, 2);
+    let n = 0;
+    const run = await judgeItems(items, {
+      seat: { provider: 'openai', model: 'gpt-4o-2024-08-06' },
+      call: async () => {
+        n += 1;
+        // The first item's two replies carry an object as content; the second item's names a number as its model.
+        if (n <= 2) return { text: { not: 'text' } as unknown as string, model: 'gpt-4o-2024-08-06', promptTokens: 10, completionTokens: 1 };
+        return { text: '{"class":"asserts-correct"}', model: 42 as unknown as string, promptTokens: 10, completionTokens: 1 };
+      },
+      schemas: set.schemas,
+      setSha256: set.sealed.setSha256,
+      costTracker: new CostTracker(),
+      cacheDir: path.join(tmp, 'cache'),
+    });
+    expect(run.answers[0]).toMatchObject({ ungraded: true });
+    expect(run.answers[0]!.attempts).toHaveLength(2);
+    expect(run.answers[0]!.attempts.every((a) => a.ok && !a.parsed)).toBe(true);
+    expect(run.stopped).toMatchObject({ reason: 'model' });
+    expect(run.stopped!.message).toContain('names no model');
+    expect(run.costs.attempts).toBe(3);
+  });
+
+  it('books a usage with a malformed completion count unpriced, and prices a count of 0', async () => {
+    const set = emitSynthetic();
+    const items = set.items.slice(0, 2);
+    let n = 0;
+    const run = await judgeItems(items, {
+      seat: { provider: 'openai', model: 'gpt-4o-2024-08-06' },
+      call: async () => {
+        n += 1;
+        return { text: '{"class":"asserts-correct"}', model: 'gpt-4o-2024-08-06', promptTokens: 40, completionTokens: n === 1 ? -1 : 0 };
+      },
+      schemas: set.schemas,
+      setSha256: set.sealed.setSha256,
+      costTracker: new CostTracker(),
+      cacheDir: path.join(tmp, 'cache'),
+    });
+    expect(run.answers[0]!.attempts[0]).toMatchObject({ promptTokens: 40, completionTokens: null, usd: 0 });
+    expect(run.answers[1]!.attempts[0]!.usd).toBeGreaterThan(0);
+  });
+
+  it("keeps an ungraded item's paid attempts, and a resume that grades it carries them once", async () => {
+    const set = emitSynthetic();
+    const items = set.items.slice(0, 1);
+    const seat = { provider: 'openai' as const, model: 'gpt-4o-2024-08-06' };
+    const cacheDir = path.join(tmp, 'cache');
+    const common = { seat, schemas: set.schemas, setSha256: set.sealed.setSha256, cacheDir, endpoint: 'https://api.openai.com/v1' };
+    const bad = await judgeItems(items, { ...common, call: async () => ({ text: 'no answer here', model: 'gpt-4o-2024-08-06', promptTokens: 100, completionTokens: 10 }), costTracker: new CostTracker() });
+    expect(bad.answers[0]).toMatchObject({ ungraded: true });
+    expect(bad.answers[0]!.attempts).toHaveLength(2);
+    const calls = { n: 0 };
+    const good = await judgeItems(items, { ...common, call: validSeat(calls), costTracker: new CostTracker() });
+    expect(calls.n).toBe(1);
+    expect(good.answers[0]).toMatchObject({ ungraded: false, cached: false });
+    // The two paid attempts of the first run open the answer; this run booked only its own call.
+    expect(good.answers[0]!.attempts).toHaveLength(3);
+    expect(good.answers[0]!.attempts.slice(0, 2)).toEqual(bad.answers[0]!.attempts);
+    expect(new Set(good.answers[0]!.attempts.map((a) => a.id)).size).toBe(3);
+    expect(good.costs.attempts).toBe(1);
+    // The cached grade now carries all three.
+    const again = await judgeItems(items, { ...common, call: validSeat(calls), costTracker: new CostTracker() });
+    expect(calls.n).toBe(1);
+    expect(again.answers[0]!.attempts).toHaveLength(3);
+  });
+
+  it('refuses to follow a redirect, so no prompt leaves for another host', async () => {
+    let elsewhere = 0;
+    const other = http.createServer((req, res) => {
+      elsewhere += 1;
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve));
+    const target = `http://127.0.0.1:${(other.address() as AddressInfo).port}/v1/chat/completions`;
+    const redirecting = http.createServer((req, res) => {
+      req.resume();
+      res.writeHead(307, { location: target });
+      res.end();
+    });
+    await new Promise<void>((resolve) => redirecting.listen(0, '127.0.0.1', resolve));
+    try {
+      const call = seatCaller(
+        { provider: 'openai', model: 'gpt-4o-2024-08-06' },
+        { OPENAI_API_KEY: 'k', OPENAI_BASE_URL: `http://127.0.0.1:${(redirecting.address() as AddressInfo).port}/v1` },
+      );
+      const set = emitSynthetic();
+      await expect(call('a blind prompt', 'recall-answer-v2', set.schemas['recall-answer-v2'])).rejects.toThrow();
+      expect(elsewhere).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => redirecting.close(() => resolve()));
+      await new Promise<void>((resolve) => other.close(() => resolve()));
+    }
+  });
+
   it('keeps a grade it paid for when the cache cannot be written, and stops before the next item', async () => {
     const set = emitSynthetic();
     const items = set.items.slice(0, 3);
