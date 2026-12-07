@@ -181,11 +181,12 @@ export function responseUsage(body: Buffer, contentType: string | null): Exchang
     if (!payload || payload === '[DONE]') continue;
     try {
       const reported = (JSON.parse(payload) as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } } | null)?.usage;
-      if (reported && typeof reported.prompt_tokens === 'number') {
-        usage = {
-          promptTokens: reported.prompt_tokens,
-          completionTokens: typeof reported.completion_tokens === 'number' ? reported.completion_tokens : 0,
-        };
+      // Counts are whole numbers of 0 or more; a usage that reports anything else is no usage, so the attempt is unpriced.
+      const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+      if (reported) {
+        const prompt: unknown = reported.prompt_tokens;
+        const completion: unknown = reported.completion_tokens ?? 0;
+        usage = count(prompt) && count(completion) ? { promptTokens: prompt, completionTokens: completion } : null;
       }
     } catch {
       // A payload that is not JSON reports no usage.
