@@ -246,7 +246,9 @@ describe('persona emit, the set it writes', () => {
     const after = emitSynthetic({ reply: (arm, scriptId, turn) => (arm === 'P2' && scriptId === 'script-1' && turn === 5 ? 'So, another reply 5.' : undefined) });
     const idOf = (set: ReturnType<typeof emitSynthetic>, key: string) => Object.entries(set.sealed.items).find(([, i]) => i.key === key)![0];
     expect(idOf(after, 'pair|script-1|5|P2|P1')).not.toBe(idOf(before, 'pair|script-1|5|P2|P1'));
-    expect(idOf(after, 'pair|script-1|8|P2|P1')).toBe(idOf(before, 'pair|script-1|8|P2|P1'));
+    // P2's later pairs show the changed reply as context, so they change too; an item without P2's text does not.
+    expect(idOf(after, 'pair|script-1|8|P2|P1')).not.toBe(idOf(before, 'pair|script-1|8|P2|P1'));
+    expect(idOf(after, 'pair|script-1|5|P4|P1')).toBe(idOf(before, 'pair|script-1|5|P4|P1'));
     expect(after.sealed.setSha256).not.toBe(before.sealed.setSha256);
   });
 
