@@ -26,7 +26,7 @@ import { resolveRunConfig } from '../../core/BenchmarkRunner.js';
 import { AGENTOS_VERSION } from '../../drivers/constants.js';
 import { souledAgentosProblem } from '../../drivers/agentMemory.js';
 import { gmiMemoryLayoutProblem } from '../../drivers/recall.js';
-import { parseDatasetDate, TURN_STEP_MS } from '../../drivers/turnDates.js';
+import { filedTurnAt, parseDatasetDate, sendableAt, TURN_STEP_MS } from '../../drivers/turnDates.js';
 import type { DriverAgentOptions, DriverCaseSpec } from '../../drivers/gmiDriver.js';
 import { runDriverConversation, type Conversation, type ConversationRecord } from '../../drivers/conversation.js';
 import { instructionsOf } from './instructions.js';
@@ -135,14 +135,39 @@ export async function armProblem(request: PersonaRunRequest): Promise<string | n
  * Why `request` cannot run over `pack` as asked, or null: the arm's settings on the installed library and the scripts
  * it names. Asked before anything is sent or written, by the CLI and again by {@link runPersona}.
  */
-export async function runPreflight(pack: PersonaPack, request: PersonaRunRequest): Promise<string | null> {
+export async function runPreflight(pack: PersonaPack, request: PersonaRunRequest, now: number = Date.now()): Promise<string | null> {
   const problem = await armProblem(request);
   if (problem) return problem;
   if (request.scripts !== undefined && request.scripts.length === 0) return '--scripts names no script';
-  if (request.scripts) {
-    const missing = [...new Set(request.scripts)].filter((id) => !pack.scripts.some((s) => s.id === id));
+  const wanted = request.scripts ? new Set(request.scripts) : undefined;
+  if (wanted) {
+    const missing = [...wanted].filter((id) => !pack.scripts.some((s) => s.id === id));
     if (missing.length > 0) return `--scripts names ${missing.join(', ')}, which the pack does not hold`;
   }
+  for (const s of pack.scripts) {
+    if (wanted && !wanted.has(s.id)) continue;
+    const dates = scriptDatesProblem(s, now);
+    if (dates) return dates;
+  }
+  return null;
+}
+
+/**
+ * Why a script's turns cannot go at their dates on the wall clock `now`, or null. AgentOS refuses a live turn's time
+ * more than a day ahead, and would file a seeded session dated so with no time: each session's last stepped time is
+ * checked before anything is sent.
+ */
+export function scriptDatesProblem(script: PersonaScript, now: number): string | null {
+  for (const h of script.history) {
+    const filed = h.exchanges.filter((e) => e.user.trim().length > 0).length;
+    const at = parseDatasetDate(h.date);
+    if (filed > 0 && at !== undefined && !sendableAt(filedTurnAt(at, filed - 1), now)) {
+      return `script ${script.id}: history session ${h.sessionId} is dated more than a day ahead, which AgentOS does not take as a turn's time`;
+    }
+  }
+  const turns = conversationOf(script).turns;
+  const late = turns.findIndex((t) => t.at !== undefined && !sendableAt(t.at, now));
+  if (late >= 0) return `script ${script.id}: live turn ${late + 1} is dated more than a day ahead, which AgentOS does not take as a turn's time`;
   return null;
 }
 
@@ -230,10 +255,14 @@ export interface PersonaRunFile {
   conversations: PersonaConversationResult[];
   costs: { readerUsd: number; embeddingUsd: number; totalUsd: number; attempts: number; unpricedAttempts: number };
   /**
-   * Why the run stopped before its last script: `spend-stop` before a conversation once the booked cost reached
-   * `--spend-stop`; `setup-fault` after a conversation that met one (every attempt it forwarded is booked in it).
+   * Why the run stopped before its last script: `spend-stop` before a conversation, or before a retry of one
+   * (`beforeTry`, the try it did not start; the tries made are kept), once the booked cost reached `--spend-stop`;
+   * `setup-fault` after a conversation that met one (every attempt it forwarded is booked in it).
    */
-  stopped: null | { reason: 'spend-stop'; atUsd: number; before: string } | { reason: 'setup-fault'; atUsd: number; in: string; message: string };
+  stopped:
+    | null
+    | { reason: 'spend-stop'; atUsd: number; before: string; beforeTry?: number }
+    | { reason: 'setup-fault'; atUsd: number; in: string; message: string };
 }
 
 /**
@@ -320,7 +349,13 @@ export async function runPersona(
     file.instructions[card.id] = instructions.sha256;
     const c = { id: script.id, type: 'persona', question: '', haystack: [], expected: '' } as BenchCase;
     const tries: ConversationRecord[] = [];
+    let stopBeforeTry: number | undefined;
     for (let attempt = 0; attempt <= retries; attempt += 1) {
+      // A retry is a new conversation from the start: the spend stop holds before it as before the first try.
+      if (attempt > 0 && request.spendStop !== undefined && env.costTracker.totals.totalUsd >= request.spendStop) {
+        stopBeforeTry = attempt + 1;
+        break;
+      }
       const spec = await armCaseSpec(request.arm, c, ctx, { instructions: instructions.text, model, maxTokens: request.maxTokens });
       file.pins.driverVersion = spec.driverVersion;
       const record = await runDriverConversation({ ...conversationOf(script), id: `${script.id}-try-${attempt + 1}` }, ctx, spec, expect, model);
@@ -343,6 +378,10 @@ export async function runPersona(
     });
     if (last.setupFault) {
       file.stopped = { reason: 'setup-fault', atUsd: env.costTracker.totals.totalUsd, in: script.id, message: last.setupFault };
+      break;
+    }
+    if (stopBeforeTry !== undefined) {
+      file.stopped = { reason: 'spend-stop', atUsd: env.costTracker.totals.totalUsd, before: script.id, beforeTry: stopBeforeTry };
       break;
     }
   }

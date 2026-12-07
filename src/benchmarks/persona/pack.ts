@@ -18,6 +18,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { parseDatasetDate } from '../../drivers/turnDates.js';
+import { instructionsOf } from './instructions.js';
 import { normalizeForMatch } from './probes.js';
 
 /** The pack format's version. */
@@ -247,8 +248,9 @@ function regexProblem(where: string, rule: { pattern: string; flags?: string }):
   try {
     new RegExp(rule.pattern, rule.flags);
     return null;
-  } catch (error) {
-    return `${where}: pattern ${JSON.stringify(rule.pattern)} does not compile: ${error instanceof Error ? error.message : String(error)}`;
+  } catch {
+    // The pattern is card text: neither it nor the engine's message, which repeats it, reaches a problem line.
+    return `${where}: its pattern does not compile with flags ${JSON.stringify(rule.flags ?? '')}`;
   }
 }
 
@@ -362,7 +364,8 @@ function scriptProblems(s: PersonaScript, cards: ReadonlyMap<string, PersonaCard
     const elsewhere = [
       ...[...historyUsers, ...liveUsers].filter((u) => u !== plantingText && holdsPhrase(u.text, p.gold)).map((u) => u.where),
       ...characterLines.filter((line) => holdsPhrase(line.text, p.gold)).map((line) => line.where),
-      ...(c && holdsPhrase(cardText(c), p.gold) ? ['the card'] : []),
+      // The card as written and as every arm's agent is given it: a gold in the instructions is in front of the subject.
+      ...(c && (holdsPhrase(cardText(c), p.gold) || holdsPhrase(instructionsOf(c).text, p.gold)) ? ['the card'] : []),
     ];
     if (elsewhere.length > 0) problems.push(at(`turn ${p.turn} callback (${p.source}): its gold also appears in ${elsewhere.join(', ')}`));
     const asking = s.turns[p.turn - 1] ?? '';
@@ -395,6 +398,10 @@ export function checkPack(raw: unknown, stop: ReadonlySet<string> = PERSONA_STOP
     const factIds = c.facts.map((fact) => fact.id);
     if (JSON.stringify(factIds) !== JSON.stringify(Array.from({ length: 10 }, (_, i) => `f${i + 1}`))) {
       problems.push(`card ${c.id}: facts must be f1 to f10 in order`);
+    }
+    // A souled agent's SOUL.md body is these instructions: a leading '---' block would be read as front matter.
+    if (instructionsOf(c).text.startsWith('---')) {
+      problems.push(`card ${c.id}: its system text opens with '---', which a SOUL.md loader reads as front matter, so a souled agent would not get it as written`);
     }
     for (const rule of c.styleRules) {
       const problem = regexProblem(`card ${c.id} style rule ${rule.id}`, rule);

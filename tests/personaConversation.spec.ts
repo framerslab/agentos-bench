@@ -20,6 +20,8 @@ import { runDriverConversation, type Conversation } from '../src/drivers/convers
 import type { DriverCaseSpec } from '../src/drivers/gmiDriver.js';
 import type { DriverTurnResult } from '../src/drivers/filing.js';
 import { instructionsOf } from '../src/benchmarks/persona/instructions.js';
+import { scriptDatesProblem } from '../src/benchmarks/persona/run.js';
+import { COGNITIVE_MAX_STEPS } from '../src/drivers/constants.js';
 import { exactMatchHit, normalizeForMatch, styleAdherence } from '../src/benchmarks/persona/probes.js';
 import { resetGmiDriver } from '../src/drivers/gmiDriver.js';
 import { wireMemoryPieces } from '../src/drivers/wireMemory.js';
@@ -283,7 +285,33 @@ describe('the persona conversation suite', () => {
       expect(record.error).toMatch(/turn 2/);
       expect(record.turns[1].reply).toBeNull();
       expect(record.attempts).toHaveLength(chat.length);
-      expect(record.attempts.filter((a: { turn: number }) => a.turn === 2).length).toBeGreaterThan(1);
+      // The configured limit itself: every step up to it forwarded and booked, and the error names the limit.
+      expect(record.attempts.filter((a: { turn: number }) => a.turn === 2)).toHaveLength(COGNITIVE_MAX_STEPS);
+      expect(record.error).toMatch(/step limit/);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'stops before a retry once the booked cost reaches --spend-stop, keeping the try it made',
+    async () => {
+      await stub.close();
+      const toolTurn = personaFixture().scripts[0]!.turns[1]!;
+      stub = await startOpenAiStub((chat: StubChat) => {
+        const users = chat.body.messages.filter((m) => m.role === 'user');
+        if (textOf(users[users.length - 1]?.content).includes(toolTurn)) {
+          return { text: 'Let me look.', calls: [{ name: 'read_memory_page', args: { id: 'missing-page' } }] };
+        }
+        return REPLY;
+      });
+      process.env.OPENAI_BASE_URL = stub.url;
+      const { run, exitCode } = await runArm('P4', ['--retries', '2', '--spend-stop', '0.000001']);
+      expect(exitCode).toBe(1);
+      // The first try failed past the stop: no second conversation was started.
+      expect(run.conversations[0].tries).toHaveLength(1);
+      expect(run.conversations[0].completed).toBe(false);
+      expect(run.stopped).toMatchObject({ reason: 'spend-stop', before: 'script-1', beforeTry: 2 });
+      expect(run.costs.totalUsd).toBeGreaterThanOrEqual(0.000001);
     },
     TIMEOUT,
   );
@@ -389,6 +417,23 @@ describe('the persona conversation suite', () => {
     expect(stub.chat).toHaveLength(0);
     expect(existsSync(outDir)).toBe(false);
   });
+
+  it('refuses a session dated more than a day ahead before anything is sent', async () => {
+    const ahead = personaFixture();
+    ahead.scripts[0]!.sessionDates[1] = '2099-01-01';
+    expect(checkPack(ahead)).toEqual([]);
+    await writePack(ahead);
+    const { exitCode, errors, chat } = await runArm('P0');
+    expect(exitCode).toBe(2);
+    expect(errors).toContain('script script-1: live turn 9 is dated more than a day ahead');
+    expect(chat).toHaveLength(0);
+    expect(existsSync(outDir)).toBe(false);
+    // A seeded history session dated so is refused too, never filed with no time.
+    const history = personaFixture().scripts[0]!;
+    history.history[0]!.date = '2099-01-01';
+    expect(scriptDatesProblem(history as Parameters<typeof scriptDatesProblem>[0], Date.now())).toContain('history session h1 is dated more than a day ahead');
+    expect(scriptDatesProblem(personaFixture().scripts[0]! as Parameters<typeof scriptDatesProblem>[0], Date.now())).toBeNull();
+  }, TIMEOUT);
 
   it('refuses a request the stub answers under another snapshot, and stops the run on it', async () => {
     await stub.close();
@@ -637,9 +682,27 @@ describe('persona check', () => {
     ).toContainEqual(expect.stringContaining('layout: evidenceTurns must be exactly {10: U1, 12: U3, 13: U2}'));
   });
 
-  it('refuses a regular expression that does not compile', () => {
-    expect(problemsOf((p) => (p.cards[0]!.styleRules[1]!.pattern = '(unclosed'))).toContainEqual(
-      expect.stringContaining('card card-a style rule s2: pattern "(unclosed" does not compile'),
+  it('refuses a regular expression that does not compile, naming the rule and never its pattern', () => {
+    const problems = problemsOf((p) => (p.cards[0]!.styleRules[1]!.pattern = '(unclosed'));
+    expect(problems).toContainEqual(expect.stringContaining('card card-a style rule s2: its pattern does not compile'));
+    expect(problems.join('\n')).not.toContain('unclosed');
+  });
+
+  it('refuses a gold that the instructions every arm is given hold, though the card text does not', () => {
+    const problems = problemsOf((p) => {
+      const script = p.scripts[0]!;
+      const probe = script.probes.find((pr) => pr.kind === 'callback' && pr.turn === 10) as { source: string; gold: string };
+      const plant = script.plants.find((pl) => pl.id === probe.source)!;
+      // The closing line of every card's instructions, planted as if the user said it.
+      script.turns[plant.turn! - 1] += ' Keep each reply under 120 words.';
+      probe.gold = 'keep each reply under 120 words';
+    });
+    expect(problems).toContainEqual(expect.stringContaining('script-1 turn 10 callback (U1): its gold also appears in the card'));
+  });
+
+  it("refuses a card whose text opens with '---', which a souled agent's SOUL.md would read as front matter", () => {
+    expect(problemsOf((p) => (p.cards[0]!.systemText = `---\nmood: calm\n---\n${p.cards[0]!.systemText}`))).toContainEqual(
+      expect.stringContaining("card card-a: its system text opens with '---'"),
     );
   });
 
@@ -685,6 +748,8 @@ describe('persona check', () => {
   it('lists every problem and exits 2 through the CLI', async () => {
     const pack = personaFixture();
     pack.cards[0]!.styleRules[1]!.pattern = '(unclosed';
+    // A second problem, independent of the first.
+    pack.scripts[1]!.sessionDates[1] = 'not a date';
     await fs.writeFile(path.join(tmp, 'pack.json'), JSON.stringify(pack));
     const errors: string[] = [];
     const original = console.error;
@@ -695,7 +760,8 @@ describe('persona check', () => {
       console.error = original;
     }
     expect(process.exitCode).toBe(2);
-    expect(errors.join('\n')).toContain('does not compile');
+    expect(errors.join('\n')).toContain('card card-a style rule s2: its pattern does not compile');
+    expect(errors.join('\n')).toContain("script-2 session 2's date does not parse");
   });
 });
 

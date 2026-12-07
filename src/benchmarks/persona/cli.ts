@@ -258,7 +258,7 @@ export function registerPersonaCommands(program: Command): void {
           const completed = file.conversations.filter((c) => c.completed).length;
           console.log(
             `[persona] ${opts.arm}: ${completed} of ${file.conversations.length} conversations completed; ` +
-              `$${file.costs.totalUsd.toFixed(4)} booked over ${file.costs.attempts} attempts${file.stopped?.reason === 'spend-stop' ? `; stopped at --spend-stop before ${file.stopped.before}` : ''}; ${out}`,
+              `$${file.costs.totalUsd.toFixed(4)} booked over ${file.costs.attempts} attempts${file.stopped?.reason === 'spend-stop' ? `; stopped at --spend-stop before ${file.stopped.before}${file.stopped.beforeTry ? ` try ${file.stopped.beforeTry}` : ''}` : ''}; ${out}`,
           );
           if (file.stopped?.reason === 'setup-fault') {
             console.error(`[persona] stopped in ${file.stopped.in}: ${file.stopped.message}`);
