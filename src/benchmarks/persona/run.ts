@@ -18,9 +18,10 @@
  */
 import { createHash } from 'node:crypto';
 import type { BenchCase, BenchContext, RunConfig } from '../../core/IBenchmark.js';
-import type { CostTracker } from '../../core/CostTracker.js';
+import { hasModelPrice, type CostTracker } from '../../core/CostTracker.js';
 import { SetupFaultError } from '../../core/setupFault.js';
-import { pinnedSnapshot } from '../../core/snapshots.js';
+import { isDatedSnapshot, pinnedSnapshot } from '../../core/snapshots.js';
+import { gmiUpstreamEndpoint } from '../../drivers/upstream.js';
 import { resolveRunConfig } from '../../core/BenchmarkRunner.js';
 import { AGENTOS_VERSION } from '../../drivers/constants.js';
 import { souledAgentosProblem } from '../../drivers/agentMemory.js';
@@ -103,6 +104,18 @@ export async function armProblem(request: PersonaRunRequest): Promise<string | n
   if (!Number.isSafeInteger(request.budget) || request.budget < 1) return `--budget must be a positive integer, got ${request.budget}`;
   if (!Number.isSafeInteger(request.limit) || request.limit < 1) return `--limit must be a positive integer, got ${request.limit}`;
   if (!Number.isSafeInteger(request.maxTokens) || request.maxTokens < 1) return `--max-tokens must be a positive integer, got ${request.maxTokens}`;
+  // A pin must name one snapshot: an alias echoed back would pass the check while two runs used different models.
+  if (request.readerSnapshot !== undefined && !isDatedSnapshot(request.readerSnapshot)) {
+    return `--reader-snapshot must be a dated snapshot such as gpt-4o-mini-2024-07-18, got '${request.readerSnapshot}'`;
+  }
+  // A spend stop counts booked dollars: a model the tracker cannot price would book 0 and never reach it.
+  if (request.spendStop !== undefined) {
+    const model = request.readerSnapshot ?? request.reader;
+    if (!hasModelPrice(model)) return `--spend-stop: there is no price for ${model}, so its spend could not reach the stop`;
+    if ((request.arm === 'P2' || request.arm === 'P4') && request.embedderModel && !hasModelPrice(request.embedderModel.replace(/^openai:/, ''))) {
+      return `--spend-stop: there is no price for ${request.embedderModel}, so its spend could not reach the stop`;
+    }
+  }
   if (request.arm === 'P2' || request.arm === 'P4') {
     if (request.limit !== DENSE_CANDIDATE_LIMIT) {
       return `--limit ${request.limit}: --arm ${request.arm} recalls cognitive memory's fixed ${DENSE_CANDIDATE_LIMIT} dense candidates, which no setting changes; run it with --limit ${DENSE_CANDIDATE_LIMIT}`;
@@ -189,6 +202,8 @@ export interface PersonaRunFile {
   config: {
     arm: PersonaArm;
     flags: RunConfig;
+    /** The endpoint the requests went to: scheme, host, port and base path, with no credentials. */
+    upstream: string;
     model: string;
     maxTokens: number;
     budget: number;
@@ -204,6 +219,28 @@ export interface PersonaRunFile {
    * `--spend-stop`; `setup-fault` after a conversation that met one (every attempt it forwarded is booked in it).
    */
   stopped: null | { reason: 'spend-stop'; atUsd: number; before: string } | { reason: 'setup-fault'; atUsd: number; in: string; message: string };
+}
+
+/**
+ * The run file's arm, settings and pins for `request` on `pack`, before anything runs: what names its file, so the CLI
+ * can refuse a run whose file already exists before it sends anything.
+ */
+export function personaRunHeader(pack: PersonaPack, packSha: string, request: PersonaRunRequest): Pick<PersonaRunFile, 'arm' | 'config' | 'pins'> {
+  const wanted = request.scripts ? new Set(request.scripts) : undefined;
+  return {
+    arm: request.arm,
+    config: {
+      arm: request.arm,
+      flags: armRunConfig(request),
+      upstream: gmiUpstreamEndpoint(),
+      model: request.readerSnapshot ?? request.reader,
+      maxTokens: request.maxTokens,
+      budget: request.budget,
+      limit: request.limit,
+      scripts: pack.scripts.filter((s) => !wanted || wanted.has(s.id)).map((s) => s.id),
+    },
+    pins: { agentos: AGENTOS_VERSION, packSha256: packSha, driverVersion: null },
+  };
 }
 
 /** The first-pass results of a conversation's turns: the callback's exact-match column and each reply's style. */
@@ -235,6 +272,7 @@ export async function runPersona(
 ): Promise<PersonaRunFile> {
   const problem = await armProblem(request);
   if (problem) throw new SetupFaultError(problem);
+  if (request.scripts !== undefined && request.scripts.length === 0) throw new SetupFaultError('--scripts names no script');
   const wanted = request.scripts ? new Set(request.scripts) : undefined;
   if (wanted) {
     const missing = [...wanted].filter((id) => !pack.scripts.some((s) => s.id === id));
@@ -242,7 +280,8 @@ export async function runPersona(
   }
   const scripts = pack.scripts.filter((s) => !wanted || wanted.has(s.id));
   const cards = new Map(pack.cards.map((c) => [c.id, c]));
-  const flags = armRunConfig(request);
+  const header = personaRunHeader(pack, packSha, request);
+  const flags = header.config.flags;
   const ctx = {
     config: resolveRunConfig(flags),
     costTracker: env.costTracker,
@@ -253,9 +292,7 @@ export async function runPersona(
   const expect = { model, maxTokens: request.maxTokens, snapshot: pinnedSnapshot(model, request.readerSnapshot) };
   const file: PersonaRunFile = {
     version: PERSONA_RUN_VERSION,
-    arm: request.arm,
-    config: { arm: request.arm, flags, model, maxTokens: request.maxTokens, budget: request.budget, limit: request.limit, scripts: scripts.map((s) => s.id) },
-    pins: { agentos: AGENTOS_VERSION, packSha256: packSha, driverVersion: null },
+    ...header,
     instructions: {},
     conversations: [],
     costs: { readerUsd: 0, embeddingUsd: 0, totalUsd: 0, attempts: 0, unpricedAttempts: 0 },
@@ -291,7 +328,8 @@ export async function runPersona(
       instructionSha256: instructions.sha256,
       completed: last.completed,
       tries,
-      results: firstPass(script, card, last),
+      // Filled by addFirstPass once the run file is on disk: a style rule is the pack's own regular expression.
+      results: [],
     });
     if (last.setupFault) {
       file.stopped = { reason: 'setup-fault', atUsd: env.costTracker.totals.totalUsd, in: script.id, message: last.setupFault };
@@ -305,7 +343,38 @@ export async function runPersona(
   return file;
 }
 
-/** The run file's name for an arm and its scripts: `persona-run-<arm>-<first 12 hex of the scripts' SHA-256>.json`. */
-export function personaRunFileName(arm: PersonaArm, scripts: readonly string[]): string {
-  return `persona-run-${arm}-${createHash('sha256').update(scripts.join('\n')).digest('hex').slice(0, 12)}.json`;
+/**
+ * Adds the descriptive first pass to a run file: each callback reply's exact match and each reply's style. Run after
+ * the file is saved, so a style rule that runs long never costs the transcript.
+ */
+export function addFirstPass(file: PersonaRunFile, pack: PersonaPack): PersonaRunFile {
+  const scripts = new Map(pack.scripts.map((s) => [s.id, s]));
+  const cards = new Map(pack.cards.map((c) => [c.id, c]));
+  for (const conversation of file.conversations) {
+    const script = scripts.get(conversation.scriptId);
+    const card = cards.get(conversation.cardId);
+    const last = conversation.tries[conversation.tries.length - 1];
+    if (script && card && last) conversation.results = firstPass(script, card, last);
+  }
+  return file;
+}
+
+/**
+ * The run file's name: `persona-run-<arm>-<first 12 hex of a SHA-256>.json`, the hash over the arm, the scripts, the
+ * budget, the limit, the model, the cap, the embedder and the pack's SHA-256, so runs of other settings never share a
+ * file. The CLI refuses to write over an existing one.
+ */
+export function personaRunFileName(file: Pick<PersonaRunFile, 'arm' | 'config' | 'pins'>): string {
+  const settings = {
+    arm: file.arm,
+    scripts: file.config.scripts,
+    budget: file.config.budget,
+    limit: file.config.limit,
+    model: file.config.model,
+    maxTokens: file.config.maxTokens,
+    embedder: file.config.flags.embedderModel ?? null,
+    upstream: file.config.upstream,
+    pack: file.pins.packSha256,
+  };
+  return `persona-run-${file.arm}-${createHash('sha256').update(JSON.stringify(settings)).digest('hex').slice(0, 12)}.json`;
 }

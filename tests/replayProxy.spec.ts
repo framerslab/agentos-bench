@@ -56,6 +56,42 @@ describe('the replay proxy records each forwarded exchange', () => {
   });
 });
 
+describe('the replay proxy records an attempt whose connection drops', () => {
+  it('keeps the attempt, its status and no usage, and answers the agent with an error', async () => {
+    const http = await import('node:http');
+    // An upstream that sends its status and part of a body, then closes the connection.
+    const upstream = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.write('{"id":"cut');
+        setTimeout(() => res.socket?.destroy(), 20);
+      });
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const port = (upstream.address() as { port: number }).port;
+    const proxy = await startReplayProxy({ upstreamBaseUrl: `http://127.0.0.1:${port}/v1`, upstreamApiKey: 'stub-upstream-key' });
+    try {
+      const script = proxy.script('cut-key');
+      script.forward();
+      const body = { model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'cut off' }] };
+      const response = await fetch(`${proxy.url}/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer cut-key', 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(response.ok).toBe(false);
+      expect(script.forwardedExchanges()).toEqual([
+        { body: JSON.stringify(body), ok: false, status: 200, usage: null, reply: null, transportError: expect.any(String) },
+      ]);
+      script.done();
+    } finally {
+      await proxy.close();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+});
+
 describe('responseText', () => {
   it("reads a JSON answer's message, a stream's deltas joined, and null for anything else", () => {
     const json = Buffer.from(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'An oat flat white.' } }] }));

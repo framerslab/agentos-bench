@@ -16,6 +16,7 @@
  */
 import path from 'node:path';
 import type { BenchCase, BenchContext } from '../core/IBenchmark.js';
+import { hasModelPrice } from '../core/CostTracker.js';
 import { SetupFaultError } from '../core/setupFault.js';
 import { checkReturnedSnapshot } from '../core/snapshots.js';
 import { emptyFiling, fileHaystack, type FilingCounts } from './filing.js';
@@ -68,7 +69,10 @@ export interface ConversationAttempt {
   turn: number;
   status: number;
   ok: boolean;
-  /** Null when the response reported no usage (a refused attempt): booked at no cost, and `priced` false. */
+  /**
+   * Null when the response reported no usage (a refused attempt, a dropped connection): booked at no cost. `priced` is
+   * false then, and also when the model has no price row, so an attempt booked at 0 is never read as free.
+   */
   promptTokens: number | null;
   completionTokens: number | null;
   priced: boolean;
@@ -119,6 +123,11 @@ export interface ConversationRecord {
    * could not be built): the run stops. Every attempt forwarded before it is booked in `attempts`.
    */
   setupFault?: string;
+  /**
+   * Set when closing the agent or the spec's `done` failed after the conversation: recorded, never thrown, so the
+   * run keeps the conversation's booked attempts.
+   */
+  teardownError?: string;
   ingest: FilingCounts;
   turns: ConversationTurnRecord[];
   attempts: ConversationAttempt[];
@@ -197,6 +206,7 @@ export async function runDriverConversation(
   priceAs: string = expect.model,
 ): Promise<ConversationRecord> {
   const label = `--driver ${spec.driver}`;
+  const priceKnown = hasModelPrice(priceAs);
   // Every turn goes at its time: a driver whose sessions drop it, or a release that would, sends nothing.
   if (!spec.forwardsAt) throw new Error(`${label}: its sessions do not pass a turn's time on (forwardsAt), and a conversation's turns are dated`);
   const datesProblem = turnDatesAgentosProblem('all');
@@ -243,16 +253,15 @@ export async function runDriverConversation(
         ok: exchange.ok,
         promptTokens: usage?.promptTokens ?? null,
         completionTokens: usage?.completionTokens ?? null,
-        priced: usage !== null,
+        priced: usage !== null && priceKnown,
         usd,
       });
       record.bookedUsd += usd;
     }
     booked = exchanges.length;
   };
-  let sentChars = 0;
+  let liveChars = 0;
   let a: DriverAgent | undefined;
-  let failed = false;
   try {
     try {
       a = await spec.build({ key, baseUrl: proxy.url, storePath });
@@ -268,7 +277,6 @@ export async function runDriverConversation(
     if (ingest.writes.failed > 0) {
       throw new Error(`${label}: ${ingest.writes.failed} side(s) of the seeded history failed to write to the agent's memory`);
     }
-    sentChars += ingest.filedChars;
     script.forward();
     let sessionNumber = 1;
     for (const [index, turn] of conversation.turns.entries()) {
@@ -297,7 +305,7 @@ export async function runDriverConversation(
         latencyMs: 0,
       };
       record.turns.push(turnRecord);
-      sentChars += turn.text.length;
+      liveChars += turn.text.length;
       try {
         const result = await (turn.at !== undefined ? session.send(turn.text, { at: turn.at }) : session.send(turn.text));
         const exchanges = script.forwardedExchanges().slice(before);
@@ -317,35 +325,46 @@ export async function runDriverConversation(
         if (exchanges.length === 0 || !last?.ok) {
           throw new Error(`${label}: turn ${currentTurn} was not answered (its last forwarded attempt failed)`);
         }
+        // A last answer that asks for a tool is the step limit, not a reply.
+        if (last.calledTools) {
+          throw new Error(`${label}: turn ${currentTurn} ended on a tool call (the step limit), with no reply`);
+        }
         const written = result.memoryWrite ? await result.memoryWrite : undefined;
         for (const entry of written?.entries ?? []) turnRecord.memoryWrites[entry.outcome] += 1;
+        // A side the memory failed to write leaves a later recall short of it: the turn fails.
+        if (turnRecord.memoryWrites.failed > 0) {
+          throw new Error(`${label}: ${turnRecord.memoryWrites.failed} side(s) of turn ${currentTurn} failed to write to the agent's memory`);
+        }
         const answering = answeringExchange(exchanges, result.text)?.body ?? last.body;
         turnRecord.wireMemory = await wireMemoryOf(answering);
         turnRecord.candidates = candidatesOf(result.memoryRecall, spec.metadata?.({})?.storeRecalls, recallsBefore);
         turnRecord.reply = result.text;
-        if (ctx.config.keepPrompts) turnRecord.keptRequests = script.kept().slice(keptBefore);
       } catch (err: unknown) {
         if (err instanceof SetupFaultError) throw err;
         const refused = replayRefusalFault(script.refusals());
         if (refused) throw refused;
-        // A request that went out under another model or cap is checked on a failed turn too.
+        // A request that went out under another model or cap, or a response under another snapshot, is checked on a
+        // failed turn too: it is a setup fault, never an ordinary failure to retry.
         for (const exchange of script.forwardedExchanges().slice(before)) {
           const problem = outboundProblem(exchange.body, expect);
           if (problem) throw new SetupFaultError(`${label}: ${problem}`);
         }
+        turnRecord.returnedModels = script.models().slice(modelsBefore);
+        for (const model of turnRecord.returnedModels) checkReturnedSnapshot(expect.snapshot, model, 'subject');
         turnRecord.forwardedRequests = script.forwardedExchanges().length - before;
         turnRecord.error = err instanceof Error ? err.message : String(err);
         record.error = `turn ${currentTurn}: ${turnRecord.error}`;
         return record;
       } finally {
         turnRecord.latencyMs = Date.now() - started;
+        // Every attempt of the turn keeps its body under --keep-prompts, a failed turn's too.
+        if (ctx.config.keepPrompts) turnRecord.keptRequests = script.kept().slice(keptBefore);
         book(script.forwardedExchanges());
       }
     }
     record.completed = true;
     return record;
   } catch (err: unknown) {
-    failed = true;
     const fault = replayRefusalFault(script.refusals()) ?? (err instanceof SetupFaultError ? err : null);
     if (fault) record.setupFault = fault.message;
     else record.error = err instanceof Error ? err.message : String(err);
@@ -354,24 +373,34 @@ export async function runDriverConversation(
     // Whatever ended the conversation, every attempt the proxy forwarded is booked, and the embedding estimate once:
     // each filed and sent text embedded once, about four characters a token.
     book(script.forwardedExchanges());
-    if (embedderModel !== undefined && sentChars > 0) {
+    // `ingest.filedChars` grows as each history turn is filed, so a filing that fails partway books what it embedded.
+    if (embedderModel !== undefined && ingest.filedChars + liveChars > 0) {
       record.embeddingUsd = ctx.costTracker.record({
         category: 'embedding',
         model: embedderModel,
-        tokensIn: Math.ceil((ingest.filedChars * 1.5 + (sentChars - ingest.filedChars)) / 4),
+        tokensIn: Math.ceil((ingest.filedChars * 1.5 + liveChars) / 4),
         tokensOut: 0,
         tag: `${conversation.id}:${spec.driver}-embedding-estimate`,
       });
     }
+    const teardown: string[] = [];
     try {
       record.metadata = spec.metadata?.({}) ?? {};
-      await a?.close();
-    } catch (closeErr: unknown) {
-      if (!failed && record.completed) throw closeErr;
-    } finally {
-      script.done();
-      await spec.done?.();
-      if (storePath) await removeStore(storePath);
+    } catch (err: unknown) {
+      teardown.push(`metadata: ${err instanceof Error ? err.message : String(err)}`);
     }
+    try {
+      await a?.close();
+    } catch (err: unknown) {
+      teardown.push(`close: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    script.done();
+    try {
+      await spec.done?.();
+    } catch (err: unknown) {
+      teardown.push(`done: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (storePath) await removeStore(storePath);
+    if (teardown.length > 0) record.teardownError = teardown.join('; ');
   }
 }

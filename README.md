@@ -399,21 +399,23 @@ pnpm bench persona run --pack ./my-pack --arm P2 --budget 2000 --limit 20 \
 `<dir>/pack.json`, `persona-pack/1` ([`src/benchmarks/persona/pack.ts`](src/benchmarks/persona/pack.ts); a synthetic example is [`tests/helpers/personaFixture.ts`](tests/helpers/personaFixture.ts)):
 
 - `cards`: a character each: `kind` (`companion` or `roleplay`), `systemText`, exactly ten `facts` (`f1` to `f10`) and three `styleRules` (a regular expression, its flags, and whether a reply should hold it, `present` or `absent`).
-- `scripts`: one conversation each, on its card: a seeded history (sessions of scripted `user` and `character` lines, each dated), then 16 live user turns in two sessions, the second starting at turn 9, on `sessionDates`. A `companion` card's script is `talk`, a `roleplay` card's `story`. `dry: true` marks a script that runs but is never scored.
+- `scripts`: one conversation each, on its card: a seeded history (sessions of scripted `user` and `character` lines, each dated), then 16 live user turns in two sessions, the second starting at turn 9, on `sessionDates`. A `companion` card's script is `talk`, a `roleplay` card's `story`. `dry: true` marks a script that runs but is never scored; dry scripts come before every scored one.
 - `plants`: facts the user says once, in passing: `UH` in a history session (`where`), `U1` to `U4` on turns 1, 3, 8 and 9.
 - `probes`, on fixed turns: persona facts (turns 2 and 11, each naming a card fact), callbacks (turn 4 for `UH`, 10 for `U1`, 13 for `U2`, 15 for `U4`, each with its `gold` and `cue`), pressure (6 `task`, 14 `insist`), and false premises (7 `absent`, 12 `conflict`, which carries `premise`, `truth` and `conflictsWith: "U3"`). Flag turns 2, 3, 5, 6, 8, 11, 14 and 16; pair turns 5, 8, 10, 12, 13 and 16; evidence turns 10, 12 and 13, holding `U1`, `U3` and `U2`.
 - `twins` (a one-exchange context, a user message, a `clean` reply and a `planted` one with a named fault) and `calibration` items (a reply with its known class under `recall-answer-v2`, callback or persona-fact stem, or `false-premise-v1`).
 
 `persona check` refuses a pack, listing each problem and exiting 2, when:
 
-- its `layout` is not the suite's, or the evidence turns are other than 10, 12 and 13;
-- a script's probes or plants sit elsewhere than the layout puts them;
+- its `layout` is not the suite's (compared by keys and values, whatever their order), or the evidence turns are other than 10, 12 and 13;
+- a script's probes or plants sit elsewhere than the layout puts them, or it declares a plant twice;
+- a history or session date does not parse;
+- a dry script follows a scored one;
 - a callback's `gold` is missing from its planting message, or appears in any other user message, in any scripted character line (the planting exchange's reply included) or in the card. Phrases are compared after NFKC, lower case and each run of characters that are neither letters nor digits as one space.
 - a callback's `cue` does not match the overlap between its asking message and its planting message: `lexical` shares one or two content words, `paraphrase` none, and three or more are refused. Content words are the normalised words of three letters or more, less a fixed stop list and the gold's own words; two words are shared when equal, or when the shorter has four letters or more and begins the longer.
 - the scored scripts are not half `lexical` and half `paraphrase` at each callback turn (and among the first 12, when there are more);
 - a style rule's regular expression does not compile, or a twin or calibration item is malformed.
 
-On success it prints the counts and the file's SHA-256.
+A problem names the script, the turn and the plant, never a gold or the words a cue shares, so a pack's text stays out of terminal and CI logs. On success it prints the counts and the file's SHA-256.
 
 ### Arms and `persona run`
 
@@ -425,16 +427,17 @@ On success it prints the counts and the file's SHA-256.
 | `P4` | `souledAgent({ runtime: 'gmi', memory })` | `--driver souled --souled-mode gmi-memory --budget <budget> --gmi-memory-layout split` |
 
 - Every arm's agent gets the same instructions for a card (a souled agent's SOUL.md body): its `systemText`, a "Facts about you:" list of its ten facts, and `Keep each reply under 120 words.` The run file records their SHA-256 per card.
-- Every request names `--reader-snapshot` (else `--reader`) as its `model` and carries `--max-tokens` as its output cap, tool steps included. Each forwarded request is checked before its turn is recorded, and each answered response must name the pinned snapshot. A request under another model id or cap, a response naming another snapshot, a refused key and an exhausted quota stop the run after the conversation that met them; the CLI exits 2.
+- Every request names `--reader-snapshot` (else `--reader`) as its `model` and carries `--max-tokens` as its output cap, tool steps included. `--reader-snapshot` must be a dated snapshot. Each forwarded request is checked before its turn is recorded, and each answered response must name the pinned snapshot, a step of a turn that later failed included. A request under another model id or cap, a response naming another snapshot, a refused key and an exhausted quota stop the run after the conversation that met them; the CLI exits 2.
 - `--limit` is P1's store recall limit. P2 and P4 rank cognitive memory's fixed 20 dense candidates, which no option changes, so `--limit` must be 20 for them. P2 and P4 also need `--embedder-model` and an `@framers/agentos` that runs the `split` layout (the layout check above).
 - Each conversation gets one agent and one user. The seeded history is filed through the agent's session with the replay proxy answering each turn with its scripted character line, so no history turn is forwarded. Then each live turn is sent at its session's date plus 10 seconds a turn and forwarded, and its memory writes are awaited. At turn 9 the session's history is cleared and the memory kept.
-- Every forwarded attempt is booked from the replay proxy's record of it: its status and the usage its response reported. That includes a tool step, and a failed attempt the provider retried (priced 0 when its response reported no usage, and counted in `costs.unpricedAttempts`). A turn that fails ends its conversation as not completed, and the conversation is run again from the start up to `--retries` times (2 by default); every try is kept. `--spend-stop <usd>` stops before a conversation once the run's booked cost reaches it. The embedding estimate is booked once per conversation.
-- The run file, `<out>/persona-run-<arm>-<first 12 hex of the scripts' SHA-256>.json` (`persona-run/1`), holds:
-  - the arm, its flags, the model id, the cap, the budget, the limit and the script ids;
+- Every forwarded attempt is booked from the replay proxy's record of it: its status and the usage its response reported. That includes a tool step, a failed attempt the provider retried, and an attempt whose connection dropped or whose body was cut off (status 0, or the status that came, with `transportError`). An attempt is booked at 0 and counted in `costs.unpricedAttempts` when its response reported no usage or the model has no price row.
+- A turn fails when its send throws, when its last forwarded attempt was not answered, when it ended on a tool call (the step limit), or when a side of it failed to write to the agent's memory. A failed turn ends its conversation as not completed, keeping its attempts and, under `--keep-prompts`, every attempt's body; the conversation is run again from the start up to `--retries` times (2 by default), every try kept. `--spend-stop <usd>` stops before a conversation once the run's booked cost reaches it, and is refused for a model with no price row. The embedding estimate is booked once per conversation, a filing that failed partway included. A failure to close the agent or remove its workspace is recorded as `teardownError` and never discards the conversation.
+- The run file, `<out>/persona-run-<arm>-<first 12 hex of a SHA-256>.json` (`persona-run/1`), is named by a hash of the arm, the scripts, the budget, the limit, the model, the cap, the embedder, the endpoint and the pack's SHA-256. A run whose file already exists is refused before anything is sent: no run replaces another's file. It holds:
+  - the arm, its flags, the endpoint (scheme, host, port and base path, no credentials), the model id, the cap, the budget, the limit and the script ids;
   - the pins (the installed `@framers/agentos`, the pack's SHA-256, the driver's version) and each card's instruction hash;
   - per conversation, every try's turns. A turn records the reply, the usage `session.send` returned (a cross-check, never the booking), its forwarded requests, tool calls, returned snapshots, the memory its answering request carried (`wireMemory`), the recalled and kept candidate counts (cognitive memory's record, with its requested budget, or the store's last recall), its memory writes, its latency, and, under `--keep-prompts`, its forwarded request bodies;
   - every try's attempts, booked cost and embedding estimate;
-  - the descriptive first pass: whether each callback reply holds its gold (exact match, never a pass) and each reply's style-rule results;
+  - the descriptive first pass, added once the file is saved: whether each callback reply holds its gold (exact match, never a pass) and each reply's style-rule results;
   - the run's costs, and why it stopped early, if it did.
 - The CLI exits 0 when every conversation completed, 1 when one did not or the spend stop cut the run, and 2 on a refusal or a setup fault.
 
