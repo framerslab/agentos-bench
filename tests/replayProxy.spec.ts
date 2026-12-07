@@ -33,7 +33,7 @@ describe('the replay proxy records each forwarded exchange', () => {
       body: JSON.stringify(body),
     });
 
-  it('keeps the body, whether it was answered, and the reply, for a JSON answer and a stream', async () => {
+  it('keeps the body, whether it was answered, its status, its usage and the reply, for a JSON answer and a stream', async () => {
     const script = proxy.script('case-key');
     script.reply('Noted.');
     // A filing request is answered by the script and is not an exchange.
@@ -45,10 +45,12 @@ describe('the replay proxy records each forwarded exchange', () => {
     expect((await post('case-key', first)).status).toBe(500);
     expect((await post('case-key', second)).status).toBe(200);
     await (await post('case-key', third)).text();
+    // Each attempt's status and the usage its response reported (none for the refused one), JSON and stream alike.
+    const used = { promptTokens: 40, completionTokens: 5 };
     expect(script.forwardedExchanges()).toEqual([
-      { body: JSON.stringify(first), ok: false, reply: null },
-      { body: JSON.stringify(second), ok: true, reply: 'The 7:15 ferry.' },
-      { body: JSON.stringify(third), ok: true, reply: 'The 7:15 ferry.' },
+      { body: JSON.stringify(first), ok: false, status: 500, usage: null, reply: null },
+      { body: JSON.stringify(second), ok: true, status: 200, usage: used, reply: 'The 7:15 ferry.' },
+      { body: JSON.stringify(third), ok: true, status: 200, usage: used, reply: 'The 7:15 ferry.' },
     ]);
     script.done();
   });

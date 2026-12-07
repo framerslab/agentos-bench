@@ -38,7 +38,7 @@ type MemoryOption = Exclude<NonNullable<AgentOptions['memory']>, boolean>;
  */
 const proxies = new Map<string, Promise<ReplayProxy>>();
 
-function replayProxy(driver = 'gmi'): { proxy: Promise<ReplayProxy>; upstream: string } {
+export function replayProxy(driver = 'gmi'): { proxy: Promise<ReplayProxy>; upstream: string } {
   const upstreamApiKey = process.env.OPENAI_API_KEY?.trim();
   if (!upstreamApiKey) throw new Error(`--driver ${driver}: OPENAI_API_KEY is not set`);
   const upstreamBaseUrl = gmiUpstreamBaseUrl();
@@ -102,7 +102,7 @@ export function gmiMemoryOption(
   };
 }
 
-function embedderModelOf(config: Pick<RunConfig, 'embedderModel'>, label = '--driver gmi'): string {
+export function embedderModelOf(config: Pick<RunConfig, 'embedderModel'>, label = '--driver gmi'): string {
   // Checked here too, for a caller that reaches the driver without the CLI's check.
   const problem = gmiEmbedderProblem(config.embedderModel);
   if (problem) throw new Error(`${label}: ${problem}`);
@@ -128,7 +128,7 @@ export function replayRefusalFault(refusals: ReadonlyArray<{ status: number; cod
  * A case's proxy key. Its random part (128 bits) is what no other local process can guess: the key is what lets a
  * request through the proxy to the provider under the real key.
  */
-function caseKey(caseId: string): string {
+export function caseKey(caseId: string): string {
   return `bench-${safe(caseId)}-${randomBytes(16).toString('hex')}`;
 }
 
@@ -137,10 +137,32 @@ function caseKey(caseId: string): string {
  * agent has closed, and a long run would otherwise hold one per case until it ends. A file that will not go is left
  * for the runner, which removes the scratch directory with the run.
  */
-async function removeStore(storePath: string): Promise<void> {
+export async function removeStore(storePath: string): Promise<void> {
   await Promise.all(
     ['', '-wal', '-shm', '-journal'].map((suffix) => fs.rm(`${storePath}${suffix}`, { force: true }).catch(() => undefined)),
   );
+}
+
+/**
+ * What a caller other than LongMemEval sets on a driver's agent (the conversation suite, conversation.ts). Each field
+ * left unset keeps the request a LongMemEval case sends byte for byte, so its rows keep their cache keys.
+ */
+export interface DriverAgentOptions {
+  /** The agent's instructions (a souled agent's SOUL.md body). Unset: {@link GMI_DRIVER_INSTRUCTIONS}. */
+  instructions?: string;
+  /** The model id every outbound request names (a dated snapshot). Unset: the run's reader. */
+  model?: string;
+  /** The output cap of every outbound request, tool steps included (`maxTokens`). Unset: none is passed. */
+  maxTokens?: number;
+}
+
+/** The agent options {@link DriverAgentOptions} set: the instructions, the model and, when set, the output cap. */
+export function driverAgentOptions(ctx: BenchContext, o: DriverAgentOptions): { instructions: string; model: string; maxTokens?: number } {
+  return {
+    instructions: o.instructions ?? GMI_DRIVER_INSTRUCTIONS,
+    model: o.model ?? ctx.config.reader,
+    ...(o.maxTokens !== undefined ? { maxTokens: o.maxTokens } : {}),
+  };
 }
 
 /** A driver's agent for one case, as {@link runDriverCase} drives it. */
@@ -385,9 +407,17 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
 }
 
 export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseRun> {
+  return runDriverCase(c, ctx, gmiCaseSpec(c, ctx));
+}
+
+/**
+ * The GMI driver's case spec: `agent({ runtime: 'gmi' })`, with cognitive memory under `--agent-memory on`. `o` sets the
+ * agent's instructions, model id and output cap for a caller other than LongMemEval ({@link DriverAgentOptions}).
+ */
+export function gmiCaseSpec(c: BenchCase, ctx: BenchContext, o: DriverAgentOptions = {}): DriverCaseSpec {
   // `--agent-memory default` is gmi() as the library builds it: no memory option, so the agent embeds nothing.
   const memoryOn = agentMemoryOf(ctx.config) === 'on';
-  return runDriverCase(c, ctx, {
+  return {
     driver: 'gmi',
     driverVersion: GMI_DRIVER_VERSION,
     forwardsAt: true,
@@ -402,13 +432,12 @@ export async function runGmiCase(c: BenchCase, ctx: BenchContext): Promise<CaseR
         runtime: 'gmi',
         name: 'bench-reader',
         provider: 'openai',
-        model: ctx.config.reader,
+        ...driverAgentOptions(ctx, o),
         apiKey: key,
         baseUrl,
-        instructions: GMI_DRIVER_INSTRUCTIONS,
         fallbackProviders: [],
         ...(memoryOn ? { memory: gmiMemoryOption(ctx.config, storePath), maxSteps: COGNITIVE_MAX_STEPS } : {}),
         ...(storePath ? { learning: { agentKey: `bench-${safe(c.id)}`, mode: 'off' as const } } : {}),
       }) as unknown as DriverAgent,
-  });
+  };
 }

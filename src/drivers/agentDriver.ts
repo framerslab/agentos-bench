@@ -21,8 +21,8 @@ import { promises as fs } from 'node:fs';
 import { agent } from '@framers/agentos/api/agent';
 import type { BenchCase, BenchContext, CaseRun } from '../core/IBenchmark.js';
 import { agentMemoryOf } from './agentMemory.js';
-import { AGENT_DRIVER_VERSION, APPLICATION_NOTE_FRAME, GMI_DRIVER_INSTRUCTIONS } from './constants.js';
-import { runDriverCase, type DriverAgent } from './gmiDriver.js';
+import { AGENT_DRIVER_VERSION, APPLICATION_NOTE_FRAME } from './constants.js';
+import { driverAgentOptions, runDriverCase, type DriverAgent, type DriverAgentOptions, type DriverCaseSpec } from './gmiDriver.js';
 import { turnDatesRecordOf, type TurnDatesRecord } from './turnDates.js';
 import { goldRequestItems, storeRecallStages } from './evidence.js';
 import { memoryFramingOf, stripDatamark } from './memoryFraming.js';
@@ -136,6 +136,14 @@ export function frozenBlocks(file: string, sha256?: string): Promise<Map<string,
 const tokensOf = (text: string): number => Math.ceil(text.length / 4);
 
 export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<CaseRun> {
+  return runDriverCase(c, ctx, await agentCaseSpec(c, ctx));
+}
+
+/**
+ * The agent driver's case spec: `agent()` on the default runtime with the memory `--agent-memory` names. `o` sets the
+ * agent's instructions, model id and output cap for a caller other than LongMemEval ({@link DriverAgentOptions}).
+ */
+export async function agentCaseSpec(c: BenchCase, ctx: BenchContext, o: DriverAgentOptions = {}): Promise<DriverCaseSpec> {
   const mode = agentMemoryOf(ctx.config);
   const recalls: StoreRecall[] = [];
   // The store's recall calls, numbered as they start; the question's is the first after the haystack is filed.
@@ -172,14 +180,13 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
   const base = (key: string, baseUrl: string) => ({
     name: 'bench-reader',
     provider: 'openai',
-    model: ctx.config.reader,
+    ...driverAgentOptions(ctx, o),
     apiKey: key,
     baseUrl,
-    instructions: GMI_DRIVER_INSTRUCTIONS,
     fallbackProviders: [],
   });
 
-  return runDriverCase(c, ctx, {
+  return {
     driver: 'agent',
     driverVersion: AGENT_DRIVER_VERSION,
     forwardsAt: true,
@@ -259,5 +266,5 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
     done: async () => {
       await memory?.close().catch(() => undefined);
     },
-  });
+  };
 }
