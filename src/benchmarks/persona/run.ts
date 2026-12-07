@@ -131,6 +131,21 @@ export async function armProblem(request: PersonaRunRequest): Promise<string | n
   return null;
 }
 
+/**
+ * Why `request` cannot run over `pack` as asked, or null: the arm's settings on the installed library and the scripts
+ * it names. Asked before anything is sent or written, by the CLI and again by {@link runPersona}.
+ */
+export async function runPreflight(pack: PersonaPack, request: PersonaRunRequest): Promise<string | null> {
+  const problem = await armProblem(request);
+  if (problem) return problem;
+  if (request.scripts !== undefined && request.scripts.length === 0) return '--scripts names no script';
+  if (request.scripts) {
+    const missing = [...new Set(request.scripts)].filter((id) => !pack.scripts.some((s) => s.id === id));
+    if (missing.length > 0) return `--scripts names ${missing.join(', ')}, which the pack does not hold`;
+  }
+  return null;
+}
+
 /** The driver case spec an arm's conversation runs on, with the card's instructions, the model id and the cap. */
 export async function armCaseSpec(arm: PersonaArm, c: BenchCase, ctx: BenchContext, o: DriverAgentOptions): Promise<DriverCaseSpec> {
   if (arm === 'P0' || arm === 'P1') return (await import('../../drivers/agentDriver.js')).agentCaseSpec(c, ctx, o);
@@ -270,14 +285,9 @@ export async function runPersona(
   request: PersonaRunRequest,
   env: { costTracker: CostTracker; scratchDir: string; dataDir: string },
 ): Promise<PersonaRunFile> {
-  const problem = await armProblem(request);
+  const problem = await runPreflight(pack, request);
   if (problem) throw new SetupFaultError(problem);
-  if (request.scripts !== undefined && request.scripts.length === 0) throw new SetupFaultError('--scripts names no script');
   const wanted = request.scripts ? new Set(request.scripts) : undefined;
-  if (wanted) {
-    const missing = [...wanted].filter((id) => !pack.scripts.some((s) => s.id === id));
-    if (missing.length > 0) throw new SetupFaultError(`--scripts names ${missing.join(', ')}, which the pack does not hold`);
-  }
   const scripts = pack.scripts.filter((s) => !wanted || wanted.has(s.id));
   const cards = new Map(pack.cards.map((c) => [c.id, c]));
   const header = personaRunHeader(pack, packSha, request);

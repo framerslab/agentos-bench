@@ -12,12 +12,12 @@ import type { Command } from 'commander';
 import { CostTracker, hasModelPrice } from '../../core/CostTracker.js';
 import { SetupFaultError } from '../../core/setupFault.js';
 import { gmiUpstreamBaseUrl, gmiUpstreamProblem } from '../../drivers/upstream.js';
-import { checkPack, packSha256, personaPackSchema } from './pack.js';
-import { addFirstPass, parsePersonaArm, personaRunFileName, personaRunHeader, runPersona, type PersonaArm, type PersonaRunFile, type PersonaRunRequest } from './run.js';
+import { checkPack, packSha256, personaPackSchema, type PersonaPack } from './pack.js';
+import { addFirstPass, parsePersonaArm, personaRunFileName, personaRunHeader, runPersona, runPreflight, type PersonaArm, type PersonaRunFile, type PersonaRunRequest } from './run.js';
 import { AA_ARM, emitItems, emittedFiles, emittedSetSha256, maskingSchema, rubricsSchema, type AnswerSchema, type EmittedItem, type RubricId, type SealedFile } from './judging.js';
 import { judgeItems, seatCaller, type JudgeRun } from './seat.js';
 import { armRecordsOf, buildReport, reportMarkdown, type ArmRecords } from './report.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 /** A flag's value as a whole number of 1 or more, written in digits alone. */
 function positiveInteger(flag: string): (value: string) => number {
@@ -74,6 +74,51 @@ async function readJson(file: string, flag: string): Promise<{ bytes: Buffer; va
   } catch (error) {
     return { error: `${flag} ${file}: not JSON (${error instanceof Error ? error.message : String(error)})` };
   }
+}
+
+/** Makes `dir` a folder if it is none yet; why it cannot be one (a file in its place), or null. */
+export async function outputFolderProblem(dir: string): Promise<string | null> {
+  try {
+    await fs.mkdir(dir, { recursive: true });
+    if ((await fs.stat(dir)).isDirectory()) return null;
+  } catch (error) {
+    return `--out ${dir}: cannot be made a folder (${(error as { code?: unknown }).code ?? (error instanceof Error ? error.message : String(error))})`;
+  }
+  return `--out ${dir}: not a folder`;
+}
+
+/**
+ * Publishes a run file once. The transcript goes to a side file first, so a first pass that fails or hangs never costs
+ * it; the file with its first pass (or, when that fails, the transcript alone) is then linked to its name, so the name
+ * holds the whole file or nothing and never replaces another's. When the name is taken, the run stays in its side file.
+ */
+export async function publishRunFile(
+  out: string,
+  file: PersonaRunFile,
+  pack: PersonaPack,
+): Promise<{ published: true; firstPassError?: string } | { published: false; kept: string }> {
+  const tag = `${process.pid}-${randomUUID().slice(0, 8)}`;
+  const partial = `${out}.partial-${tag}`;
+  const complete = `${out}.complete-${tag}`;
+  await fs.writeFile(partial, `${JSON.stringify(file, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+  let source = partial;
+  let firstPassError: string | undefined;
+  try {
+    const withFirstPass = addFirstPass(structuredClone(file), pack);
+    await fs.writeFile(complete, `${JSON.stringify(withFirstPass, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+    source = complete;
+  } catch (error) {
+    firstPassError = error instanceof Error ? error.message : String(error);
+  }
+  try {
+    await fs.link(source, out);
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 'EEXIST') return { published: false, kept: source };
+    // A file system with no hard links: the run's lock holds every other run of this name off, and it was free under it.
+    await fs.rename(source, out);
+  }
+  await Promise.all([fs.rm(partial, { force: true }), fs.rm(complete, { force: true })]);
+  return { published: true, ...(firstPassError !== undefined ? { firstPassError } : {}) };
 }
 
 /** Reads `items.jsonl` and `schemas.json` from an items folder: never `sealed.json`. */
@@ -176,22 +221,36 @@ export function registerPersonaCommands(program: Command): void {
           ...(opts.spendStop !== undefined ? { spendStop: opts.spendStop } : {}),
           ...(opts.retries !== undefined ? { retries: opts.retries } : {}),
         };
-        // Never over an earlier run's file: refused before anything is sent.
-        const out = path.join(opts.out, personaRunFileName(personaRunHeader(pack, packSha256(read.bytes), request)));
-        if (existsSync(out)) return refuse(`--out ${opts.out}: ${path.basename(out)} exists; a run never replaces another's file`);
-        const scratchDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-bench-persona-'));
+        // Everything checked before anything is sent or written.
+        const preflight = await runPreflight(pack, request);
+        if (preflight) return refuse(preflight);
+        // Never over an earlier run's file.
+        const name = personaRunFileName(personaRunHeader(pack, packSha256(read.bytes), request));
+        const out = path.join(opts.out, name);
+        const exists = () => refuse(`--out ${opts.out}: ${name} exists; a run never replaces another's file`);
+        if (existsSync(out)) return exists();
+        // The folder is made, or found to be one, before anything is sent: a file in its place is never met after a paid run.
+        const folder = await outputFolderProblem(opts.out);
+        if (folder) return refuse(folder);
+        // The run's name is reserved before anything is sent: a second run of the same settings is refused, not met at the write.
+        const lock = `${out}.lock`;
         try {
-          const file = await runPersona(pack, packSha256(read.bytes), request, { costTracker: new CostTracker(), scratchDir, dataDir: scratchDir });
-          await fs.mkdir(opts.out, { recursive: true });
-          // Never over an earlier run's file: its turns and booked attempts are the only record of what it spent.
-          try {
-            await fs.writeFile(out, `${JSON.stringify(file, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
-          } catch (error) {
-            if ((error as { code?: unknown }).code === 'EEXIST') return refuse(`--out ${opts.out}: ${path.basename(out)} exists; a run never replaces another's file`);
-            throw error;
+          await (await fs.open(lock, 'wx')).close();
+        } catch (error) {
+          if ((error as { code?: unknown }).code === 'EEXIST') {
+            return refuse(`--out ${opts.out}: another run of these settings holds ${path.basename(lock)}; if none is running, remove that file`);
           }
-          // The descriptive first pass, once the transcript is safe on disk.
-          await fs.writeFile(out, `${JSON.stringify(addFirstPass(file, pack), null, 2)}\n`, 'utf8');
+          return refuse(`--out ${opts.out}: cannot reserve ${path.basename(lock)} (${error instanceof Error ? error.message : String(error)})`);
+        }
+        let scratchDir: string | undefined;
+        try {
+          // A run that finished while this one waited for the name has published it.
+          if (existsSync(out)) return exists();
+          scratchDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-bench-persona-'));
+          const file = await runPersona(pack, packSha256(read.bytes), request, { costTracker: new CostTracker(), scratchDir, dataDir: scratchDir });
+          const published = await publishRunFile(out, file, pack);
+          if (!published.published) return refuse(`--out ${opts.out}: ${name} exists; this run is kept in ${path.basename(published.kept)}`);
+          if (published.firstPassError) console.error(`[persona] the first pass failed (${published.firstPassError}); ${name} holds the run without it`);
           const completed = file.conversations.filter((c) => c.completed).length;
           console.log(
             `[persona] ${opts.arm}: ${completed} of ${file.conversations.length} conversations completed; ` +
@@ -200,12 +259,13 @@ export function registerPersonaCommands(program: Command): void {
           if (file.stopped?.reason === 'setup-fault') {
             console.error(`[persona] stopped in ${file.stopped.in}: ${file.stopped.message}`);
             process.exitCode = 2;
-          } else if (completed < file.conversations.length || file.stopped) process.exitCode = 1;
+          } else if (completed < file.conversations.length || file.stopped || published.firstPassError) process.exitCode = 1;
         } catch (error) {
           if (error instanceof SetupFaultError) return refuse(error.message);
           throw error;
         } finally {
-          await fs.rm(scratchDir, { recursive: true, force: true });
+          if (scratchDir) await fs.rm(scratchDir, { recursive: true, force: true });
+          await fs.rm(lock, { force: true });
         }
       },
     );

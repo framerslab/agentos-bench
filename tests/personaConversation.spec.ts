@@ -80,7 +80,7 @@ describe('the persona conversation suite', () => {
         '--embedder-model', 'text-embedding-3-small', '--keep-prompts', '--out', out, ...extra,
       ),
     );
-    const files = existsSync(out) ? await fs.readdir(out) : [];
+    const files = (existsSync(out) ? await fs.readdir(out) : []).filter((f) => f.endsWith('.json'));
     const run = files.length === 1 ? JSON.parse(await fs.readFile(path.join(out, files[0]!), 'utf8')) : undefined;
     return { run, errors, exitCode: process.exitCode ?? 0, chat: stub.chat.slice(chats) };
   };
@@ -334,6 +334,44 @@ describe('the persona conversation suite', () => {
     // Refused before anything is sent.
     expect(second.chat).toHaveLength(0);
     expect(await fs.readFile(path.join(out, name!), 'utf8')).toBe(before);
+  }, TIMEOUT);
+
+  it('publishes the run file once, whole and with its first pass, leaving no lock or side file', async () => {
+    const { run, exitCode } = await runArm('P0');
+    expect(exitCode).toBe(0);
+    const files = await fs.readdir(path.join(outDir, 'P0'));
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^persona-run-P0-[0-9a-f]{12}\.json$/);
+    expect(run.conversations[0].results.length).toBeGreaterThan(0);
+  }, TIMEOUT);
+
+  it('refuses an --out that is a file, and a run whose name another run holds, sending nothing', async () => {
+    // A file where the output folder goes: refused before the run, never met after it.
+    const blocked = path.join(tmp, 'a-file');
+    await fs.writeFile(blocked, 'not a folder');
+    process.exitCode = 0;
+    const asFile = await quietly(() =>
+      persona(
+        'run', '--pack', packDir, '--arm', 'P0', '--scripts', 'script-1', '--budget', '2000', '--limit', '20',
+        '--reader', 'gpt-4o-mini', '--reader-snapshot', SNAPSHOT, '--max-tokens', '300', '--out', blocked,
+      ),
+    );
+    expect(process.exitCode).toBe(2);
+    expect(asFile).toContain(`--out ${blocked}`);
+    expect(stub.chat).toHaveLength(0);
+    // A run of the same settings under way holds the name's lock: the second is refused before it sends anything.
+    const first = await runArm('P0');
+    expect(first.exitCode).toBe(0);
+    const out = path.join(outDir, 'P0');
+    const [name] = await fs.readdir(out);
+    await fs.rm(path.join(out, name!));
+    await fs.writeFile(path.join(out, `${name}.lock`), '');
+    const held = await runArm('P0');
+    expect(held.exitCode).toBe(2);
+    expect(held.errors).toContain(`holds ${name}.lock`);
+    expect(held.chat).toHaveLength(0);
+    // The lock is the other run's: the refused run leaves it in place.
+    expect(existsSync(path.join(out, `${name}.lock`))).toBe(true);
   }, TIMEOUT);
 
   it('refuses an empty --scripts, an alias as --reader-snapshot, and a spend stop on a model it cannot price, sending nothing', async () => {
