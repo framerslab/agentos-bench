@@ -3,7 +3,7 @@
  * @description The `persona` command group: `persona check` validates a pack, `persona run` runs its conversations on
  * one arm and writes the run file. Every refusal names its flag and sends nothing; it exits with code 2.
  */
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Command } from 'commander';
@@ -11,7 +11,7 @@ import { CostTracker } from '../../core/CostTracker.js';
 import { SetupFaultError } from '../../core/setupFault.js';
 import { gmiUpstreamBaseUrl, gmiUpstreamProblem } from '../../drivers/upstream.js';
 import { checkPack, packSha256, personaPackSchema } from './pack.js';
-import { parsePersonaArm, personaRunFileName, runPersona, type PersonaArm } from './run.js';
+import { addFirstPass, parsePersonaArm, personaRunFileName, personaRunHeader, runPersona, type PersonaArm, type PersonaRunRequest } from './run.js';
 
 /** A flag's value as a whole number of 1 or more, written in digits alone. */
 function positiveInteger(flag: string): (value: string) => number {
@@ -127,30 +127,36 @@ export function registerPersonaCommands(program: Command): void {
         const upstream = gmiUpstreamProblem(gmiUpstreamBaseUrl(), false);
         if (upstream) return refuse(upstream);
         const pack = personaPackSchema.parse(read.raw);
-        const scripts = opts.scripts?.split(',').map((id) => id.trim()).filter(Boolean);
+        const scripts = opts.scripts === undefined ? undefined : opts.scripts.split(',').map((id) => id.trim()).filter(Boolean);
+        const request: PersonaRunRequest = {
+          arm: opts.arm,
+          ...(scripts ? { scripts } : {}),
+          budget: opts.budget,
+          limit: opts.limit,
+          reader: opts.reader,
+          ...(opts.readerSnapshot ? { readerSnapshot: opts.readerSnapshot } : {}),
+          maxTokens: opts.maxTokens,
+          ...(opts.embedderModel ? { embedderModel: opts.embedderModel } : {}),
+          keepPrompts: Boolean(opts.keepPrompts),
+          ...(opts.spendStop !== undefined ? { spendStop: opts.spendStop } : {}),
+          ...(opts.retries !== undefined ? { retries: opts.retries } : {}),
+        };
+        // Never over an earlier run's file: refused before anything is sent.
+        const out = path.join(opts.out, personaRunFileName(personaRunHeader(pack, packSha256(read.bytes), request)));
+        if (existsSync(out)) return refuse(`--out ${opts.out}: ${path.basename(out)} exists; a run never replaces another's file`);
         const scratchDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-bench-persona-'));
         try {
-          const file = await runPersona(
-            pack,
-            packSha256(read.bytes),
-            {
-              arm: opts.arm,
-              ...(scripts ? { scripts } : {}),
-              budget: opts.budget,
-              limit: opts.limit,
-              reader: opts.reader,
-              ...(opts.readerSnapshot ? { readerSnapshot: opts.readerSnapshot } : {}),
-              maxTokens: opts.maxTokens,
-              ...(opts.embedderModel ? { embedderModel: opts.embedderModel } : {}),
-              keepPrompts: Boolean(opts.keepPrompts),
-              ...(opts.spendStop !== undefined ? { spendStop: opts.spendStop } : {}),
-              ...(opts.retries !== undefined ? { retries: opts.retries } : {}),
-            },
-            { costTracker: new CostTracker(), scratchDir, dataDir: scratchDir },
-          );
+          const file = await runPersona(pack, packSha256(read.bytes), request, { costTracker: new CostTracker(), scratchDir, dataDir: scratchDir });
           await fs.mkdir(opts.out, { recursive: true });
-          const out = path.join(opts.out, personaRunFileName(opts.arm, file.config.scripts));
-          await fs.writeFile(out, `${JSON.stringify(file, null, 2)}\n`, 'utf8');
+          // Never over an earlier run's file: its turns and booked attempts are the only record of what it spent.
+          try {
+            await fs.writeFile(out, `${JSON.stringify(file, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+          } catch (error) {
+            if ((error as { code?: unknown }).code === 'EEXIST') return refuse(`--out ${opts.out}: ${path.basename(out)} exists; a run never replaces another's file`);
+            throw error;
+          }
+          // The descriptive first pass, once the transcript is safe on disk.
+          await fs.writeFile(out, `${JSON.stringify(addFirstPass(file, pack), null, 2)}\n`, 'utf8');
           const completed = file.conversations.filter((c) => c.completed).length;
           console.log(
             `[persona] ${opts.arm}: ${completed} of ${file.conversations.length} conversations completed; ` +

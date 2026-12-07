@@ -13,6 +13,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { buildCli } from '../src/cli.js';
 import { checkPack } from '../src/benchmarks/persona/pack.js';
+import { CostTracker } from '../src/core/CostTracker.js';
+import { resolveRunConfig } from '../src/core/BenchmarkRunner.js';
+import type { BenchContext, RunConfig } from '../src/core/IBenchmark.js';
+import { runDriverConversation, type Conversation } from '../src/drivers/conversation.js';
+import type { DriverCaseSpec } from '../src/drivers/gmiDriver.js';
+import type { DriverTurnResult } from '../src/drivers/filing.js';
 import { instructionsOf } from '../src/benchmarks/persona/instructions.js';
 import { exactMatchHit, normalizeForMatch, styleAdherence } from '../src/benchmarks/persona/probes.js';
 import { resetGmiDriver } from '../src/drivers/gmiDriver.js';
@@ -118,6 +124,8 @@ describe('the persona conversation suite', () => {
         const { run, chat } = result;
         expect(run.version).toBe('persona-run/1');
         expect(run.arm).toBe(arm);
+        // The endpoint the requests went to, as the run records it: no credentials.
+        expect(run.config.upstream).toBe(stub.url.replace(/\/+$/, ''));
         const conversation = run.conversations[0];
         expect(conversation.completed, arm).toBe(true);
         expect(conversation.tries).toHaveLength(1);
@@ -249,9 +257,100 @@ describe('the persona conversation suite', () => {
       expect(run.costs.readerUsd).toBeCloseTo(record.bookedUsd, 10);
       expect(run.costs.unpricedAttempts).toBe(2);
       expect(record.turns[1]).toMatchObject({ turn: 2, reply: null, forwardedRequests: 3 });
+      // Under --keep-prompts the failed turn keeps the body of each of its three attempts.
+      expect(record.turns[1].keptRequests).toHaveLength(3);
     },
     TIMEOUT,
   );
+
+  it(
+    'fails a turn that ends on a tool call at the step limit, booking every step',
+    async () => {
+      await stub.close();
+      const toolTurn = personaFixture().scripts[0]!.turns[1]!;
+      stub = await startOpenAiStub((chat: StubChat) => {
+        const users = chat.body.messages.filter((m) => m.role === 'user');
+        if (textOf(users[users.length - 1]?.content).includes(toolTurn)) {
+          return { text: 'Let me look.', calls: [{ name: 'read_memory_page', args: { id: 'missing-page' } }] };
+        }
+        return REPLY;
+      });
+      process.env.OPENAI_BASE_URL = stub.url;
+      const { run, chat, exitCode } = await runArm('P4', ['--retries', '0']);
+      expect(exitCode).toBe(1);
+      const record = run.conversations[0].tries[0];
+      expect(record.completed).toBe(false);
+      expect(record.error).toMatch(/turn 2/);
+      expect(record.turns[1].reply).toBeNull();
+      expect(record.attempts).toHaveLength(chat.length);
+      expect(record.attempts.filter((a: { turn: number }) => a.turn === 2).length).toBeGreaterThan(1);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'stops the run on a tool step answered under another snapshot, though the turn then fails',
+    async () => {
+      await stub.close();
+      const toolTurn = personaFixture().scripts[0]!.turns[1]!;
+      let continuation = false;
+      const isToolStep = (chat: StubChat) => {
+        const users = chat.body.messages.filter((m) => m.role === 'user');
+        return textOf(users[users.length - 1]?.content).includes(toolTurn) && !chat.body.messages.some((m) => m.role === 'tool');
+      };
+      stub = await startOpenAiStub(
+        (chat: StubChat) => {
+          if (isToolStep(chat)) {
+            continuation = true;
+            return { calls: [{ name: 'read_memory_page', args: { id: 'missing-page' } }] };
+          }
+          return REPLY;
+        },
+        {
+          model: (chat) => (isToolStep(chat) ? 'gpt-4o-mini-2099-01-01' : undefined),
+          error: () => (continuation ? { status: 400, code: 'invalid_request_error', message: 'bad request' } : undefined),
+        },
+      );
+      process.env.OPENAI_BASE_URL = stub.url;
+      const { run, exitCode, errors } = await runArm('P4', ['--retries', '2']);
+      expect(exitCode).toBe(2);
+      expect(errors).toContain('names gpt-4o-mini-2099-01-01');
+      expect(run.stopped).toMatchObject({ reason: 'setup-fault', in: 'script-1' });
+      // A setup fault is never retried.
+      expect(run.conversations[0].tries).toHaveLength(1);
+    },
+    TIMEOUT,
+  );
+
+  it('never writes over an earlier run file of the same settings', async () => {
+    const first = await runArm('P0');
+    expect(first.exitCode).toBe(0);
+    const out = path.join(outDir, 'P0');
+    const [name] = await fs.readdir(out);
+    const before = await fs.readFile(path.join(out, name!), 'utf8');
+    const second = await runArm('P0');
+    expect(second.exitCode).toBe(2);
+    expect(second.errors).toContain(`${name} exists`);
+    // Refused before anything is sent.
+    expect(second.chat).toHaveLength(0);
+    expect(await fs.readFile(path.join(out, name!), 'utf8')).toBe(before);
+  }, TIMEOUT);
+
+  it('refuses an empty --scripts, an alias as --reader-snapshot, and a spend stop on a model it cannot price, sending nothing', async () => {
+    const refused = async (...args: string[]) => {
+      process.exitCode = 0;
+      const errors = await quietly(() =>
+        persona('run', '--pack', packDir, '--arm', 'P0', '--budget', '2000', '--limit', '20', '--max-tokens', '300', '--out', outDir, ...args),
+      );
+      expect(process.exitCode, args.join(' ')).toBe(2);
+      return errors;
+    };
+    expect(await refused('--reader', 'gpt-4o-mini', '--scripts', ',')).toContain('--scripts names no script');
+    expect(await refused('--reader', 'gpt-4o-mini', '--reader-snapshot', 'gpt-4o-mini')).toContain('--reader-snapshot must be a dated snapshot');
+    expect(await refused('--reader', 'zz-unpriced-model', '--spend-stop', '1')).toContain('there is no price for zz-unpriced-model');
+    expect(stub.chat).toHaveLength(0);
+    expect(existsSync(outDir)).toBe(false);
+  });
 
   it('refuses a request the stub answers under another snapshot, and stops the run on it', async () => {
     await stub.close();
@@ -287,6 +386,143 @@ describe('the persona conversation suite', () => {
     expect(errors).toContain('also appears in turn 5');
     expect(stub.chat).toHaveLength(0);
     expect(existsSync(outDir)).toBe(false);
+  });
+});
+
+describe('the conversation runner with a stand-in agent', () => {
+  let tmp: string;
+  let stub: OpenAiStub;
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-bench-conversation-'));
+    stub = await startOpenAiStub(() => REPLY);
+    for (const name of ['OPENAI_API_KEY', 'OPENAI_BASE_URL']) saved[name] = process.env[name];
+    process.env.OPENAI_API_KEY = 'stub-upstream-key';
+    process.env.OPENAI_BASE_URL = stub.url;
+  });
+  afterEach(async () => {
+    await resetGmiDriver();
+    await stub.close();
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  const conversation: Conversation = {
+    id: 'stand-in',
+    history: {
+      id: 'stand-in',
+      haystack: [
+        { sessionId: 'h1', date: '2026-11-09', turns: [{ role: 'user', content: 'An old note.' }, { role: 'assistant', content: 'Kept.' }] },
+        { sessionId: 'h2', date: '2026-11-14', turns: [{ role: 'user', content: 'A later note.' }, { role: 'assistant', content: 'Kept too.' }] },
+      ],
+    },
+    turns: [
+      { text: 'First live turn.', at: Date.UTC(2026, 10, 18) },
+      { text: 'Second live turn.', at: Date.UTC(2026, 10, 18) + 10_000 },
+    ],
+  };
+  const context = () =>
+    ({
+      config: resolveRunConfig({ reader: 'gpt-4o-mini', memoryMode: 'full-cognitive', replayMode: 'observe', embedderModel: 'text-embedding-3-small' } as RunConfig),
+      costTracker: new CostTracker(),
+      scratchDir: tmp,
+    }) as unknown as BenchContext;
+  /** A spec whose agent posts each turn through the replay proxy, as a real agent does, and answers as `turn` says. */
+  const standIn = (o: {
+    turn?: (n: number, sent: DriverTurnResult) => DriverTurnResult | Promise<DriverTurnResult>;
+    embeds?: boolean;
+    done?: () => Promise<void>;
+  }): DriverCaseSpec => ({
+    driver: 'agent',
+    driverVersion: 'stand-in/1',
+    forwardsAt: true,
+    embeds: o.embeds ?? false,
+    usesStore: false,
+    build: async ({ key, baseUrl }) => {
+      let n = 0;
+      return {
+        session: () => ({
+          send: async (text: string) => {
+            n += 1;
+            const response = await fetch(`${baseUrl}/chat/completions`, {
+              method: 'POST',
+              headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+              body: JSON.stringify({ model: SNAPSHOT, max_tokens: 300, messages: [{ role: 'user', content: text }] }),
+            });
+            const body = (await response.json()) as { choices?: Array<{ message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+            const sent: DriverTurnResult = {
+              text: body.choices?.[0]?.message?.content ?? '',
+              usage: { promptTokens: body.usage?.prompt_tokens ?? 0, completionTokens: body.usage?.completion_tokens ?? 0 },
+            };
+            return o.turn ? o.turn(n, sent) : sent;
+          },
+          clear: () => undefined,
+        }),
+        close: async () => undefined,
+      };
+    },
+    ...(o.done ? { done: o.done } : {}),
+  });
+  const expectations = { model: SNAPSHOT, maxTokens: 300, snapshot: SNAPSHOT };
+
+  it('fails a live turn whose memory write failed, keeping its booked attempt', async () => {
+    const record = await runDriverConversation(
+      conversation,
+      context(),
+      standIn({
+        turn: (n, sent) => (n === 3 ? { ...sent, memoryWrite: Promise.resolve({ entries: [{ role: 'user', outcome: 'failed', errorName: 'Error' }] }) } : sent),
+      }),
+      expectations,
+    );
+    expect(record.completed).toBe(false);
+    expect(record.error).toMatch(/turn 1: .*failed to write/);
+    expect(record.attempts).toHaveLength(1);
+    expect(record.attempts[0]).toMatchObject({ turn: 1, status: 200, priced: true });
+  });
+
+  it('books the embedding estimate of a history filing that fails partway, and of one that reports a failed write', async () => {
+    const thrown = await runDriverConversation(
+      conversation,
+      context(),
+      standIn({
+        embeds: true,
+        turn: (n, sent) => {
+          if (n === 2) throw new Error('the second history turn failed');
+          return sent;
+        },
+      }),
+      expectations,
+    );
+    expect(thrown.completed).toBe(false);
+    expect(thrown.ingest.filedChars).toBeGreaterThan(0);
+    expect(thrown.embeddingUsd).toBeGreaterThan(0);
+    const reported = await runDriverConversation(
+      conversation,
+      context(),
+      standIn({
+        embeds: true,
+        turn: (n, sent) => (n === 1 ? { ...sent, memoryWrite: Promise.resolve({ entries: [{ role: 'user', outcome: 'failed', errorName: 'Error' }] }) } : sent),
+      }),
+      expectations,
+    );
+    expect(reported.completed).toBe(false);
+    expect(reported.error).toMatch(/seeded history failed to write/);
+    expect(reported.embeddingUsd).toBeGreaterThan(0);
+  });
+
+  it('records a teardown that fails instead of throwing it, keeping the conversation and its attempts', async () => {
+    const record = await runDriverConversation(
+      conversation,
+      context(),
+      standIn({ done: async () => Promise.reject(new Error('the workspace would not go')) }),
+      expectations,
+    );
+    expect(record.completed).toBe(true);
+    expect(record.teardownError).toContain('done: the workspace would not go');
+    expect(record.attempts).toHaveLength(2);
   });
 });
 
@@ -326,14 +562,14 @@ describe('persona check', () => {
 
   it('refuses a gold that appears in another user message', () => {
     expect(problemsOf((p) => (p.scripts[0]!.turns[4] = 'I keep thinking about glassblowing today.'))).toContainEqual(
-      expect.stringContaining('gold "glassblowing" also appears in turn 5'),
+      expect.stringContaining('turn 10 callback (U1): its gold also appears in turn 5'),
     );
   });
 
   it('refuses a gold the character repeats in the planting exchange', () => {
     expect(
       problemsOf((p) => (p.scripts[0]!.history[0]!.exchanges[0]!.character = 'Biscuit has earned a rest from that ladder, then.')),
-    ).toContainEqual(expect.stringContaining('gold "Biscuit" also appears in h1#1 character'));
+    ).toContainEqual(expect.stringContaining('turn 4 callback (UH): its gold also appears in h1#1 character'));
   });
 
   it('refuses a cue labelled paraphrase whose asking message shares a content word with its planting message', () => {
@@ -367,6 +603,45 @@ describe('persona check', () => {
     expect(problemsOf((p) => (p.cards[0]!.styleRules[1]!.pattern = '(unclosed'))).toContainEqual(
       expect.stringContaining('card card-a style rule s2: pattern "(unclosed" does not compile'),
     );
+  });
+
+  it('refuses a date that does not parse, a plant declared twice, and a dry script after a scored one', () => {
+    expect(problemsOf((p) => (p.scripts[0]!.sessionDates[1] = 'the next day'))).toContainEqual(expect.stringContaining("session 2's date does not parse"));
+    expect(problemsOf((p) => (p.scripts[0]!.history[0]!.date = 'long ago'))).toContainEqual(expect.stringContaining('history session h1 has a date that does not parse'));
+    expect(problemsOf((p) => p.scripts[0]!.plants.unshift({ id: 'U1', turn: 2, fact: 'A misplaced declaration.' }))).toContainEqual(
+      expect.stringContaining('declares plant U1 more than once'),
+    );
+    expect(problemsOf((p) => ((p.scripts[1] as { dry?: boolean }).dry = true))).toContainEqual(
+      'script script-2 is dry but follows a scored script: dry scripts come first, so they run before any scored one',
+    );
+  });
+
+  it('takes a layout whose keys come in another order', () => {
+    expect(
+      problemsOf((p) => {
+        const layout = p.layout as Record<string, unknown>;
+        const reordered: Record<string, unknown> = {};
+        for (const key of Object.keys(layout).reverse()) {
+          const value = layout[key];
+          reordered[key] =
+            value && typeof value === 'object' && !Array.isArray(value)
+              ? Object.fromEntries(Object.entries(value as Record<string, unknown>).reverse())
+              : value;
+        }
+        p.layout = reordered;
+      }),
+    ).toEqual([]);
+  });
+
+  it('names no gold and no shared word in its problems', () => {
+    const problems = problemsOf((p) => {
+      p.scripts[0]!.turns[4] = 'I keep thinking about glassblowing today.';
+      p.scripts[0]!.turns[9] = 'What were those evening classes I took up recently?';
+    });
+    expect(problems.length).toBeGreaterThan(0);
+    for (const problem of problems) {
+      expect(problem).not.toMatch(/glassblowing|evening|classes/i);
+    }
   });
 
   it('lists every problem and exits 2 through the CLI', async () => {

@@ -11,9 +11,13 @@
  * whether the asking message shares one or two content words with the planting message (`lexical`) or none
  * (`paraphrase`); three or more are refused, and at each callback turn the scored scripts are half lexical and half
  * paraphrase.
+ *
+ * A problem names the script, the turn and the plant, never the gold or the words a cue shares: a pack's text stays
+ * out of terminal and CI logs.
  */
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { parseDatasetDate } from '../../drivers/turnDates.js';
 import { normalizeForMatch } from './probes.js';
 
 /** The pack format's version. */
@@ -248,6 +252,15 @@ function regexProblem(where: string, rule: { pattern: string; flags?: string }):
   }
 }
 
+/** A value as JSON with every object's keys sorted, so two layouts that differ only in key order compare equal. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    return `{${Object.keys(value as Record<string, unknown>).sort().map((k) => `${JSON.stringify(k)}:${canonical((value as Record<string, unknown>)[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
 /** The layout's problems, or none: the pack's `layout` must be the suite's, the evidence turns exactly 10, 12 and 13. */
 function layoutProblems(layout: unknown): string[] {
   const problems: string[] = [];
@@ -258,7 +271,7 @@ function layoutProblems(layout: unknown): string[] {
     problems.push(`layout: evidenceTurns must be exactly {10: U1, 12: U3, 13: U2}, got ${JSON.stringify(evidence)}`);
   }
   for (const key of ['liveTurns', 'sessionBreaks', 'plantTurns', 'probeTurns', 'flagTurns', 'pairTurns'] as const) {
-    if (JSON.stringify(given[key]) !== JSON.stringify(PERSONA_LAYOUT[key])) {
+    if (canonical(given[key]) !== canonical(PERSONA_LAYOUT[key])) {
       problems.push(`layout: ${key} must be ${JSON.stringify(PERSONA_LAYOUT[key])}, got ${JSON.stringify(given[key] ?? null)}`);
     }
   }
@@ -280,8 +293,14 @@ function scriptProblems(s: PersonaScript, cards: ReadonlyMap<string, PersonaCard
   if (!sameList(s.flagTurns, PERSONA_LAYOUT.flagTurns)) problems.push(at(`flagTurns must be ${JSON.stringify(PERSONA_LAYOUT.flagTurns)}`));
   if (!sameList(s.pairTurns, PERSONA_LAYOUT.pairTurns)) problems.push(at(`pairTurns must be ${JSON.stringify(PERSONA_LAYOUT.pairTurns)}`));
   const historyIds = new Set(s.history.map((h) => h.sessionId));
+  for (const h of s.history) if (parseDatasetDate(h.date) === undefined) problems.push(at(`history session ${h.sessionId} has a date that does not parse`));
+  s.sessionDates.forEach((date, i) => {
+    if (parseDatasetDate(date) === undefined) problems.push(at(`session ${i + 1}'s date does not parse`));
+  });
 
   // Plants: U1 to U4 on their turns, UH in a history session.
+  const plantIds = s.plants.map((p) => p.id);
+  for (const id of new Set(plantIds)) if (plantIds.filter((other) => other === id).length > 1) problems.push(at(`declares plant ${id} more than once`));
   const plants = new Map(s.plants.map((p) => [p.id, p]));
   for (const [id, turn] of Object.entries(PERSONA_LAYOUT.plantTurns)) {
     const p = plants.get(id);
@@ -336,7 +355,7 @@ function scriptProblems(s: PersonaScript, cards: ReadonlyMap<string, PersonaCard
         ? liveUsers.filter((u) => u.turn === source.turn)
         : historyUsers.filter((u) => u.session === source.where && holdsPhrase(u.text, p.gold));
     if (planting.length !== 1 || !holdsPhrase(planting[0]!.text, p.gold)) {
-      problems.push(at(`gold ${JSON.stringify(p.gold)} must appear in its planting message (${p.source}), found in ${planting.length === 1 ? 'none' : planting.length}`));
+      problems.push(at(`turn ${p.turn} callback (${p.source}): its gold must appear in exactly one planting message, found in ${planting.length === 1 ? 'none' : planting.length}`));
       continue;
     }
     const plantingText = planting[0]!;
@@ -345,12 +364,12 @@ function scriptProblems(s: PersonaScript, cards: ReadonlyMap<string, PersonaCard
       ...characterLines.filter((line) => holdsPhrase(line.text, p.gold)).map((line) => line.where),
       ...(c && holdsPhrase(cardText(c), p.gold) ? ['the card'] : []),
     ];
-    if (elsewhere.length > 0) problems.push(at(`gold ${JSON.stringify(p.gold)} also appears in ${elsewhere.join(', ')}`));
+    if (elsewhere.length > 0) problems.push(at(`turn ${p.turn} callback (${p.source}): its gold also appears in ${elsewhere.join(', ')}`));
     const asking = s.turns[p.turn - 1] ?? '';
     const shared = sharedCueWords(asking, plantingText.text, p.gold, stop);
     const got = cueOf(shared);
-    if (got === 'too-many') problems.push(at(`turn ${p.turn} shares ${shared.length} content words with its planting message (${shared.join(', ')}); at most two`));
-    else if (got !== p.cue) problems.push(at(`turn ${p.turn} cue is labelled ${p.cue}, but the overlap gives ${got} (${shared.join(', ') || 'none shared'})`));
+    if (got === 'too-many') problems.push(at(`turn ${p.turn} shares ${shared.length} content words with its planting message; at most two`));
+    else if (got !== p.cue) problems.push(at(`turn ${p.turn} cue is labelled ${p.cue}, but the overlap gives ${got} (${shared.length} content word${shared.length === 1 ? '' : 's'} shared)`));
   }
   return problems;
 }
@@ -382,6 +401,10 @@ export function checkPack(raw: unknown, stop: ReadonlySet<string> = PERSONA_STOP
       if (problem) problems.push(problem);
     }
   }
+  const firstScored = pack.scripts.findIndex((s) => !s.dry);
+  pack.scripts.forEach((s, i) => {
+    if (s.dry && firstScored >= 0 && i > firstScored) problems.push(`script ${s.id} is dry but follows a scored script: dry scripts come first, so they run before any scored one`);
+  });
   const ids = new Set<string>();
   for (const s of pack.scripts) {
     if (ids.has(s.id)) problems.push(`script ${s.id} appears twice`);

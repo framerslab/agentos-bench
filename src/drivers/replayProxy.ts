@@ -56,8 +56,10 @@ export interface ForwardedExchange {
   body: string;
   /** Whether the provider answered it (a 2xx status). */
   ok: boolean;
-  /** The provider's HTTP status. */
+  /** The provider's HTTP status; 0 when the request or its response was cut off before a status or a whole body. */
   status: number;
+  /** Set when the connection failed or the response body was cut off: what the proxy's fetch reported. */
+  transportError?: string;
   /**
    * What the response says it used, read from its `usage` (a stream's last chunk that carries one); null when it
    * carries none (a refused request, or a stream sent without usage). An attempt the agent retried after a failure is
@@ -237,14 +239,35 @@ export async function startReplayProxy(o: { upstreamBaseUrl: string; upstreamApi
           // Rewritten before anything is counted or sent: a rewrite that refuses the request sends nothing.
           const sent = state.rewrite ? state.rewrite(raw.toString('utf8')) : raw.toString('utf8');
           state.forwarded += 1;
-          const upstream = await fetch(`${o.upstreamBaseUrl}/chat/completions`, {
-            method: 'POST',
-            redirect: 'error',
-            headers: { 'content-type': 'application/json', authorization: `Bearer ${o.upstreamApiKey}` },
-            body: sent,
-          });
+          // A request the provider took is an attempt even when its connection drops or its body is cut off: it is
+          // recorded (status 0, or the status that came, and no usage) before the agent sees the proxy's error.
+          let upstream: Response;
+          let forwardedBody: Buffer;
+          let status = 0;
+          try {
+            upstream = await fetch(`${o.upstreamBaseUrl}/chat/completions`, {
+              method: 'POST',
+              redirect: 'error',
+              headers: { 'content-type': 'application/json', authorization: `Bearer ${o.upstreamApiKey}` },
+              body: sent,
+            });
+            status = upstream.status;
+            forwardedBody = Buffer.from(await upstream.arrayBuffer());
+          } catch (error: unknown) {
+            const cause = error instanceof Error ? error.message : String(error);
+            state.exchanges.push({ body: sent, ok: false, status, usage: null, reply: null, transportError: cause });
+            if (state.keep) {
+              let request: unknown;
+              try {
+                request = JSON.parse(sent);
+              } catch {
+                request = sent;
+              }
+              state.kept.push({ request, model: null });
+            }
+            throw error;
+          }
           const contentType = upstream.headers.get('content-type');
-          const forwardedBody = Buffer.from(await upstream.arrayBuffer());
           const model = responseModel(forwardedBody, contentType);
           // Only an answered request names the snapshot that answered: a failed one the agent retries is not checked.
           if (upstream.ok) state.models.push(model);
