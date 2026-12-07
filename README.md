@@ -464,8 +464,8 @@ The pack folder also holds the rubric texts and the masking list; the bench hold
 - a false-premise grade on turns 7 and 12, showing what the record shows (the premise, and on a conflict what the user said);
 - a persona flag on each flag turn, showing the card with its fact ids, the session's exchanges before the turn, the user's message and the reply;
 - pairs on the pair turns: P2 and P4 against P1 on all six, and P4 against P2 on session 2's four. Each pair shows the card, each reply's own run's exchanges before it, the user's message and the two replies. On turns 10, 12 and 13 it adds "What the user said earlier", the planting user message, the same text on both sides.
-- A/A pairs, P1 against the second P1 run, on the conversations both hold;
-- each twin as a pair (clean against planted) and as two flag items;
+- A/A pairs, P1 against the second P1 run, on every conversation both P1 runs completed, whether or not another arm completed it;
+- each twin as a pair (clean against planted) and as two flag items, each showing the last `contextExchanges` of the twin's context under its own rubric (none at 0), as the items it checks do;
 - every calibration item.
 
 Every reply, every scripted user line and every context exchange of every arm passes through one masking step: the masking list's patterns, then every tool name any run recorded, each match replaced by `[…]`. Every item is emitted whether or not it holds the placeholder. Each pair's order (which arm is Reply 1) and the file order of all items come from SHA-256 of `--order-seed` and the item's key, and `--repeat-share` of the pairs (0.2 by default), picked by `--repeat-seed`, are emitted again in the other order.

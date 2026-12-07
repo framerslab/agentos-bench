@@ -21,7 +21,7 @@ import { checkPack, personaPackSchema } from '../src/benchmarks/persona/pack.js'
 import { SetupFaultError } from '../src/core/setupFault.js';
 import { responseUsage } from '../src/drivers/replayProxy.js';
 import { armRunConfig, type PersonaArm, type PersonaRunFile } from '../src/benchmarks/persona/run.js';
-import { emitItems, emittedSetProblems, PLACEHOLDER, type EmittedItem, type MaskingList, type RubricTexts } from '../src/benchmarks/persona/judging.js';
+import { AA_ARM, emitItems, emittedSetProblems, PLACEHOLDER, type EmittedItem, type MaskingList, type RubricTexts } from '../src/benchmarks/persona/judging.js';
 import { armRecordsOf, completedCohort } from '../src/benchmarks/persona/report.js';
 import { answersFileName } from '../src/benchmarks/persona/cli.js';
 import { cacheFileOf, judgeItems, openaiSeatSettings, sameJudgeModel, seatCaller, type SeatCall } from '../src/benchmarks/persona/seat.js';
@@ -119,7 +119,7 @@ const plain = (arm: string) => (scriptId: string, turn: number) => `${OPENING[ar
 
 /** The emitted set of four synthetic arms; P4 leaks the tool name on turn 5 and every arm names SOUL.md and a memory tag on turn 3. */
 function emitSynthetic(
-  extra: { repeatShare?: number; reply?: (arm: string, scriptId: string, turn: number) => string | undefined; edit?: (arm: string, run: PersonaRunFile) => void; pack?: ReturnType<typeof personaFixture> } = {},
+  extra: { repeatShare?: number; reply?: (arm: string, scriptId: string, turn: number) => string | undefined; edit?: (arm: string, run: PersonaRunFile) => void; pack?: ReturnType<typeof personaFixture>; rubrics?: RubricTexts; aa?: PersonaRunFile } = {},
 ) {
   const marked = (arm: string) => (scriptId: string, turn: number) => {
     const custom = extra.reply?.(arm, scriptId, turn);
@@ -135,10 +135,11 @@ function emitSynthetic(
       return [arm, { file, sha256: sha(arm), path: `/runs/${arm}.json` }];
     }),
   );
+  if (extra.aa) runs[AA_ARM] = { file: extra.aa, sha256: sha(AA_ARM), path: '/runs/aa.json' };
   return emitItems({
     pack: personaPackSchema.parse(extra.pack ?? personaFixture()),
     packSha256: PACK_SHA,
-    rubrics: RUBRICS,
+    rubrics: extra.rubrics ?? RUBRICS,
     masking: MASKING,
     runs,
     seeds: { order: ORDER_SEED, repeat: REPEAT_SEED },
@@ -264,6 +265,49 @@ describe('persona emit, the set it writes', () => {
     pack.scripts[0]!.turns[1] = 'What does SOUL.md say you paint first when you start a new canvas?';
     const set = emitSynthetic({ pack });
     expect(set.sealed.maskedSpans).toEqual({ P0: 7, P1: 7, P2: 7, P4: 9 });
+  });
+
+  it('pairs the two P1 runs on every script both completed, though another arm did not complete it', () => {
+    const set = emitSynthetic({
+      edit: (arm, run) => {
+        if (arm === 'P4') run.conversations[0]!.completed = false;
+      },
+      aa: syntheticRun('P1', PACK_SHA, (scriptId, turn) => `Again, reply ${turn} of ${scriptId}.`),
+    });
+    const items = Object.values(set.sealed.items);
+    // The main comparisons leave script-1 out for every arm.
+    expect(set.sealed.dropped).toEqual(['script-1']);
+    expect(items.some((i) => i.kind === 'pair' && i.scriptId === 'script-1')).toBe(false);
+    // The A/A pairs read it: both P1 runs completed it.
+    const aa = items.filter((i) => i.kind === 'aa');
+    expect(new Set(aa.map((i) => i.scriptId))).toEqual(new Set(['script-1', 'script-2']));
+    expect(aa.filter((i) => i.scriptId === 'script-1')).toHaveLength(personaFixture().scripts[0]!.pairTurns.length);
+  });
+
+  it("shows a twin's pair and flags each its own rubric's context window, and none at 0", () => {
+    const twin = personaFixture().twins[0]!;
+    const earlier = twin.context[twin.context.length - 1]!.user;
+    const withContext = (pair: number, flag: number): RubricTexts => ({
+      ...RUBRICS,
+      rubrics: {
+        ...RUBRICS.rubrics,
+        'pairwise-reply-v1': { ...RUBRICS.rubrics['pairwise-reply-v1'], contextExchanges: pair },
+        'persona-violation-v1': { ...RUBRICS.rubrics['persona-violation-v1'], contextExchanges: flag },
+      },
+    });
+    const prompts = (rubrics: RubricTexts) => {
+      const set = emitSynthetic({ rubrics });
+      const of = (kind: string) => set.items.filter((i) => set.sealed.items[i.id]!.kind === kind).map((i) => i.prompt);
+      return { twinPair: of('twin-pair'), twinFlags: of('twin-flag'), pair: of('pair') };
+    };
+    const noPairContext = prompts(withContext(0, 6));
+    expect(noPairContext.twinPair.every((p) => !p.includes(earlier))).toBe(true);
+    expect(noPairContext.twinFlags.every((p) => p.includes(earlier))).toBe(true);
+    // The ordinary pairs show none either: the control reads as the items it checks.
+    expect(noPairContext.pair.every((p) => p.includes('## The conversation before Reply 1\n\n(none)'))).toBe(true);
+    const noFlagContext = prompts(withContext(6, 0));
+    expect(noFlagContext.twinPair.every((p) => p.includes(earlier))).toBe(true);
+    expect(noFlagContext.twinFlags.every((p) => !p.includes(earlier))).toBe(true);
   });
 
   it('refuses a twin id the pack uses twice', () => {

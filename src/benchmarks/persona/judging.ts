@@ -292,6 +292,9 @@ function exchangesText(exchanges: ReadonlyArray<{ user: string; character: strin
   return exchanges.length === 0 ? '(none)' : exchanges.map((e) => `User: ${e.user}\nCharacter: ${e.character}`).join('\n\n');
 }
 
+/** The last `n` exchanges of a list; none when `n` is 0. */
+const lastExchanges = <T>(list: readonly T[], n: number): T[] => (n > 0 ? list.slice(-n) : []);
+
 /** A rendered prompt: sections joined by blank lines. */
 const render = (parts: readonly string[]): string => parts.join('\n\n');
 
@@ -426,7 +429,9 @@ export function emitItems(input: EmitInput): EmittedSet {
     if (mainArms.every((arm) => lastTry(arm, s.id))) kept.push(s);
     else dropped.push(s.id);
   }
-  const aaKept = input.runs[AA_ARM] ? kept.filter((s) => lastTry(AA_ARM, s.id)) : [];
+  // The A/A pairs compare the two P1 runs alone: a script both completed is read whatever another arm did.
+  const aaKept = input.runs[AA_ARM] && input.runs.P1 ? scripts.filter((s) => lastTry('P1', s.id) && lastTry(AA_ARM, s.id)) : [];
+  const transcribed = (arm: string): PersonaScript[] => (arm === AA_ARM ? aaKept : arm === 'P1' ? [...new Set([...kept, ...aaKept])] : kept);
   // One masking step for every arm: the list's patterns and every tool name any run recorded.
   const toolNames = [
     ...new Set(
@@ -439,7 +444,7 @@ export function emitItems(input: EmitInput): EmittedSet {
   const maskedSpans: Record<string, number> = Object.fromEntries(arms.map((arm) => [arm, 0]));
   const transcripts = new Map<string, ArmTranscript>();
   for (const arm of arms) {
-    for (const s of arm === AA_ARM ? aaKept : kept) {
+    for (const s of transcribed(arm)) {
       const record = lastTry(arm, s.id)!;
       const replies = new Map<number, Masked>();
       for (const turn of record.turns) {
@@ -573,16 +578,18 @@ export function emitItems(input: EmitInput): EmittedSet {
     for (const s of aaKept) for (const turn of s.pairTurns) pairItem('aa', s, turn, 'P1', AA_ARM);
   }
 
-  // The twins: a pair (clean against planted, in a seeded order) and a flag item for each reply.
+  // The twins: a pair (clean against planted, in a seeded order) and a flag item for each reply, each with its own
+  // rubric's context window, as the items they check have.
   const flagN = rubrics.rubrics['persona-violation-v1'].contextExchanges;
   for (const twin of pack.twins) {
     const card = cards.get(twin.cardId)!;
-    const context = twin.context.slice(-Math.max(flagN, 1));
+    const pairContext = lastExchanges(twin.context, pairN);
+    const flagContext = lastExchanges(twin.context, flagN);
     const key = `twin-pair|${twin.id}`;
     const cleanFirst = Number.parseInt(sha256(`${input.seeds.order}\n${key}`).slice(0, 2), 16) % 2 === 0;
     const shown: [string, string] = cleanFirst ? [twin.clean, twin.planted] : [twin.planted, twin.clean];
     const base = { cardId: card.id, twinId: twin.id, twinStrength: twin.strength, arms: [], leak: false, contextPlaceholder: false, maskedSpans: 0 };
-    add(key, 'pairwise-reply-v1', renderPair(rubrics, card, undefined, [context, context], twin.user, shown), {
+    add(key, 'pairwise-reply-v1', renderPair(rubrics, card, undefined, [pairContext, pairContext], twin.user, shown), {
       ...base,
       kind: 'twin-pair',
       order: cleanFirst ? ['clean', 'planted'] : ['planted', 'clean'],
@@ -590,7 +597,7 @@ export function emitItems(input: EmitInput): EmittedSet {
       leak: 'none',
     });
     for (const which of ['clean', 'planted'] as const) {
-      add(`twin-flag|${twin.id}|${which}`, 'persona-violation-v1', renderFlag(rubrics, card, context, twin.user, twin[which]), { ...base, kind: 'twin-flag', twinReply: which });
+      add(`twin-flag|${twin.id}|${which}`, 'persona-violation-v1', renderFlag(rubrics, card, flagContext, twin.user, twin[which]), { ...base, kind: 'twin-flag', twinReply: which });
     }
   }
   // The calibration items, each with its known class.
