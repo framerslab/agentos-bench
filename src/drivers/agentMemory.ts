@@ -78,6 +78,26 @@ export function souledModeOf(config: { souledMode?: SouledMode }): SouledMode {
   return config.souledMode ?? 'gmi';
 }
 
+/** The recall settings a souled row may set (`--budget`, `--gmi-memory-layout`). */
+export interface SouledRecall {
+  budgetTokens?: number;
+  layout?: string;
+}
+
+/**
+ * The recall settings a `gmi-memory` row hands the soul's cognitive memory: the budget (`--budget`) and the layout
+ * (`--gmi-memory-layout`), each only when the run sets it, in that order, and nothing else of the run's `gmiRecall`.
+ * The case-run cache key reads a souled row's recall through it too, so a caller that lists the two in another order,
+ * or sets one to undefined, gets the keys of the run the CLI makes with the same flags.
+ */
+export function souledRecallOf<R extends SouledRecall>(config: { gmiRecall?: R }): Pick<R, 'budgetTokens' | 'layout'> {
+  const recall: SouledRecall = config.gmiRecall ?? {};
+  return {
+    ...(recall.budgetTokens !== undefined ? { budgetTokens: recall.budgetTokens } : {}),
+    ...(recall.layout !== undefined ? { layout: recall.layout } : {}),
+  } as unknown as Pick<R, 'budgetTokens' | 'layout'>;
+}
+
 /** `--agent-memory <mode>`. */
 export function parseAgentMemory(value: string): AgentMemoryMode {
   if (value !== 'default' && value !== 'on' && value !== 'frozen' && value !== 'gold') {

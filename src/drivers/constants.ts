@@ -46,6 +46,13 @@ export const AGENTOS_VERSION: string = (() => {
 export const TURN_DATES_AGENTOS_VERSION = '0.21.7';
 
 /**
+ * The first `@framers/agentos` release that sends a turn's cognitive memory on every turn as the bench's `split` layout
+ * does (the application note as a user message of its own, just before the turn's), and ignores `memory.recall.layout`
+ * without a word: 0.22.0 retired the option, and a JavaScript caller that passes it gets the same request.
+ */
+export const SPLIT_ONLY_AGENTOS_VERSION = '0.22.0';
+
+/**
  * The first `@framers/agentos` release whose `souledAgent()` the souled driver was written against: it takes `runtime`
  * and `compile`, files through the soul's store on both runtimes, and exports `./api/souledAgent`. An older release
  * builds another agent under the same row's label, so `--driver souled` is refused on one, whatever `--turn-dates`.

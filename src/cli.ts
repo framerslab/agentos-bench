@@ -925,8 +925,8 @@ export function buildCli(): Command {
     )
     .option(
       '--budget <tokens>',
-      'With --driver gmi, or --driver souled --souled-mode gmi-memory: memory.recall.budget.totalTokens, the whole memory block a turn sends (>= 1). Unset: the library default.',
-      parsePositiveInteger
+      'With --driver gmi, or --driver souled --souled-mode gmi-memory: memory.recall.budget.totalTokens, the whole memory block a turn sends (>= 1, in digits). Unset: the library default.',
+      strictPositiveInteger('--budget')
     )
     .option(
       '--gmi-store <kind>',
@@ -945,7 +945,7 @@ export function buildCli(): Command {
     )
     .option(
       '--gmi-memory-layout <layout>',
-      "With --driver gmi, or --driver souled --souled-mode gmi-memory: memory.recall.layout, where the agent's request puts its memory block: 'note' (in the question's message), 'split' (that note as a message of its own), 'records' (between <memory> tags in a message of its own) or 'records-dated' (records, each recall section oldest first). Needs an installed @framers/agentos that takes the option. Unset: not passed, the library default.",
+      "With --driver gmi, or --driver souled --souled-mode gmi-memory: memory.recall.layout, where the agent's request puts its memory block: 'note' (in the question's message), 'split' (that note as a message of its own), 'records' (between <memory> tags in a message of its own) or 'records-dated' (records, each recall section oldest first). Needs an installed @framers/agentos that takes the option; from 0.22.0 the library sends every turn's memory as 'split' and takes only that. Unset: not passed, the library default.",
       parseGmiMemoryLayout
     )
     .option(
@@ -1321,9 +1321,10 @@ export function buildCli(): Command {
         // An older @framers/agentos drops a turn's time without a word: a dated mode on it would record undated answers.
         const datesProblem = turnDatesAgentosProblem(turnDatesOf({ turnDates: opts.turnDates as TurnDatesMode | undefined }));
         if (datesProblem) return refuse(datesProblem);
-        // A release without memory.recall.layout would drop it without a word: asked of the library before anything runs.
+        // A release without memory.recall.layout would drop it without a word, and one that retired it sends every turn's
+        // memory as split does: asked of the library before anything runs.
         if (opts.gmiMemoryLayout !== undefined) {
-          const layoutProblem = await gmiMemoryLayoutProblem();
+          const layoutProblem = await gmiMemoryLayoutProblem(undefined, { layout: opts.gmiMemoryLayout as GmiMemoryLayout });
           if (layoutProblem) return refuse(layoutProblem);
         }
         if (opts.rerank !== undefined) {

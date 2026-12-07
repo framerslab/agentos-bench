@@ -31,7 +31,7 @@ import { Cache } from './Cache.js';
 import { CostTracker } from './CostTracker.js';
 import { DEFAULT_SMALL_MODEL, DEFAULT_STRONG_MODEL, UNTAGGED_CACHE_MODEL } from './defaultModels.js';
 import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION, SOULED_DRIVER_VERSION } from '../drivers/constants.js';
-import { AGENT_MEMORY_MODES, SOULED_MODES, agentMemoryOf, namedStoreRecallLimit, souledAgentosProblem, souledModeOf } from '../drivers/agentMemory.js';
+import { AGENT_MEMORY_MODES, SOULED_MODES, agentMemoryOf, namedStoreRecallLimit, souledAgentosProblem, souledModeOf, souledRecallOf } from '../drivers/agentMemory.js';
 import { TURN_DATES_MODES, turnDatesAgentosProblem, turnDatesOf } from '../drivers/turnDates.js';
 import { MEMORY_FRAMINGS, memoryFramingOf } from '../drivers/memoryFraming.js';
 import { WIRE_MEMORY_VERSION } from '../drivers/wireMemory.js';
@@ -471,7 +471,10 @@ export function computeCaseRunKeyParts(
       runKeyParts.push('cognitive-seat:1');
       resultKeyParts.push('cognitive-seat:1');
     }
-    const driverTag = `driver:${config.driver}:${version}:agentos@${AGENTOS_VERSION}:${config.gmiUpstream ?? ''}:${JSON.stringify(config.gmiRecall ?? {})}`;
+    // A souled row's recall is keyed as the driver reads it (budget, then layout, each only when set), so a caller that
+    // orders or leaves out the two otherwise shares the keys of the CLI's run; a --driver gmi row keeps its keys.
+    const recall = config.driver === 'souled' ? souledRecallOf(config) : (config.gmiRecall ?? {});
+    const driverTag = `driver:${config.driver}:${version}:agentos@${AGENTOS_VERSION}:${config.gmiUpstream ?? ''}:${JSON.stringify(recall)}`;
     runKeyParts.push(driverTag);
     resultKeyParts.push(driverTag);
     // Conditional, so a --driver gmi run with memory on keeps the keys it always had.
@@ -1242,6 +1245,12 @@ export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'soule
   if (other.length > 0) {
     return `gmiRecall.${other.join(', gmiRecall.')}: the soul keeps its own store, so only the budget (--budget) and the layout (--gmi-memory-layout) set a souled agent's recall`;
   }
+  // The CLI takes a budget of 1 or more written in digits; a direct caller's 0, fraction, NaN or text is refused alike,
+  // before the library is handed a budget the run would be labelled and keyed by.
+  const budget: unknown = config.gmiRecall?.budgetTokens;
+  if (budget !== undefined && !(typeof budget === 'number' && Number.isSafeInteger(budget) && budget >= 1)) {
+    return `gmiRecall.budgetTokens must be a positive integer (>= 1), as --budget takes it, got ${typeof budget === 'number' ? String(budget) : JSON.stringify(budget)}`;
+  }
   if (souledModeOf(config) !== 'gmi-memory') {
     return `--budget and --gmi-memory-layout set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`;
   }
@@ -1272,7 +1281,7 @@ export class BenchmarkRunner {
           `--gmi-memory-layout places cognitive memory's block, which only --driver gmi with memory on and --driver souled --souled-mode gmi-memory have`,
         );
       }
-      const layoutProblem = await gmiMemoryLayoutProblem();
+      const layoutProblem = await gmiMemoryLayoutProblem(undefined, { layout: config.gmiRecall?.layout });
       if (layoutProblem) throw new Error(`--driver ${config.driver}: ${layoutProblem}`);
     }
     // A souled row named for another driver, or for none, would be a row that changed nothing.

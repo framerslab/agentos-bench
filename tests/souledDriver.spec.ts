@@ -650,9 +650,22 @@ describe('the souled-agent driver', () => {
         expect(run400.cases.map((c: { error?: string }) => c.error)).toEqual([undefined]);
         expect(path.basename(narrow.value.file)).toMatch(/--souled-gmi-memory-budget-400-layout-split\.json$/);
         expect(narrow.chat).toHaveLength(1);
+        // The narrow row sends a block of its own too: a release that sent none fails here rather than passing as a
+        // block smaller than the wide row's.
+        const narrowBlock = gmiMemoryBlockOf(narrow.chat[0]!.body, 'split');
+        expect(narrowBlock, 'the 400-token row puts its memory note in a message of its own').not.toBeNull();
         const wire400 = run400.cases[0].metadata.wireMemory;
+        expect(wire400.blocks).toBe(1);
+        expect(wire400.tokens).toBeGreaterThan(0);
         expect(wire400.tokens, `400-token budget sent ${wire400.tokens} tokens; 2,000 sent ${wire2000.tokens}`).toBeLessThan(wire2000.tokens);
-        expect((gmiMemoryBlockOf(narrow.chat[0]!.body, 'split') ?? '').length).toBeLessThan(block!.length);
+        expect(narrowBlock!.length).toBeLessThan(block!.length);
+        expect(run400.cases[0].metadata.gmiRecall).toEqual({ budgetTokens: 400, layout: 'split' });
+        // The library's own record of the block it assembled: the budget each row asked for reached it, and the block
+        // was rendered within it (in the library's unit, about four characters a token).
+        expect(run2000.cases[0].metadata.memoryRecall?.budget?.requested).toBe(2000);
+        expect(run2000.cases[0].metadata.memoryRecall.budget.effective).toBeLessThanOrEqual(2000);
+        expect(run400.cases[0].metadata.memoryRecall?.budget?.requested).toBe(400);
+        expect(run400.cases[0].metadata.memoryRecall.budget.effective).toBeLessThanOrEqual(400);
       },
       TIMEOUT,
     );
@@ -716,6 +729,13 @@ describe('the souled-agent driver', () => {
         expect(process.exitCode, args.join(' ')).toBe(2);
         expect(errors, args.join(' ')).toContain(named);
       }
+      // A budget that is not a whole number written in digits is refused, never read by its numeric prefix (2e3 as 2).
+      for (const value of ['2e3', '2.5', '08x', '0']) {
+        process.exitCode = 0;
+        await expect(
+          cli('--results-dir', path.join(resultsDir, 'refused'), '--driver', 'souled', '--souled-mode', 'gmi-memory', '--budget', value),
+        ).rejects.toThrow(`--budget must be a positive integer (>= 1), got '${value}'`);
+      }
       expect(existsSync(path.join(resultsDir, 'refused', 'runs'))).toBe(false);
       expect(stub.chat).toHaveLength(0);
       expect(stub.embeddingCalls).toBe(0);
@@ -740,6 +760,13 @@ describe('the souled-agent driver', () => {
       await expect(attempt({ souledMode: 'legacy', gmiRecall: { budgetTokens: 2000 } })).rejects.toThrow(/only --souled-mode gmi-memory/);
       await expect(attempt({ souledMode: 'gmi', gmiRecall: { budgetTokens: 2000 } })).rejects.toThrow(/only --souled-mode gmi-memory/);
       await expect(attempt({ souledMode: 'legacy', gmiRecall: { layout: 'split' } })).rejects.toThrow(/--gmi-memory-layout/);
+      // A budget the CLI would refuse is refused by the runner too, before anything is sent.
+      for (const budgetTokens of [0, -400, 2.5, Number.NaN, Number.POSITIVE_INFINITY, '2000']) {
+        await expect(
+          attempt({ souledMode: 'gmi-memory', gmiRecall: { budgetTokens } as unknown as RunConfig['gmiRecall'] }),
+          String(budgetTokens),
+        ).rejects.toThrow(/gmiRecall\.budgetTokens must be a positive integer/);
+      }
       expect(stub.chat).toHaveLength(0);
       expect(existsSync(path.join(resultsDir, 'runner-refused', 'runs'))).toBe(false);
     });
@@ -769,6 +796,13 @@ describe('the souled-agent driver', () => {
         expect(new Set(keys.map((k) => JSON.stringify(k[which]))).size).toBe(keys.length);
       }
       expect(JSON.stringify(parts(undefined).runKeyParts)).toContain('souled-driver/3');
+      // The same settings in another order, or with an unset key, share the keys of the CLI's run.
+      // Compared as the serialised keys, since an object comparison would pass whatever the order.
+      const serialised = (gmiRecall: RunConfig['gmiRecall']) => JSON.stringify(parts(gmiRecall));
+      for (const same of [{ layout: 'split', budgetTokens: 2000 }, { budgetTokens: 2000, layout: 'split', store: undefined }]) {
+        expect(serialised(same as RunConfig['gmiRecall'])).toBe(serialised({ budgetTokens: 2000, layout: 'split' }));
+      }
+      expect(serialised({ layout: 'split' })).not.toBe(serialised({ budgetTokens: 2000, layout: 'split' }));
     });
   });
 });

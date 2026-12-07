@@ -2,8 +2,9 @@ name: Souled driver on a named release
 
 # Runs the souled driver's recall budget and layout tests against a named @framers/agentos release, beside the
 # lockfile's: whether a souled agent's memory block obeys --budget is the library's behaviour, and it can differ
-# between releases. A pull request that changes the souled driver or its tests runs it on the default release; a
-# dispatch names any release. The lockfile is never committed from here.
+# between releases. A pull request that changes the code those tests drive (the souled driver, the memory option and
+# layout check it shares with --driver gmi, the CLI, the runner) or the dependency manifests runs it on the default
+# release; a dispatch names any release. The lockfile is never committed from here.
 #
 #   gh workflow run souled-release.yml -R framerslab/agentos-bench --ref <branch> -f agentos=<x.y.z>
 
@@ -19,7 +20,15 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - src/drivers/souledDriver.ts
+      - src/drivers/agentMemory.ts
+      - src/drivers/gmiDriver.ts
+      - src/drivers/recall.ts
+      - src/drivers/constants.ts
+      - src/cli.ts
+      - src/core/BenchmarkRunner.ts
       - tests/souledDriver.spec.ts
+      - package.json
+      - pnpm-lock.yaml
       - .github/workflows/souled-release.yml
 
 concurrency:

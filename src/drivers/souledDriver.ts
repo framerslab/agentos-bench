@@ -22,9 +22,9 @@
  */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import type { BenchCase, BenchContext, CaseRun, RunConfig } from '../core/IBenchmark.js';
+import type { BenchCase, BenchContext, CaseRun } from '../core/IBenchmark.js';
 import { SetupFaultError } from '../core/setupFault.js';
-import { souledAgentosProblem, souledModeOf, type SouledMode } from './agentMemory.js';
+import { souledAgentosProblem, souledModeOf, souledRecallOf, type SouledMode } from './agentMemory.js';
 import { questionMemoryReplay } from './cognitiveSeat.js';
 import type { agent } from '@framers/agentos/api/agent';
 import { COGNITIVE_MAX_STEPS, GMI_DRIVER_INSTRUCTIONS, SOULED_DRIVER_VERSION } from './constants.js';
@@ -58,17 +58,8 @@ export function soulLoadFault(built: unknown): SetupFaultError | null {
  */
 export type SouledCandidates = 'memoryRecall' | 'not resolved';
 
-/**
- * The recall settings a `gmi-memory` row hands the soul's cognitive memory: the budget (`--budget`) and the layout
- * (`--gmi-memory-layout`), each only when the run sets it, and nothing else of the run's `gmiRecall`.
- */
-export function souledRecallOf(config: Pick<RunConfig, 'gmiRecall'>): NonNullable<RunConfig['gmiRecall']> {
-  const recall = config.gmiRecall ?? {};
-  return {
-    ...(recall.budgetTokens !== undefined ? { budgetTokens: recall.budgetTokens } : {}),
-    ...(recall.layout !== undefined ? { layout: recall.layout } : {}),
-  };
-}
+/** The recall settings a `gmi-memory` row hands the soul's cognitive memory (agentMemory.ts, where the cache key reads them too). */
+export { souledRecallOf };
 
 export async function runSouledCase(c: BenchCase, ctx: BenchContext): Promise<CaseRun> {
   const mode = souledModeOf(ctx.config);
