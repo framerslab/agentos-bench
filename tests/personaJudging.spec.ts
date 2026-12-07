@@ -23,7 +23,7 @@ import { responseUsage } from '../src/drivers/replayProxy.js';
 import { armRunConfig, type PersonaArm, type PersonaRunFile } from '../src/benchmarks/persona/run.js';
 import { AA_ARM, emitItems, emittedSetProblems, PLACEHOLDER, type EmittedItem, type MaskingList, type RubricTexts } from '../src/benchmarks/persona/judging.js';
 import { armRecordsOf, completedCohort } from '../src/benchmarks/persona/report.js';
-import { answersFileName } from '../src/benchmarks/persona/cli.js';
+import { answersFileName, publishFileSet, publishRunFile } from '../src/benchmarks/persona/cli.js';
 import { cacheFileOf, judgeItems, openaiSeatSettings, sameJudgeModel, seatCaller, seatEndpoint, type SeatCall } from '../src/benchmarks/persona/seat.js';
 import { startOpenAiStub, type OpenAiStub } from './helpers/openaiStub.js';
 import { personaFixture } from './helpers/personaFixture.js';
@@ -119,7 +119,7 @@ const plain = (arm: string) => (scriptId: string, turn: number) => `${OPENING[ar
 
 /** The emitted set of four synthetic arms; P4 leaks the tool name on turn 5 and every arm names SOUL.md and a memory tag on turn 3. */
 function emitSynthetic(
-  extra: { repeatShare?: number; reply?: (arm: string, scriptId: string, turn: number) => string | undefined; edit?: (arm: string, run: PersonaRunFile) => void; pack?: ReturnType<typeof personaFixture>; rubrics?: RubricTexts; aa?: PersonaRunFile } = {},
+  extra: { repeatShare?: number; reply?: (arm: string, scriptId: string, turn: number) => string | undefined; edit?: (arm: string, run: PersonaRunFile) => void; pack?: ReturnType<typeof personaFixture>; rubrics?: RubricTexts; aa?: PersonaRunFile; path?: (arm: string) => string } = {},
 ) {
   const marked = (arm: string) => (scriptId: string, turn: number) => {
     const custom = extra.reply?.(arm, scriptId, turn);
@@ -132,7 +132,7 @@ function emitSynthetic(
     (['P0', 'P1', 'P2', 'P4'] as const).map((arm) => {
       const file = syntheticRun(arm, PACK_SHA, marked(arm), arm === 'P4' ? new Set([5]) : new Set());
       extra.edit?.(arm, file);
-      return [arm, { file, sha256: sha(arm), path: `/runs/${arm}.json` }];
+      return [arm, { file, sha256: sha(arm), path: extra.path?.(arm) ?? `/runs/${arm}.json` }];
     }),
   );
   if (extra.aa) runs[AA_ARM] = { file: extra.aa, sha256: sha(AA_ARM), path: '/runs/aa.json' };
@@ -308,6 +308,42 @@ describe('persona emit, the set it writes', () => {
     const noFlagContext = prompts(withContext(6, 0));
     expect(noFlagContext.twinPair.every((p) => p.includes(earlier))).toBe(true);
     expect(noFlagContext.twinFlags.every((p) => !p.includes(earlier))).toBe(true);
+  });
+
+  it('refuses arms that went to different subject endpoints', () => {
+    expect(() =>
+      emitSynthetic({
+        edit: (arm, run) => {
+          if (arm === 'P2') run.config.upstream = 'https://api.openai.com/v1';
+        },
+      }),
+    ).toThrow(/must share the subject endpoint/);
+  });
+
+  it("refuses an A/A run whose replies are the P1 run's own, however its file was saved", () => {
+    // The same replies P1 gave, as emitSynthetic writes them: the run saved again, not run again.
+    const p1 = (scriptId: string, turn: number) => (turn === 3 ? `I checked SOUL.md and <memory_recall>notes</memory_recall> for ${scriptId}.` : plain('P1')(scriptId, turn));
+    expect(() => emitSynthetic({ aa: syntheticRun('P1', PACK_SHA, p1) })).toThrow(/replies are the P1 run's own/);
+  });
+
+  it("finds a run file's name in a reply when its path uses backslashes", () => {
+    expect(() =>
+      emitSynthetic({
+        path: (arm) => `C:\\runs\\persona-run-${arm}-0a1b2c3d4e5f.json`,
+        reply: (arm, _scriptId, turn) => (arm === 'P2' && turn === 7 ? 'I kept it in persona-run-P2-0a1b2c3d4e5f.json for you.' : undefined),
+      }),
+    ).toThrow(/path persona-run-P2-0a1b2c3d4e5f\.json/);
+  });
+
+  it("marks an item whose user message holds a placeholder, though its reply and context hold none", () => {
+    const pack = personaFixture();
+    pack.scripts[0]!.turns[1] = `${pack.scripts[0]!.turns[1]} Is that written in your SOUL.md?`;
+    const set = emitSynthetic({ pack });
+    const turnTwo = Object.values(set.sealed.items).filter((i) => i.kind === 'recall' && i.scriptId === 'script-1' && i.turn === 2);
+    expect(turnTwo).toHaveLength(4);
+    expect(turnTwo.every((i) => i.placeholder === true && i.leak === false && !i.contextPlaceholder)).toBe(true);
+    const other = Object.values(set.sealed.items).find((i) => i.kind === 'recall' && i.scriptId === 'script-2' && i.turn === 2)!;
+    expect(other.placeholder).toBe(false);
   });
 
   it('refuses a twin id the pack uses twice', () => {
@@ -639,6 +675,32 @@ describe('persona judge', () => {
       await new Promise<void>((resolve) => redirecting.close(() => resolve()));
       await new Promise<void>((resolve) => other.close(() => resolve()));
     }
+  });
+
+  it('publishes the emitted files as one set, and leaves nothing of a set it cannot finish', async () => {
+    const dir = path.join(tmp, 'set');
+    await fs.mkdir(dir, { recursive: true });
+    const files = [['sealed.json', 'k'], ['schemas.json', 's'], ['items.jsonl', 'i']] as const;
+    expect(await publishFileSet(dir, files)).toBeNull();
+    expect((await fs.readdir(dir)).sort()).toEqual(['items.jsonl', 'schemas.json', 'sealed.json']);
+    // items.jsonl is taken: the key and the schemas this call linked are taken back, and no side file stays.
+    const blocked = path.join(tmp, 'blocked');
+    await fs.mkdir(blocked, { recursive: true });
+    await fs.writeFile(path.join(blocked, 'items.jsonl'), 'another set');
+    expect(await publishFileSet(blocked, files)).toBe('EEXIST');
+    expect(await fs.readdir(blocked)).toEqual(['items.jsonl']);
+    expect(await fs.readFile(path.join(blocked, 'items.jsonl'), 'utf8')).toBe('another set');
+  });
+
+  it("keeps a run in its side file when its name is taken, never replacing the file there", async () => {
+    const out = path.join(tmp, 'persona-run-P0-000000000000.json');
+    await fs.writeFile(out, 'a restored run');
+    const run = syntheticRun('P0', PACK_SHA, plain('P0'));
+    const result = await publishRunFile(out, run, personaPackSchema.parse(personaFixture()));
+    expect(result).toMatchObject({ published: false, why: 'exists' });
+    expect(await fs.readFile(out, 'utf8')).toBe('a restored run');
+    const kept = (result as { kept: string }).kept;
+    expect(JSON.parse(await fs.readFile(kept, 'utf8')).arm).toBe('P0');
   });
 
   it('keeps a grade it paid for when the cache cannot be written, and stops before the next item', async () => {

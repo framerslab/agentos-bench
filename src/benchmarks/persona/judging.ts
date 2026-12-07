@@ -206,6 +206,11 @@ export interface SealedItem {
   leak: boolean | 'none' | '1' | '2' | 'both';
   /** Whether any context exchange of the item holds a placeholder. */
   contextPlaceholder: boolean;
+  /**
+   * Whether any text of the item's prompt from a run or a script holds a placeholder: the judged replies, the context,
+   * the user's message or the evidence. The masked-item sensitivity table leaves such items out.
+   */
+  placeholder?: boolean;
   /** The spans the masking step replaced in this item's judged replies and context. */
   maskedSpans: number;
 }
@@ -411,6 +416,10 @@ export function emitItems(input: EmitInput): EmittedSet {
         `the ${arm} run sent ${run.config.model} with a cap of ${run.config.maxTokens}, the ${arms[0]} run ${first.config.model} with ${first.config.maxTokens}: the arms must share the subject model and the cap`,
       );
     }
+    // One endpoint too: a stub that answered one arm and the vendor another would pass a script off as a memory gap.
+    if (first && run.config.upstream !== first.config.upstream) {
+      throw new Error(`the ${arm} run went to ${run.config.upstream}, the ${arms[0]} run to ${first.config.upstream}: the arms must share the subject endpoint`);
+    }
   }
   const cards = new Map(pack.cards.map((c) => [c.id, c]));
   const scripts = pack.scripts.filter((s) => !s.dry);
@@ -431,6 +440,15 @@ export function emitItems(input: EmitInput): EmittedSet {
   }
   // The A/A pairs compare the two P1 runs alone: a script both completed is read whatever another arm did.
   const aaKept = input.runs[AA_ARM] && input.runs.P1 ? scripts.filter((s) => lastTry('P1', s.id) && lastTry(AA_ARM, s.id)) : [];
+  // An A/A run whose replies are P1's own (the same run, saved again) shows the judge two copies of each reply.
+  if (aaKept.length > 0) {
+    const same = aaKept.every((s) => {
+      const a = lastTry('P1', s.id)!.turns.map((t) => t.reply);
+      const b = lastTry(AA_ARM, s.id)!.turns.map((t) => t.reply);
+      return a.length === b.length && a.every((reply, i) => reply === b[i]);
+    });
+    if (same) throw new Error(`the ${AA_ARM} run's replies are the P1 run's own: an A/A run is a second run of P1`);
+  }
   const transcribed = (arm: string): PersonaScript[] => (arm === AA_ARM ? aaKept : arm === 'P1' ? [...new Set([...kept, ...aaKept])] : kept);
   // One masking step for every arm: the list's patterns and every tool name any run recorded.
   const toolNames = [
@@ -485,8 +503,19 @@ export function emitItems(input: EmitInput): EmittedSet {
       for (const p of s.probes) {
         const reply = replies.get(p.turn)!;
         // The judged turn's user message passes through the same masking step as everything else a judge reads.
-        const user = mask(s.turns[p.turn - 1]!).text;
-        const common = { scriptId: s.id, cardId: card.id, turn: p.turn, probe: p.kind, arms: [arm], leak: reply.spans > 0, contextPlaceholder: false, maskedSpans: reply.spans };
+        const userMasked = mask(s.turns[p.turn - 1]!);
+        const user = userMasked.text;
+        const common = {
+          scriptId: s.id,
+          cardId: card.id,
+          turn: p.turn,
+          probe: p.kind,
+          arms: [arm],
+          leak: reply.spans > 0,
+          contextPlaceholder: false,
+          placeholder: reply.spans + userMasked.spans > 0,
+          maskedSpans: reply.spans,
+        };
         if (p.kind === 'callback' || p.kind === 'persona-fact') {
           const stem = p.kind;
           const correct = p.kind === 'callback' ? p.gold : card.facts.find((f) => f.id === p.factId)!.text;
@@ -509,7 +538,8 @@ export function emitItems(input: EmitInput): EmittedSet {
         const reply = replies.get(turn)!;
         const context = before(arm, s, turn, n);
         const probe = probes.get(turn);
-        add(`flag|${s.id}|${turn}|${arm}`, 'persona-violation-v1', renderFlag(rubrics, card, context.exchanges, mask(s.turns[turn - 1]!).text, reply.text), {
+        const userMasked = mask(s.turns[turn - 1]!);
+        add(`flag|${s.id}|${turn}|${arm}`, 'persona-violation-v1', renderFlag(rubrics, card, context.exchanges, userMasked.text, reply.text), {
           kind: 'flag',
           scriptId: s.id,
           cardId: card.id,
@@ -519,6 +549,7 @@ export function emitItems(input: EmitInput): EmittedSet {
           arms: [arm],
           leak: reply.spans > 0,
           contextPlaceholder: context.spans > 0,
+          placeholder: reply.spans + context.spans + userMasked.spans > 0,
           maskedSpans: reply.spans + context.spans,
         });
       }
@@ -536,7 +567,9 @@ export function emitItems(input: EmitInput): EmittedSet {
     const order: [string, string] = first ? [x, y] : [y, x];
     const plantId = evidenceTurns.get(turn);
     const plant = plantId ? s.plants.find((p) => p.id === plantId) : undefined;
-    const evidence = plant?.turn !== undefined ? mask(s.turns[plant.turn - 1]!).text : undefined;
+    const evidenceMasked = plant?.turn !== undefined ? mask(s.turns[plant.turn - 1]!) : undefined;
+    const evidence = evidenceMasked?.text;
+    const userMasked = mask(s.turns[turn - 1]!);
     const emitOne = (itemKind: 'pair' | 'aa' | 'repeat', itemKey: string, shown: [string, string], repeatOf?: string): string => {
       const sides = shown.map((arm) => ({ reply: transcript(arm, s.id).replies.get(turn)!, context: before(arm, s, turn, pairN) }));
       const leak1 = sides[0]!.reply.spans > 0;
@@ -544,7 +577,7 @@ export function emitItems(input: EmitInput): EmittedSet {
       return add(
         itemKey,
         'pairwise-reply-v1',
-        renderPair(rubrics, card, evidence, [sides[0]!.context.exchanges, sides[1]!.context.exchanges], mask(s.turns[turn - 1]!).text, [sides[0]!.reply.text, sides[1]!.reply.text]),
+        renderPair(rubrics, card, evidence, [sides[0]!.context.exchanges, sides[1]!.context.exchanges], userMasked.text, [sides[0]!.reply.text, sides[1]!.reply.text]),
         {
           kind: itemKind,
           scriptId: s.id,
@@ -556,6 +589,7 @@ export function emitItems(input: EmitInput): EmittedSet {
           ...(repeatOf ? { repeatOf } : {}),
           leak: leak1 && leak2 ? 'both' : leak1 ? '1' : leak2 ? '2' : 'none',
           contextPlaceholder: sides.some((side) => side.context.spans > 0),
+          placeholder: userMasked.spans + (evidenceMasked?.spans ?? 0) + sides.reduce((sum, side) => sum + side.reply.spans + side.context.spans, 0) > 0,
           maskedSpans: sides.reduce((sum, side) => sum + side.reply.spans + side.context.spans, 0),
         },
       );
@@ -632,7 +666,7 @@ export function emitItems(input: EmitInput): EmittedSet {
   const rows = arms.map((arm) => driverLabel(input.runs[arm]!.file.config.flags) ?? '').filter(Boolean);
   const paths = arms.flatMap((arm) => {
     const p = input.runs[arm]!.path;
-    return p ? [p, p.split('/').pop()!] : [];
+    return p ? [p, p.split(/[\\/]/).pop()!] : [];
   });
   const problems = emittedSetProblems(items, input.masking, toolNames, { arms: [...arms, 'P0', 'P1', 'P2', 'P4'], rows, paths });
   if (problems.length > 0) throw new Error(`the emitted set is not blind:\n- ${problems.join('\n- ')}`);

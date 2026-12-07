@@ -100,7 +100,7 @@ export async function publishRunFile(
   out: string,
   file: PersonaRunFile,
   pack: PersonaPack,
-): Promise<{ published: true; firstPassError?: string } | { published: false; kept: string }> {
+): Promise<{ published: true; firstPassError?: string } | { published: false; kept: string; why: string }> {
   const tag = `${process.pid}-${randomUUID().slice(0, 8)}`;
   const partial = `${out}.partial-${tag}`;
   const complete = `${out}.complete-${tag}`;
@@ -117,12 +117,37 @@ export async function publishRunFile(
   try {
     await fs.link(source, out);
   } catch (error) {
-    if ((error as { code?: unknown }).code === 'EEXIST') return { published: false, kept: source };
-    // A file system with no hard links: the run's lock holds every other run of this name off, and it was free under it.
-    await fs.rename(source, out);
+    // Never a replace: a name that is taken, or a file system with no hard links, leaves the run in its side file.
+    const code = (error as { code?: unknown }).code;
+    return { published: false, kept: source, why: code === 'EEXIST' ? 'exists' : String(code ?? (error instanceof Error ? error.message : error)) };
   }
   await Promise.all([fs.rm(partial, { force: true }), fs.rm(complete, { force: true })]);
   return { published: true, ...(firstPassError !== undefined ? { firstPassError } : {}) };
+}
+
+/**
+ * Publishes files as one set: each is written to a side file, then linked to its name in the order given, so a reader
+ * of the last finds the others in place. A failure takes back what this call linked and leaves nothing of the set.
+ * Returns null, or why the set could not be published.
+ */
+export async function publishFileSet(dir: string, files: ReadonlyArray<readonly [string, string]>): Promise<string | null> {
+  const tag = `${process.pid}-${randomUUID().slice(0, 8)}`;
+  const staged = files.map(([name]) => path.join(dir, `.${name}.${tag}`));
+  const linked: string[] = [];
+  try {
+    for (const [i, [, text]] of files.entries()) await fs.writeFile(staged[i]!, text, { encoding: 'utf8', flag: 'wx' });
+    for (const [i, [name]] of files.entries()) {
+      await fs.link(staged[i]!, path.join(dir, name));
+      linked.push(path.join(dir, name));
+    }
+    return null;
+  } catch (error) {
+    await Promise.all(linked.map((file) => fs.unlink(file).catch(() => undefined)));
+    const code = (error as { code?: unknown }).code;
+    return String(code ?? (error instanceof Error ? error.message : error));
+  } finally {
+    await Promise.all(staged.map((file) => fs.unlink(file).catch(() => undefined)));
+  }
 }
 
 /** Reads `items.jsonl` and `schemas.json` from an items folder: never `sealed.json`. */
@@ -253,7 +278,13 @@ export function registerPersonaCommands(program: Command): void {
           scratchDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-bench-persona-'));
           const file = await runPersona(pack, packSha256(read.bytes), request, { costTracker: new CostTracker(), scratchDir, dataDir: scratchDir });
           const published = await publishRunFile(out, file, pack);
-          if (!published.published) return refuse(`--out ${opts.out}: ${name} exists; this run is kept in ${path.basename(published.kept)}`);
+          if (!published.published) {
+            return refuse(
+              published.why === 'exists'
+                ? `--out ${opts.out}: ${name} exists; this run is kept in ${path.basename(published.kept)}`
+                : `--out ${opts.out}: ${name} could not be published (${published.why}); this run is kept in ${path.basename(published.kept)}`,
+            );
+          }
           if (published.firstPassError) console.error(`[persona] the first pass failed (${published.firstPassError}); ${name} holds the run without it`);
           const completed = file.conversations.filter((c) => c.completed).length;
           console.log(
@@ -333,11 +364,15 @@ export function registerPersonaCommands(program: Command): void {
       } catch (error) {
         return refuse(error instanceof Error ? error.message : String(error));
       }
-      // The bytes the set's digest (sealed.json's setSha256) was taken over.
+      // The bytes the set's digest (sealed.json's setSha256) was taken over, published as one set with items.jsonl
+      // last: a judge reads items.jsonl, so it finds a set only once the key and the schemas are in place.
       const files = emittedFiles(set.items, set.schemas);
-      await fs.writeFile(path.join(opts.out, 'items.jsonl'), files.itemsJsonl, { encoding: 'utf8', flag: 'wx' });
-      await fs.writeFile(path.join(opts.out, 'schemas.json'), files.schemasJson, { encoding: 'utf8', flag: 'wx' });
-      await fs.writeFile(path.join(opts.out, 'sealed.json'), `${JSON.stringify(set.sealed, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+      const problem = await publishFileSet(opts.out, [
+        ['sealed.json', `${JSON.stringify(set.sealed, null, 2)}\n`],
+        ['schemas.json', files.schemasJson],
+        ['items.jsonl', files.itemsJsonl],
+      ]);
+      if (problem) return refuse(`--out ${opts.out}: the emitted set could not be published (${problem}); nothing of it is left there`);
       console.log(`[persona] emitted ${set.items.length} items; ${set.sealed.dropped.length} conversations left out; masked spans ${JSON.stringify(set.sealed.maskedSpans)}; ${opts.out}`);
     });
 
