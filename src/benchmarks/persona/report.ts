@@ -94,15 +94,44 @@ export interface ArmRecords {
 /** The session-2 turns of a run: turns from the session break on. */
 const sessionTwo = (turn: { session: number }) => turn.session >= 2;
 
-/** One arm's delivery, mechanics and costs, read from its run file at the registered budget and limit. */
+/** The scripts of `ids` that every run completed: the conversations the paired statistics, and so the delivery checks, read. */
+export function completedCohort(runs: readonly PersonaRunFile[], ids: ReadonlySet<string>): Set<string> {
+  const cohort = new Set(ids);
+  for (const run of runs) {
+    const done = new Set(run.conversations.filter((c) => c.completed).map((c) => c.scriptId));
+    for (const id of [...cohort]) if (!done.has(id)) cohort.delete(id);
+  }
+  return cohort;
+}
+
+/**
+ * Why a dry run file cannot stand for its arm's dry check (checks 1 to 3), or null: it must be made from the pack the
+ * set was emitted from, under the scored run's model, cap, budget, limit and embedder, and hold the pack's dry scripts.
+ */
+export function dryRunProblem(dry: PersonaRunFile, scored: PersonaRunFile, packSha256: string, dryScripts: ReadonlySet<string>): string | null {
+  if (dry.pins?.packSha256 !== packSha256) return `made from pack ${dry.pins?.packSha256 ?? 'unknown'}, not the one sealed.json was emitted from`;
+  for (const setting of ['model', 'maxTokens', 'budget', 'limit'] as const) {
+    if (dry.config[setting] !== scored.config[setting]) return `its ${setting} is ${dry.config[setting]}, the scored ${scored.arm} run's ${scored.config[setting]}`;
+  }
+  if ((dry.config.flags.embedderModel ?? null) !== (scored.config.flags.embedderModel ?? null)) return `its embedder is not the scored ${scored.arm} run's`;
+  if (!dry.conversations.some((c) => dryScripts.has(c.scriptId))) return "it holds none of the pack's dry scripts";
+  return null;
+}
+
+/**
+ * One arm's delivery, mechanics and costs, read from its run file at the registered budget and limit, over the
+ * conversations of `scripts`. Delivery reads only those of `deliveryScripts` when given: the scripts every arm completed.
+ */
 export function armRecordsOf(
   run: PersonaRunFile,
   expect: { budget: number; limit: number } = { budget: 2000, limit: 20 },
   scripts?: ReadonlySet<string>,
+  deliveryScripts?: ReadonlySet<string>,
 ) {
   // Only the conversations asked for: a dry script's sizes never decide a scored check, nor a scored one a dry check.
   const conversations = run.conversations.filter((c) => !scripts || scripts.has(c.scriptId));
-  const lastTries = conversations.filter((c) => c.completed).map((c) => c.tries[c.tries.length - 1]!);
+  const delivered = conversations.filter((c) => !deliveryScripts || deliveryScripts.has(c.scriptId));
+  const lastTries = delivered.filter((c) => c.completed).map((c) => c.tries[c.tries.length - 1]!);
   const turns = lastTries.flatMap((t) => t.turns.filter(sessionTwo));
   const tokens = turns.map((t) => t.wireMemory.tokens);
   const recalled = turns.map((t) => t.candidates?.recalled ?? 0);
@@ -123,10 +152,12 @@ export function armRecordsOf(
     stopped: run.stopped !== null,
     instructions: { ...run.instructions },
   };
+  // The selected conversations' own spend: a dry conversation's cost never sits over the scored passes.
+  const tries = conversations.flatMap((c) => c.tries);
   const costs: ArmCosts = {
     perConversationUsd: conversations.map((c) => c.tries.reduce((sum, t) => sum + t.bookedUsd + t.embeddingUsd, 0)),
-    subjectUsd: run.costs.readerUsd,
-    embeddingUsd: run.costs.embeddingUsd,
+    subjectUsd: tries.reduce((sum, t) => sum + t.bookedUsd, 0),
+    embeddingUsd: tries.reduce((sum, t) => sum + t.embeddingUsd, 0),
   };
   return { delivery, mechanics, costs };
 }

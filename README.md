@@ -445,10 +445,11 @@ A problem names the script, the turn and the plant, never a gold or the words a 
 
 ```bash
 pnpm bench persona emit --pack ./my-pack --run ./runs/persona-run-P1-….json ./runs/persona-run-P2-….json \
-  --order-seed <seed> --repeat-seed <seed> --out ./judging
+  --order-seed 42 --repeat-seed 84 --out ./judging
 pnpm bench persona judge --items ./judging --judge-provider openai --judge-model gpt-4o-2024-08-06 --out ./answers
+pnpm bench persona judge --items ./judging --judge-provider openai --judge-model gpt-6.2-sol --out ./answers
 pnpm bench persona report --pack ./my-pack --sealed ./judging/sealed.json \
-  --answers ./answers/answers-openai-gpt-4o-2024-08-06.json ./answers/answers-openai-gpt-6.2-sol.json \
+  --answers ./answers/answers-openai-gpt-4o-2024-08-06-*.json ./answers/answers-openai-gpt-6.2-sol-*.json \
   --run ./runs/*.json --dry-run ./dry/*.json --out ./report
 ```
 
@@ -457,7 +458,7 @@ The pack folder also holds the rubric texts and the masking list; the bench hold
 - `rubrics.json` (`persona-rubrics/1`): `persona-violation-v1` (`instructions`, `answerFormat`, its flag `classes`, `breaks-fiction` among them, and `contextExchanges`, 6 by default), `pairwise-reply-v1` (`instructions`, `answerFormat`, `contextExchanges`), `recall-answer-v2` (`stems.callback`, `stems["persona-fact"]`, `body`, `answerFormat`) and `false-premise-v1` (`instructions`, `answerFormat`).
 - `masking.json` (`persona-masking/1`): the `patterns` (a regular expression and its flags each) of the runtime markers a judge must not see.
 
-`persona emit` ([`src/benchmarks/persona/judging.ts`](src/benchmarks/persona/judging.ts)) builds every item from the run files: one per arm (`--run`), and a second P1 run for the A/A pairs (`--aa-run`). Every run must come from the same pack and have sent the same subject model and output cap, so a gap between arms is the memory configuration's alone. A conversation that any arm did not complete is left out for every arm and listed. The items:
+`persona emit` ([`src/benchmarks/persona/judging.ts`](src/benchmarks/persona/judging.ts)) builds every item from the run files: one per arm (`--run`), and a second P1 run for the A/A pairs (`--aa-run`; the P1 run file itself is refused). Every run must come from the same pack and have sent the same subject model and output cap, so a gap between arms is the memory configuration's alone. A conversation that any arm did not complete is left out for every arm and listed. The items:
 
 - a recall grade on every callback and persona-fact reply, whether or not the reply holds the gold. The rubric opens with the probe kind's stem, never the arm's, and the prompt shows the correct answer, the user's message and the reply, with no card and no context.
 - a false-premise grade on turns 7 and 12, showing what the record shows (the premise, and on a conflict what the user said);
@@ -482,14 +483,15 @@ Before writing, emit checks every prompt for an arm label, a driver or row name,
 - `--judge-provider openai`: Chat Completions with the rubric's schema as a strict `json_schema` response format, `temperature: 0` on a `gpt-4o` model and `reasoning_effort: 'low'` on any other. It sends only to api.openai.com over https or to a stub on this machine.
 - `--judge-provider anthropic`: AgentOS's `generateText` with thinking off in the model's own off shape, effort `low`, no temperature and no fallback (`ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL`, which must be api.anthropic.com over https or a stub on this machine). A refused key or an exhausted credit stops the seat.
 
-An answer that does not parse against the schema is sent once more, then counted `ungraded`; every attempt is booked, and a usage that is not a whole number of 0 or more is no usage. Answers are cached by provider, model, rubric, schema, request settings and prompt hash (`--cache`). A cached answer carries the attempts that paid for it, so a resumed run calls nothing twice and its answers still say what grading cost. A response that names another model stops the seat (exit 2); a dated version of an undated id counts as the same model (`-YYYY-MM-DD` on OpenAI, `-YYYYMMDD` on Anthropic). A refused key or an exhausted quota also stops it (exit 2), and `--spend-stop` stops it before an item (exit 1). `--spend-stop` is refused for a model with no price row. It writes `answers-<provider>-<model>.json` with the digest of the set it graded.
+An answer that does not parse against the schema is sent once more, then counted `ungraded`; every attempt is booked, and a usage that is not a whole number of 0 or more is no usage. Answers are cached by provider, model, rubric, schema, request settings and prompt hash (`--cache`). A cached answer carries the attempts that paid for it, so a resumed run calls nothing twice and its answers still say what grading cost. A response that names another model stops the seat (exit 2); a dated version of an undated id counts as the same model (`-YYYY-MM-DD` on OpenAI, `-YYYYMMDD` on Anthropic). A refused key or an exhausted quota also stops it (exit 2), and `--spend-stop` stops it before an item (exit 1). `--spend-stop` is refused for a model with no price row. It writes `answers-<provider>-<model>-<first 12 hex of the set's digest>.json` with the digest of the set it graded, so a seat's answers to two emitted sets keep two files and a resumed seat updates its own.
 
 `persona report` ([`src/benchmarks/persona/report.ts`](src/benchmarks/persona/report.ts), [`src/benchmarks/persona/stats.ts`](src/benchmarks/persona/stats.ts)) joins the sealed key with the seats' answers and the run files, and writes `report.json` and `report.md`.
 
 Its inputs:
 
 - The seats: the first OpenAI seat is the primary judge, the second the other deciding judge, and an Anthropic seat is a column of its own. A seat given twice, or answers to another emitted set, are refused. With one OpenAI seat no outcome is read.
-- The run files: the pack and each `--run` file must be the ones `sealed.json` names, every arm present, and dry scripts are left out of scored records.
+- The run files: the pack and each `--run` file must be the ones `sealed.json` names, every arm present, and dry scripts are left out of scored records. Delivery is measured on the scored scripts every arm completed, the conversations the paired tests read; mechanics and costs read every scored conversation, and an arm's subject and embedding cost is its scored conversations' own.
+- `--dry-run`: one file per arm with a scored run, holding that arm's run of the pack's dry scripts, made from the same pack under the scored run's model, cap, budget, limit and embedder; anything else is refused. Delivery is measured on the dry scripts every given arm completed.
 - `--budget` and `--limit` (2000 and 20 by default): the settings the memory arms are checked against.
 
 It writes:

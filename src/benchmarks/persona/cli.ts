@@ -16,7 +16,7 @@ import { checkPack, packSha256, personaPackSchema, type PersonaPack } from './pa
 import { addFirstPass, parsePersonaArm, personaRunFileName, personaRunHeader, runPersona, runPreflight, type PersonaArm, type PersonaRunFile, type PersonaRunRequest } from './run.js';
 import { AA_ARM, emitItems, emittedFiles, emittedSetSha256, maskingSchema, rubricsSchema, type AnswerSchema, type EmittedItem, type RubricId, type SealedFile } from './judging.js';
 import { judgeItems, seatCaller, type JudgeRun } from './seat.js';
-import { armRecordsOf, buildReport, reportMarkdown, type ArmRecords } from './report.js';
+import { armRecordsOf, buildReport, completedCohort, dryRunProblem, reportMarkdown, type ArmRecords } from './report.js';
 import { createHash, randomUUID } from 'node:crypto';
 
 /** A flag's value as a whole number of 1 or more, written in digits alone. */
@@ -75,6 +75,10 @@ async function readJson(file: string, flag: string): Promise<{ bytes: Buffer; va
     return { error: `${flag} ${file}: not JSON (${error instanceof Error ? error.message : String(error)})` };
   }
 }
+
+/** A seat's answers file: `answers-<provider>-<model>-<first 12 hex of the emitted set's digest>.json`. */
+export const answersFileName = (provider: string, model: string, setSha256: string): string =>
+  `answers-${provider}-${model.replace(/[^A-Za-z0-9._-]/g, '_')}-${setSha256.slice(0, 12)}.json`;
 
 /** Makes `dir` a folder if it is none yet; why it cannot be one (a file in its place), or null. */
 export async function outputFolderProblem(dir: string): Promise<string | null> {
@@ -306,7 +310,10 @@ export function registerPersonaCommands(program: Command): void {
         const arm = flag === '--aa-run' ? AA_ARM : value.arm;
         if (flag === '--aa-run' && value.arm !== 'P1') return refuse(`--aa-run ${file}: an A/A run is a second P1 run, got ${value.arm}`);
         if (runs[arm]) return refuse(`${flag} ${file}: a second run file for ${arm}`);
-        runs[arm] = { file: value, sha256: createHash('sha256').update(run.bytes).digest('hex'), path: file };
+        const sha256 = createHash('sha256').update(run.bytes).digest('hex');
+        // An A/A pair of a run with itself shows the judge two copies of each reply: it measures nothing.
+        if (arm === AA_ARM && runs.P1?.sha256 === sha256) return refuse(`--aa-run ${file}: the P1 run file itself; an A/A run is a second run of P1`);
+        runs[arm] = { file: value, sha256, path: file };
       }
       await fs.mkdir(opts.out, { recursive: true });
       for (const name of ['items.jsonl', 'schemas.json', 'sealed.json']) {
@@ -369,7 +376,8 @@ export function registerPersonaCommands(program: Command): void {
         cacheDir: opts.cache ?? path.join(opts.out, 'cache'),
         ...(opts.spendStop !== undefined ? { spendStop: opts.spendStop } : {}),
       });
-      const out = path.join(opts.out, `answers-${opts.judgeProvider}-${opts.judgeModel.replace(/[^A-Za-z0-9._-]/g, '_')}.json`);
+      // Named by the set too: a seat's answers to another emitted set never replace these, and a resumed seat updates its own.
+      const out = path.join(opts.out, answersFileName(opts.judgeProvider, opts.judgeModel, read.setSha256));
       await fs.writeFile(out, `${JSON.stringify(run, null, 2)}\n`, 'utf8');
       const ungraded = run.answers.filter((a) => a.ungraded).length;
       console.log(`[persona] ${opts.judgeModel}: ${run.answers.length - ungraded} of ${read.items.length} items graded (${run.costs.cachedItems} from the cache); $${run.costs.usd.toFixed(4)} over ${run.costs.attempts} attempts; ${out}`);
@@ -407,7 +415,7 @@ export function registerPersonaCommands(program: Command): void {
         if ('error' in answers) return refuse(answers.error);
         seats.push(answers.value as JudgeRun);
       }
-      const records: ArmRecords = { scored: {} };
+      const scoredRuns: Record<string, PersonaRunFile> = {};
       for (const file of opts.run) {
         const run = await readJson(file, '--run');
         if ('error' in run) return refuse(run.error);
@@ -416,21 +424,33 @@ export function registerPersonaCommands(program: Command): void {
         const named = key.runs[value.arm];
         if (!named) return refuse(`--run ${file}: sealed.json has no ${value.arm} run`);
         if (named.sha256 !== createHash('sha256').update(run.bytes).digest('hex')) return refuse(`--run ${file}: not the ${value.arm} run sealed.json was emitted from`);
-        if (records.scored[value.arm]) return refuse(`--run ${file}: a second run file for ${value.arm}`);
-        records.scored[value.arm] = armRecordsOf(value, expect, scoredScripts);
+        if (scoredRuns[value.arm]) return refuse(`--run ${file}: a second run file for ${value.arm}`);
+        scoredRuns[value.arm] = value;
       }
-      const missing = Object.keys(key.runs).filter((arm) => arm !== AA_ARM && !records.scored[arm]);
+      const missing = Object.keys(key.runs).filter((arm) => arm !== AA_ARM && !scoredRuns[arm]);
       if (missing.length > 0) return refuse(`--run: no run file for ${missing.join(', ')}, which sealed.json was emitted from`);
+      // The delivery checks read the conversations the paired statistics read: the scripts every arm completed.
+      const records: ArmRecords = { scored: {} };
+      const scoredCohort = completedCohort(Object.values(scoredRuns), scoredScripts);
+      for (const [arm, run] of Object.entries(scoredRuns)) records.scored[arm] = armRecordsOf(run, expect, scoredScripts, scoredCohort);
       if (opts.dryRun) {
-        records.dry = {};
+        // A dry run file stands for its arm's dry check only when it is that arm's run of the pack's dry scripts, under
+        // the scored run's settings. Without --dry-run the scored runs stand in, and the report says so.
+        const dryRuns: Record<string, PersonaRunFile> = {};
         for (const file of opts.dryRun) {
           const run = await readJson(file, '--dry-run');
           if ('error' in run) return refuse(run.error);
           const value = run.value as PersonaRunFile;
-          // A dry run file holds the dry scripts; one with none of them is read whole.
-          const holdsDry = value.conversations.some((c) => dryScripts.has(c.scriptId));
-          records.dry[value.arm] = armRecordsOf(value, expect, holdsDry ? dryScripts : undefined).delivery;
+          if (value?.version !== 'persona-run/1') return refuse(`--dry-run ${file}: not a persona-run/1 file`);
+          const scoredRun = scoredRuns[value.arm];
+          if (!scoredRun) return refuse(`--dry-run ${file}: a ${value.arm} run, and no scored ${value.arm} run was given`);
+          if (dryRuns[value.arm]) return refuse(`--dry-run ${file}: a second dry run file for ${value.arm}`);
+          const problem = dryRunProblem(value, scoredRun, key.packSha256, dryScripts);
+          if (problem) return refuse(`--dry-run ${file}: ${problem}`);
+          dryRuns[value.arm] = value;
         }
+        const dryCohort = completedCohort(Object.values(dryRuns), dryScripts);
+        records.dry = Object.fromEntries(Object.entries(dryRuns).map(([arm, run]) => [arm, armRecordsOf(run, expect, dryScripts, dryCohort).delivery]));
       }
       let report: ReturnType<typeof buildReport>;
       try {

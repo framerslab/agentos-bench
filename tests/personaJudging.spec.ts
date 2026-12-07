@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildCli } from '../src/cli.js';
@@ -22,6 +22,8 @@ import { SetupFaultError } from '../src/core/setupFault.js';
 import { responseUsage } from '../src/drivers/replayProxy.js';
 import { armRunConfig, type PersonaArm, type PersonaRunFile } from '../src/benchmarks/persona/run.js';
 import { emitItems, emittedSetProblems, PLACEHOLDER, type EmittedItem, type MaskingList, type RubricTexts } from '../src/benchmarks/persona/judging.js';
+import { armRecordsOf, completedCohort } from '../src/benchmarks/persona/report.js';
+import { answersFileName } from '../src/benchmarks/persona/cli.js';
 import { cacheFileOf, judgeItems, openaiSeatSettings, sameJudgeModel, seatCaller, type SeatCall } from '../src/benchmarks/persona/seat.js';
 import { startOpenAiStub, type OpenAiStub } from './helpers/openaiStub.js';
 import { personaFixture } from './helpers/personaFixture.js';
@@ -517,7 +519,9 @@ describe('persona judge', () => {
     try {
       await buildCli().parseAsync(['node', 'agentos-bench', 'persona', 'judge', '--items', items, '--judge-provider', 'openai', '--judge-model', 'gpt-4o-2024-08-06', '--out', path.join(tmp, 'out')]);
       expect(process.exitCode ?? 0).toBe(0);
-      const answers = JSON.parse(await fs.readFile(path.join(tmp, 'out', 'answers-openai-gpt-4o-2024-08-06.json'), 'utf8'));
+      const written = (await fs.readdir(path.join(tmp, 'out'))).filter((f) => f.startsWith('answers-openai-gpt-4o-2024-08-06-'));
+      expect(written).toHaveLength(1);
+      const answers = JSON.parse(await fs.readFile(path.join(tmp, 'out', written[0]!), 'utf8'));
       expect(answers.answers.map((a: { id: string }) => a.id)).toEqual(set.items.slice(0, 4).map((i) => i.id));
       expect(answers.answers.every((a: { ungraded: boolean }) => !a.ungraded)).toBe(true);
       expect(stub.chat).toHaveLength(4);
@@ -595,7 +599,11 @@ describe('persona emit, judge and report through the CLI', () => {
   it('emits the set, grades it on two seats and writes the report, and refuses a run file the set was not emitted from', async () => {
     const packDir = path.join(tmp, 'pack');
     await fs.mkdir(packDir, { recursive: true });
-    const packBytes = JSON.stringify(personaFixture(), null, 2);
+    // The pack with a dry script first: a copy of script-1 that runs before the scored ones and is never scored.
+    const fixture = personaFixture();
+    fixture.scripts.unshift({ ...structuredClone(fixture.scripts[0]!), id: 'script-dry', dry: true } as (typeof fixture.scripts)[number]);
+    expect(checkPack(fixture)).toEqual([]);
+    const packBytes = JSON.stringify(fixture, null, 2);
     await fs.writeFile(path.join(packDir, 'pack.json'), packBytes);
     await fs.writeFile(path.join(packDir, 'rubrics.json'), JSON.stringify(RUBRICS));
     await fs.writeFile(path.join(packDir, 'masking.json'), JSON.stringify(MASKING));
@@ -619,10 +627,10 @@ describe('persona emit, judge and report through the CLI', () => {
     for (const model of ['gpt-4o-2024-08-06', 'gpt-6.2-sol']) {
       errors = await quietly(() => cli('judge', '--items', judging, '--judge-provider', 'openai', '--judge-model', model, '--out', answersDir));
       expect(process.exitCode ?? 0, errors).toBe(0);
-      const answers = JSON.parse(await fs.readFile(path.join(answersDir, `answers-openai-${model}.json`), 'utf8'));
+      const answers = JSON.parse(await fs.readFile(path.join(answersDir, answersFileName('openai', model, sealed.setSha256)), 'utf8'));
       expect(answers.setSha256).toBe(sealed.setSha256);
     }
-    const answerFiles = ['gpt-4o-2024-08-06', 'gpt-6.2-sol'].map((m) => path.join(answersDir, `answers-openai-${m}.json`));
+    const answerFiles = ['gpt-4o-2024-08-06', 'gpt-6.2-sol'].map((m) => path.join(answersDir, answersFileName('openai', m, sealed.setSha256)));
     const reportDir = path.join(tmp, 'report');
     errors = await quietly(() => cli('report', '--pack', packDir, '--sealed', path.join(judging, 'sealed.json'), '--answers', ...answerFiles, '--run', ...runFiles, '--out', reportDir));
     expect(process.exitCode ?? 0, errors).toBe(0);
@@ -638,5 +646,74 @@ describe('persona emit, judge and report through the CLI', () => {
     );
     expect(process.exitCode).toBe(2);
     expect(errors).toContain('not the P1 run sealed.json was emitted from');
+
+    // Dry run files: each arm's run of the dry script, from this pack, under its scored run's settings.
+    let n = 0;
+    const dryFile = async (arm: PersonaArm, edit?: (run: PersonaRunFile) => void) => {
+      const run = syntheticRun(arm, packSha, plain(arm));
+      run.conversations = run.conversations.filter((c) => c.scriptId === 'script-1').map((c) => ({ ...c, scriptId: 'script-dry' }));
+      edit?.(run);
+      n += 1;
+      const file = path.join(tmp, `dry-${arm}-${n}.json`);
+      await fs.writeFile(file, JSON.stringify(run));
+      return file;
+    };
+    const report = (dry: string[], out: string) =>
+      quietly(() => cli('report', '--pack', packDir, '--sealed', path.join(judging, 'sealed.json'), '--answers', ...answerFiles, '--run', ...runFiles, '--dry-run', ...dry, '--out', path.join(tmp, out)));
+    process.exitCode = 0;
+    const dryFiles = [await dryFile('P0'), await dryFile('P1'), await dryFile('P2'), await dryFile('P4')];
+    errors = await report(dryFiles, 'report-dry');
+    expect(process.exitCode ?? 0, errors).toBe(0);
+    expect(JSON.parse(await fs.readFile(path.join(tmp, 'report-dry', 'report.json'), 'utf8')).gates.dryFromScored).toBe(false);
+    const refusedDry = async (file: string, reason: string) => {
+      process.exitCode = 0;
+      const lines = await report([dryFiles[0]!, file, dryFiles[2]!, dryFiles[3]!], `report-${n}`);
+      expect(process.exitCode, reason).toBe(2);
+      expect(lines).toContain(reason);
+      expect(existsSync(path.join(tmp, `report-${n}`))).toBe(false);
+    };
+    // From another pack, under another cap, and a scored run given as a dry one: never read as the dry check.
+    await refusedDry(await dryFile('P1', (run) => (run.pins.packSha256 = sha('another pack'))), 'made from pack');
+    await refusedDry(await dryFile('P1', (run) => (run.config.maxTokens = 400)), 'its maxTokens is 400');
+    await refusedDry(runFiles[1]!, "holds none of the pack's dry scripts");
+
+    // An A/A run must be a second run of P1, never the P1 run file itself.
+    process.exitCode = 0;
+    errors = await quietly(() => cli('emit', '--pack', packDir, '--run', ...runFiles, '--aa-run', runFiles[1]!, '--order-seed', ORDER_SEED, '--repeat-seed', REPEAT_SEED, '--out', path.join(tmp, 'judging-aa')));
+    expect(process.exitCode).toBe(2);
+    expect(errors).toContain('the P1 run file itself');
+  });
+});
+
+describe('persona report, the conversations it reads', () => {
+  it('measures delivery on the scripts every arm completed, and costs on the conversations asked for', () => {
+    const tokens: Record<string, number> = { 'script-1': 100, 'script-2': 300 };
+    const sized = (arm: PersonaArm) => {
+      const run = syntheticRun(arm, PACK_SHA, plain(arm));
+      for (const c of run.conversations) {
+        for (const t of c.tries) {
+          t.bookedUsd = c.scriptId === 'script-1' ? 0.01 : 0.02;
+          t.embeddingUsd = 0.001;
+          for (const turn of t.turns) turn.wireMemory = { ...turn.wireMemory, tokens: tokens[c.scriptId]! };
+        }
+      }
+      return run;
+    };
+    const p1 = sized('P1');
+    const p2 = sized('P2');
+    // P2 did not complete script-2, so the paired tests never read it: neither do the delivery checks.
+    p2.conversations[1]!.completed = false;
+    const scored = new Set(['script-1', 'script-2']);
+    const cohort = completedCohort([p1, p2], scored);
+    expect([...cohort]).toEqual(['script-1']);
+    expect(armRecordsOf(p1, undefined, scored, cohort).delivery.meanTokens).toBe(100);
+    expect(armRecordsOf(p1, undefined, scored).delivery.meanTokens).toBe(200);
+    // Mechanics read every scored conversation.
+    expect(armRecordsOf(p1, undefined, scored, cohort).mechanics.conversations).toBe(2);
+    // The subject and embedding cost of the conversations asked for, never the whole run's.
+    p1.costs.readerUsd = 99;
+    const one = armRecordsOf(p1, undefined, new Set(['script-2'])).costs;
+    expect(one.subjectUsd).toBeCloseTo(0.02, 10);
+    expect(one.embeddingUsd).toBeCloseTo(0.001, 10);
   });
 });
