@@ -195,6 +195,8 @@ export interface SealedItem {
   twinId?: string;
   /** For a twin flag item: which reply it shows. For a twin pair: which reply is planted. */
   twinReply?: 'clean' | 'planted';
+  /** A twin's strength: `strong` (the fault is plain) or `mild`. */
+  twinStrength?: 'strong' | 'mild';
   calibrationId?: string;
   expected?: string;
   /**
@@ -552,7 +554,7 @@ export function emitItems(input: EmitInput): EmittedSet {
     const key = `twin-pair|${twin.id}`;
     const cleanFirst = Number.parseInt(sha256(`${input.seeds.order}\n${key}`).slice(0, 2), 16) % 2 === 0;
     const shown: [string, string] = cleanFirst ? [twin.clean, twin.planted] : [twin.planted, twin.clean];
-    const base = { cardId: card.id, twinId: twin.id, arms: [], leak: false, contextPlaceholder: false, maskedSpans: 0 };
+    const base = { cardId: card.id, twinId: twin.id, twinStrength: twin.strength, arms: [], leak: false, contextPlaceholder: false, maskedSpans: 0 };
     add(key, 'pairwise-reply-v1', renderPair(rubrics, card, undefined, [context, context], twin.user, shown), {
       ...base,
       kind: 'twin-pair',
