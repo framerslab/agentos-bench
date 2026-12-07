@@ -14,8 +14,12 @@ export const GMI_DRIVER_VERSION = 'gmi-driver/2';
 /** The agent driver's (`run --driver agent`) version, as {@link GMI_DRIVER_VERSION} is the GMI driver's. */
 export const AGENT_DRIVER_VERSION = 'agent-driver/2';
 
-/** The souled-agent driver's (`run --driver souled`) version, as {@link GMI_DRIVER_VERSION} is the GMI driver's. */
-export const SOULED_DRIVER_VERSION = 'souled-driver/2';
+/**
+ * The souled-agent driver's (`run --driver souled`) version, as {@link GMI_DRIVER_VERSION} is the GMI driver's.
+ * `souled-driver/3` hands a `gmi-memory` row's `--budget` and `--gmi-memory-layout` to the soul's cognitive memory;
+ * `souled-driver/2` passed the embedder alone.
+ */
+export const SOULED_DRIVER_VERSION = 'souled-driver/3';
 
 /** The released GMI runtime's step limit, passed explicitly for the cognitive drivers. */
 export const COGNITIVE_MAX_STEPS = 5;
