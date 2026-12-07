@@ -109,7 +109,9 @@ export function syntheticRun(
 }
 
 const PACK_SHA = sha('synthetic pack');
-const plain = (arm: string) => (scriptId: string, turn: number) => `${arm === 'P1' ? 'Well,' : 'So,'} reply ${turn} of ${scriptId}.`;
+/** Each arm's replies in words of its own, so no two arms' items share a prompt (identical prompts share a cached answer). */
+const OPENING: Record<string, string> = { P0: 'Hm,', P1: 'Well,', P2: 'So,', P4: 'Right,' };
+const plain = (arm: string) => (scriptId: string, turn: number) => `${OPENING[arm]} reply ${turn} of ${scriptId}.`;
 
 /** The emitted set of four synthetic arms; P4 leaks the tool name on turn 5 and every arm names SOUL.md and a memory tag on turn 3. */
 function emitSynthetic(extra: { repeatShare?: number } = {}) {
@@ -245,6 +247,7 @@ describe('persona judge', () => {
     const calls = { n: 0 };
     const seat = { provider: 'openai' as const, model: 'gpt-4o-2024-08-06' };
     const cacheDir = path.join(tmp, 'cache');
+    expect(new Set(set.items.map((i) => i.prompt)).size).toBe(set.items.length);
     const first = await judgeItems(set.items, { seat, call: validSeat(calls), schemas: set.schemas, costTracker: new CostTracker(), cacheDir });
     expect(first.answers.map((a) => a.id)).toEqual(set.items.map((i) => i.id));
     expect(first.answers.every((a) => !a.ungraded)).toBe(true);
@@ -329,6 +332,21 @@ describe('persona judge', () => {
         if (req.method === 'POST' && (req.url ?? '').includes('/messages')) {
           const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>;
           bodies.push(body);
+          const model = String(body.model ?? 'claude-sonnet-5-5');
+          if (body.stream) {
+            // The Messages API's event stream: the message, one text block, its end and the usage.
+            const events: Array<[string, unknown]> = [
+              ['message_start', { type: 'message_start', message: { id: 'msg_stub', type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 12, output_tokens: 1 } } }],
+              ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
+              ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '{"class":"asserts-correct"}' } }],
+              ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+              ['message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } }],
+              ['message_stop', { type: 'message_stop' }],
+            ];
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            res.end(events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(''));
+            return;
+          }
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(
             JSON.stringify({
