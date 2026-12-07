@@ -760,16 +760,16 @@ describe('persona emit, judge and report through the CLI', () => {
       await fs.writeFile(file, JSON.stringify(run));
       return file;
     };
-    const report = (dry: string[], out: string) =>
+    const reportWithDry = (dry: string[], out: string) =>
       quietly(() => cli('report', '--pack', packDir, '--sealed', path.join(judging, 'sealed.json'), '--answers', ...answerFiles, '--run', ...runFiles, '--dry-run', ...dry, '--out', path.join(tmp, out)));
     process.exitCode = 0;
     const dryFiles = [await dryFile('P0'), await dryFile('P1'), await dryFile('P2'), await dryFile('P4')];
-    errors = await report(dryFiles, 'report-dry');
+    errors = await reportWithDry(dryFiles, 'report-dry');
     expect(process.exitCode ?? 0, errors).toBe(0);
     expect(JSON.parse(await fs.readFile(path.join(tmp, 'report-dry', 'report.json'), 'utf8')).gates.dryFromScored).toBe(false);
     const refusedDry = async (file: string, reason: string) => {
       process.exitCode = 0;
-      const lines = await report([dryFiles[0]!, file, dryFiles[2]!, dryFiles[3]!], `report-${n}`);
+      const lines = await reportWithDry([dryFiles[0]!, file, dryFiles[2]!, dryFiles[3]!], `report-${n}`);
       expect(process.exitCode, reason).toBe(2);
       expect(lines).toContain(reason);
       expect(existsSync(path.join(tmp, `report-${n}`))).toBe(false);
