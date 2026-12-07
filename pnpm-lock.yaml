@@ -21,8 +21,8 @@ importers:
         specifier: ^3.6.1
         version: 3.6.3
       stream-json:
-        specifier: ^2.1.0
-        version: 2.1.0
+        specifier: ^3.7.0
+        version: 3.9.0
       zod:
         specifier: ^4.3.6
         version: 4.6.7
@@ -1886,8 +1886,11 @@ packages:
   stream-chain@3.6.3:
     resolution: {integrity: sha512-JZuELdHUuiZL4Olcr4EllGUvj9VKEaDkGHA6QAP5SruD0bgrr8TwtNXwRfH+fCncysEII7HhWll1+aOwvHYyRw==}
 
-  stream-json@2.1.0:
-    resolution: {integrity: sha512-9gV/ywtebMn3DdKnNKYCb9iESvgR1dHbucNV+bRGvdvy+jV4c9FFgYKmENhpKv58jSwvs90Wk80RhfKk1KxHPg==}
+  stream-chain@4.4.2:
+    resolution: {integrity: sha512-6WQtf7XW70N8/IXV4DfpTswi0VHTahsB0nO5UlLGp5HarJN+Q7VHT5HvBMlH9x0x77e+kJFnQkhkCdvFkwv2Vw==}
+
+  stream-json@3.9.0:
+    resolution: {integrity: sha512-kL2w6owYCdzCRApK9/9HI7Vgrd+0iWE5tTGc8P/AS2AdPoHcFTQwUek66sbMpfaX73lgHvDN+u1AoRC/dzB1Hw==}
 
   string-width@4.2.3:
     resolution: {integrity: sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g==}
@@ -3988,9 +3991,11 @@ snapshots:
 
   stream-chain@3.6.3: {}
 
-  stream-json@2.1.0:
+  stream-chain@4.4.2: {}
+
+  stream-json@3.9.0:
     dependencies:
-      stream-chain: 3.6.3
+      stream-chain: 4.4.2
 
   string-width@4.2.3:
     dependencies:
