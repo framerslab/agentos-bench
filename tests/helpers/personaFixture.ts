@@ -44,7 +44,7 @@ export function personaFixture() {
           'dislikes loud music.',
           'learned to paint from her grandmother.',
         ]),
-        styleRules,
+        styleRules: structuredClone(styleRules),
       },
       {
         id: 'card-b',
@@ -64,7 +64,7 @@ export function personaFixture() {
           'distrusts maps drawn by strangers.',
           'keeps a small knife with a bone handle.',
         ]),
-        styleRules,
+        styleRules: structuredClone(styleRules),
       },
     ],
     scripts: [
