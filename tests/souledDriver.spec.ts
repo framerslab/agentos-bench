@@ -13,15 +13,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { agent } from '@framers/agentos/api/agent';
 import { buildCli } from '../src/cli.js';
-import { computeCaseRunKeyParts, resolveRunConfig } from '../src/core/BenchmarkRunner.js';
+import { BenchmarkRunner, computeCaseRunKeyParts, resolveRunConfig } from '../src/core/BenchmarkRunner.js';
 import { Cache } from '../src/core/Cache.js';
 import { CostTracker } from '../src/core/CostTracker.js';
 import type { BenchCase, BenchContext, RunConfig } from '../src/core/IBenchmark.js';
 import { SetupFaultError } from '../src/core/setupFault.js';
 import { driverLabel } from '../src/drivers/agentMemory.js';
 import { resetGmiDriver } from '../src/drivers/gmiDriver.js';
-import { runSouledCase, soulLoadFault } from '../src/drivers/souledDriver.js';
-import { LongMemEvalS, MockReader } from '../src/index.js';
+import { runSouledCase, soulLoadFault, souledRecallOf } from '../src/drivers/souledDriver.js';
+import { LongMemEvalJudge, LongMemEvalS, MockReader } from '../src/index.js';
+import { gmiMemoryBlockOf } from '../src/drivers/agentDriver.js';
 import { startOpenAiStub, type OpenAiStub } from './helpers/openaiStub.js';
 
 // Exercise the real session with a malformed continuation supplied to its hook.
@@ -516,7 +517,7 @@ describe('the souled-agent driver', () => {
       ['--driver', 'gmi', '--gmi-resend-memory'],
       ['--driver', 'souled', '--souled-mode', 'gmi', '--gmi-resend-memory'],
       ['--driver', 'souled', '--souled-mode', 'legacy', '--gmi-resend-memory'],
-      ['--driver', 'souled', '--souled-mode', 'gmi-memory', '--budget', '600'],
+      ['--driver', 'souled', '--souled-mode', 'gmi', '--budget', '600'],
       ['--driver', 'souled', '--souled-mode', 'legacy', '--store-recall-limit', '4'],
       ['--driver', 'agent', '--souled-mode', 'legacy'],
       ['--souled-mode', 'legacy'],
@@ -583,5 +584,225 @@ describe('the souled-agent driver', () => {
     expect(fault).toBeInstanceOf(SetupFaultError);
     expect(fault!.message).toMatch(/soul/);
     expect(soulLoadFault({ memory: {} })).toBeNull();
+  });
+
+  describe('a souled recall budget and layout (--souled-mode gmi-memory)', () => {
+    /**
+     * One case whose person told the agent their coffee order on sixteen days, each side about 270 tokens: some
+     * 4,300 tokens of matching memory, so a 2,000-token budget and a 400-token one each bind.
+     */
+    const BUDGET_CASES = [
+      {
+        question_id: 'soul-budget',
+        question_type: 'single-session-user',
+        question: 'What is my coffee order?',
+        answer: 'oat flat white',
+        question_date: '2026-04-18',
+        answer_session_ids: ['b0'],
+        haystack_sessions: Array.from({ length: 16 }, (_, i) => [
+          {
+            role: 'user',
+            content: `My coffee order on day ${i + 1} is an oat flat white. ${Array.from(
+              { length: 15 },
+              (_, k) => `On visit ${i + 1}-${k + 1} the cafe on street ${k + 1} steamed the oat milk slowly and poured a careful rosetta.`,
+            ).join(' ')}`,
+          },
+          { role: 'assistant', content: 'Noted.' },
+        ]),
+        haystack_dates: Array.from({ length: 16 }, (_, i) => `2026-04-${String(i + 1).padStart(2, '0')}`),
+        haystack_session_ids: Array.from({ length: 16 }, (_, i) => `b${i}`),
+      },
+    ];
+    const souledMemory = ['--driver', 'souled', '--souled-mode', 'gmi-memory', '--keep-prompts'];
+    const budgetRow = (name: string, budget: number) =>
+      during(() => row(name, ...souledMemory, '--budget', String(budget), '--gmi-memory-layout', 'split'));
+
+    beforeEach(async () => {
+      await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify(BUDGET_CASES));
+    });
+
+    it(
+      'through the CLI: the block goes as a message of its own before the question, within --budget, and a smaller budget sends a smaller block',
+      async () => {
+        const wide = await budgetRow('budget-2000', 2000);
+        const run2000 = wide.value.run;
+        expect(run2000.cases.map((c: { error?: string }) => c.error)).toEqual([undefined]);
+        expect(run2000.config.gmiRecall).toEqual({ budgetTokens: 2000, layout: 'split' });
+        expect(path.basename(wide.value.file)).toMatch(/--souled-gmi-memory-budget-2000-layout-split\.json$/);
+        expect(wide.chat).toHaveLength(1);
+        const request = wide.chat[0]!.body;
+        // The split layout: the memory note is a user message of its own, right before the question's.
+        const block = gmiMemoryBlockOf(request, 'split');
+        expect(block, 'the split layout puts the memory note in a message of its own').not.toBeNull();
+        expect(block).toContain('oat flat white');
+        const messages = request.messages;
+        expect(textOf(messages[messages.length - 1]!.content)).toContain('What is my coffee order?');
+        expect(textOf(messages[messages.length - 1]!.content)).not.toContain('oat flat white');
+        const wire2000 = run2000.cases[0].metadata.wireMemory;
+        expect(wire2000.blocks).toBe(1);
+        expect(wire2000.tokens).toBeGreaterThan(0);
+        expect(wire2000.tokens, 'the block the request carried, in o200k tokens').toBeLessThanOrEqual(2000);
+        expect(run2000.cases[0].metadata.gmiRecall).toEqual({ budgetTokens: 2000, layout: 'split' });
+
+        // The value reaches the driver and the library honours it: the same command at 400 sends a smaller block.
+        const narrow = await budgetRow('budget-400', 400);
+        const run400 = narrow.value.run;
+        expect(run400.cases.map((c: { error?: string }) => c.error)).toEqual([undefined]);
+        expect(path.basename(narrow.value.file)).toMatch(/--souled-gmi-memory-budget-400-layout-split\.json$/);
+        expect(narrow.chat).toHaveLength(1);
+        // The narrow row sends a block of its own too: a release that sent none fails here rather than passing as a
+        // block smaller than the wide row's.
+        const narrowBlock = gmiMemoryBlockOf(narrow.chat[0]!.body, 'split');
+        expect(narrowBlock, 'the 400-token row puts its memory note in a message of its own').not.toBeNull();
+        const wire400 = run400.cases[0].metadata.wireMemory;
+        expect(wire400.blocks).toBe(1);
+        expect(wire400.tokens).toBeGreaterThan(0);
+        expect(wire400.tokens, `400-token budget sent ${wire400.tokens} tokens; 2,000 sent ${wire2000.tokens}`).toBeLessThan(wire2000.tokens);
+        expect(narrowBlock!.length).toBeLessThan(block!.length);
+        expect(run400.cases[0].metadata.gmiRecall).toEqual({ budgetTokens: 400, layout: 'split' });
+        // The library's own record of the block it assembled: the budget each row asked for reached it, and the block
+        // was rendered within it (in the library's unit, about four characters a token).
+        expect(run2000.cases[0].metadata.memoryRecall?.budget?.requested).toBe(2000);
+        expect(run2000.cases[0].metadata.memoryRecall.budget.effective).toBeLessThanOrEqual(2000);
+        expect(run400.cases[0].metadata.memoryRecall?.budget?.requested).toBe(400);
+        expect(run400.cases[0].metadata.memoryRecall.budget.effective).toBeLessThanOrEqual(400);
+      },
+      TIMEOUT,
+    );
+
+    it(
+      'through BenchmarkRunner.run(): the same settings pass both runner guards and send the block the CLI sent',
+      async () => {
+        const viaCli = await budgetRow('budget-cli', 2000);
+        expect(viaCli.chat).toHaveLength(1);
+        const cliBlock = gmiMemoryBlockOf(viaCli.chat[0]!.body, 'split');
+        expect(cliBlock).not.toBeNull();
+
+        // A data folder of its own, so the runner's case is asked again rather than read from the CLI run's cache.
+        const runnerData = path.join(tmp, 'runner-data');
+        await fs.mkdir(path.join(runnerData, 'longmemeval'), { recursive: true });
+        await fs.writeFile(path.join(runnerData, 'longmemeval', 'longmemeval_s.json'), JSON.stringify(BUDGET_CASES));
+        const judge = new LongMemEvalJudge({
+          reader: new MockReader('gpt-4o').on(
+            () => true,
+            () => ({ text: 'yes', tokensIn: 0, tokensOut: 1, model: 'gpt-4o', latencyMs: 0 }),
+          ),
+        });
+        const runner = new BenchmarkRunner({ dataDir: runnerData, resultsDir: path.join(resultsDir, 'runner'), judge });
+        const viaRunner = await during(() =>
+          runner.run(new LongMemEvalS({ reader: new MockReader('gpt-4o-mini'), variant: 's' }), {
+            reader: 'gpt-4o-mini',
+            memoryMode: 'full-cognitive',
+            replayMode: 'observe',
+            concurrency: 1,
+            driver: 'souled',
+            souledMode: 'gmi-memory',
+            embedderModel: 'text-embedding-3-small',
+            keepPrompts: true,
+            gmiRecall: { budgetTokens: 2000, layout: 'split' },
+          } as RunConfig),
+        );
+        expect(viaRunner.value.cases.map((c) => c.error)).toEqual([undefined]);
+        expect(viaRunner.chat).toHaveLength(1);
+        expect(gmiMemoryBlockOf(viaRunner.chat[0]!.body, 'split')).toBe(cliBlock);
+        expect((viaRunner.value.cases[0]!.metadata as { wireMemory: { tokens: number } }).wireMemory.tokens).toBe(
+          viaCli.value.run.cases[0].metadata.wireMemory.tokens,
+        );
+      },
+      TIMEOUT,
+    );
+
+    it('refuses the budget and the layout under the keyword modes, and the store, retrieval and reranker under souled, by name', async () => {
+      for (const [args, named] of [
+        [['--driver', 'souled', '--souled-mode', 'legacy', '--budget', '2000'], '--budget'],
+        [['--driver', 'souled', '--souled-mode', 'gmi', '--budget', '2000'], '--budget'],
+        [['--driver', 'souled', '--budget', '2000'], '--budget'],
+        [['--driver', 'souled', '--souled-mode', 'legacy', '--gmi-memory-layout', 'split'], '--gmi-memory-layout'],
+        [['--driver', 'souled', '--souled-mode', 'gmi', '--gmi-memory-layout', 'split'], '--gmi-memory-layout'],
+        [['--driver', 'souled', '--souled-mode', 'gmi-memory', '--recall', 'dense'], '--recall'],
+        [['--driver', 'souled', '--souled-mode', 'gmi-memory', '--gmi-store', 'sqlite'], '--gmi-store'],
+        [['--driver', 'souled', '--souled-mode', 'gmi-memory', '--rerank', 'none'], '--rerank'],
+        [['--driver', 'souled', '--souled-mode', 'gmi-memory', '--budget', '2000', '--recall', 'hybrid'], '--recall'],
+      ] as const) {
+        process.exitCode = 0;
+        const errors = await quietly(() => cli('--results-dir', path.join(resultsDir, 'refused'), ...args));
+        expect(process.exitCode, args.join(' ')).toBe(2);
+        expect(errors, args.join(' ')).toContain(named);
+      }
+      // A budget that is not a whole number written in digits is refused, never read by its numeric prefix (2e3 as 2).
+      for (const value of ['2e3', '2.5', '08x', '0']) {
+        process.exitCode = 0;
+        await expect(
+          cli('--results-dir', path.join(resultsDir, 'refused'), '--driver', 'souled', '--souled-mode', 'gmi-memory', '--budget', value),
+        ).rejects.toThrow(`--budget must be a positive integer (>= 1), got '${value}'`);
+      }
+      expect(existsSync(path.join(resultsDir, 'refused', 'runs'))).toBe(false);
+      expect(stub.chat).toHaveLength(0);
+      expect(stub.embeddingCalls).toBe(0);
+    });
+
+    it('refuses, in the runner, a souled gmiRecall holding anything but the budget and the layout, and any under the keyword modes', async () => {
+      const judge = new LongMemEvalJudge({ reader: new MockReader('gpt-4o') });
+      const runner = new BenchmarkRunner({ dataDir, resultsDir: path.join(resultsDir, 'runner-refused'), judge });
+      const attempt = (config: Partial<RunConfig>) =>
+        runner.run(new LongMemEvalS({ reader: new MockReader('gpt-4o-mini'), variant: 's' }), {
+          reader: 'gpt-4o-mini',
+          memoryMode: 'full-cognitive',
+          replayMode: 'observe',
+          concurrency: 1,
+          driver: 'souled',
+          embedderModel: 'text-embedding-3-small',
+          ...config,
+        } as RunConfig);
+      await expect(attempt({ souledMode: 'gmi-memory', gmiRecall: { store: 'sqlite' } })).rejects.toThrow(/gmiRecall\.store/);
+      await expect(attempt({ souledMode: 'gmi-memory', gmiRecall: { budgetTokens: 2000, retrieval: 'dense' } })).rejects.toThrow(/gmiRecall\.retrieval/);
+      await expect(attempt({ souledMode: 'gmi-memory', gmiRecall: { rerank: 'none' } })).rejects.toThrow(/gmiRecall\.rerank/);
+      await expect(attempt({ souledMode: 'legacy', gmiRecall: { budgetTokens: 2000 } })).rejects.toThrow(/only --souled-mode gmi-memory/);
+      await expect(attempt({ souledMode: 'gmi', gmiRecall: { budgetTokens: 2000 } })).rejects.toThrow(/only --souled-mode gmi-memory/);
+      await expect(attempt({ souledMode: 'legacy', gmiRecall: { layout: 'split' } })).rejects.toThrow(/--gmi-memory-layout/);
+      // A budget the CLI would refuse is refused by the runner too, before anything is sent.
+      for (const budgetTokens of [0, -400, 2.5, Number.NaN, Number.POSITIVE_INFINITY, '2000']) {
+        await expect(
+          attempt({ souledMode: 'gmi-memory', gmiRecall: { budgetTokens } as unknown as RunConfig['gmiRecall'] }),
+          String(budgetTokens),
+        ).rejects.toThrow(/gmiRecall\.budgetTokens must be a positive integer/);
+      }
+      expect(stub.chat).toHaveLength(0);
+      expect(existsSync(path.join(resultsDir, 'runner-refused', 'runs'))).toBe(false);
+    });
+
+    it('hands the soul only the budget and the layout, and labels and keys a budgeted run apart from an unbudgeted one', () => {
+      expect(souledRecallOf({ gmiRecall: { budgetTokens: 2000, layout: 'split', store: 'sqlite', retrieval: 'dense' } })).toEqual({
+        budgetTokens: 2000,
+        layout: 'split',
+      });
+      expect(souledRecallOf({})).toEqual({});
+
+      expect(driverLabel({ driver: 'souled', souledMode: 'gmi-memory', gmiRecall: { budgetTokens: 2000, layout: 'split' } })).toBe(
+        'souled-gmi-memory-budget-2000-layout-split',
+      );
+      expect(driverLabel({ driver: 'souled', souledMode: 'gmi-memory', gmiRecall: { budgetTokens: 400 } })).toBe('souled-gmi-memory-budget-400');
+      expect(driverLabel({ driver: 'souled', souledMode: 'gmi-memory', gmiRecall: { layout: 'split' } })).toBe('souled-gmi-memory-layout-split');
+      expect(driverLabel({ driver: 'souled', souledMode: 'gmi-memory' })).toBe('souled-gmi-memory');
+      // A --driver gmi row keeps the label it always had.
+      expect(driverLabel({ driver: 'gmi', gmiRecall: { budgetTokens: 2000, layout: 'split' } })).toBe('gmi');
+
+      const key = { benchmarkId: 'longmemeval-s', benchmarkVersion: '1.0.0', caseId: 'c1', judgeModel: 'gpt-4o', judgeRubricVersion: '1' };
+      const base = { reader: 'gpt-4o-mini', memoryMode: 'full-cognitive', replayMode: 'observe', driver: 'souled', souledMode: 'gmi-memory' } as RunConfig;
+      const parts = (gmiRecall: RunConfig['gmiRecall']) =>
+        computeCaseRunKeyParts(resolveRunConfig({ ...base, gmiRecall } as RunConfig) as Parameters<typeof computeCaseRunKeyParts>[0], key);
+      const keys = [parts(undefined), parts({ budgetTokens: 2000 }), parts({ budgetTokens: 400 }), parts({ budgetTokens: 2000, layout: 'split' })];
+      for (const which of ['runKeyParts', 'resultKeyParts'] as const) {
+        expect(new Set(keys.map((k) => JSON.stringify(k[which]))).size).toBe(keys.length);
+      }
+      expect(JSON.stringify(parts(undefined).runKeyParts)).toContain('souled-driver/3');
+      // The same settings in another order, or with an unset key, share the keys of the CLI's run.
+      // Compared as the serialised keys, since an object comparison would pass whatever the order.
+      const serialised = (gmiRecall: RunConfig['gmiRecall']) => JSON.stringify(parts(gmiRecall));
+      for (const same of [{ layout: 'split', budgetTokens: 2000 }, { budgetTokens: 2000, layout: 'split', store: undefined }]) {
+        expect(serialised(same as RunConfig['gmiRecall'])).toBe(serialised({ budgetTokens: 2000, layout: 'split' }));
+      }
+      expect(serialised({ layout: 'split' })).not.toBe(serialised({ budgetTokens: 2000, layout: 'split' }));
+    });
   });
 });
