@@ -22,7 +22,7 @@ This benchmark asks: **over eight dated sessions with the same simulated person,
 
 - Not a memory recall benchmark. Recall probes are inside it as diagnostics, never as the headline. No LongMemEval or LoCoMo item is used.
 - Not a study of real people. It is a study of simulated people judged by models, until the tie to human ratings described under [Validity plan](#validity-plan) exists.
-- Not a replacement for the persona suite. It uses its own pack format, materials and seeds, and it reuses the persona suite's drivers, masking, judge seats and statistics without changing them.
+- Not a replacement for the persona suite. It uses its own pack format, materials and seeds, and it reuses the persona suite's drivers, masking, judge seats and statistics through additive changes only, so the persona suite behaves as before.
 
 ## Constructs
 
