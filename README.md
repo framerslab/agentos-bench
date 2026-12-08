@@ -8,6 +8,10 @@ Open benchmark harness for [`@framers/agentos`](https://github.com/framerslab/ag
 
 [Leaderboard](results/LEADERBOARD.md) · [Methodology and negative findings](results/eval-matrix-v1/) · [Run it yourself](#quickstart--rerun-the-856-headline-configuration) · [Benchmark docs](https://docs.agentos.sh/benchmarks) · [Why memory benchmark numbers don't compare](https://agentos.sh/blog/memory-benchmark-transparency-audit/)
 
+[Every evaluation of AgentOS, with what each measures and what is not yet measured](docs/EVALUATIONS.md)
+
+[Long-conversation satisfaction benchmark: protocol (designed, not yet run)](docs/benchmarks/long-conversation-satisfaction.md)
+
 Covers [LongMemEval](https://github.com/xiaowu0162/LongMemEval) (S, M, Oracle variants), [LOCOMO](https://github.com/snap-research/locomo), [BEAM](https://github.com/mohammadtavakoli78/BEAM) ([dataset card](https://huggingface.co/datasets/Mohammadta/BEAM)), and a suite of cognitive-mechanism micro-benchmarks. Every published number ships with a per-cell run JSON at fixed seed, a 95% confidence interval, judge false-positive rate probed per benchmark, and explicit methodology disclosures for every cross-vendor comparison.
 
 ## Latest headlines (full N=500; `gpt-4o` and `gpt-5-mini` readers routed per question type)
