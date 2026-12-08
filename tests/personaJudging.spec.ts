@@ -22,7 +22,8 @@ import { SetupFaultError } from '../src/core/setupFault.js';
 import { responseUsage } from '../src/drivers/replayProxy.js';
 import { armRunConfig, type PersonaArm, type PersonaRunFile } from '../src/benchmarks/persona/run.js';
 import { AA_ARM, emitItems, emittedSetProblems, PLACEHOLDER, type EmittedItem, type MaskingList, type RubricTexts } from '../src/benchmarks/persona/judging.js';
-import { armRecordsOf, completedCohort } from '../src/benchmarks/persona/report.js';
+import { armRecordsOf, completedCohort, runFileCapProblem } from '../src/benchmarks/persona/report.js';
+import { candidatesOf } from '../src/drivers/conversation.js';
 import { answersFileName, publishFileSet, publishRunFile } from '../src/benchmarks/persona/cli.js';
 import { cacheFileOf, judgeItems, openaiSeatSettings, sameJudgeModel, seatCaller, seatEndpoint, type SeatCall } from '../src/benchmarks/persona/seat.js';
 import { startOpenAiStub, type OpenAiStub } from './helpers/openaiStub.js';
@@ -255,6 +256,44 @@ describe('persona emit, the set it writes', () => {
     expect(after.sealed.setSha256).not.toBe(before.sealed.setSha256);
   });
 
+  it("emits the dry conversation's recall, false-premise, flag and pair items from the dry runs, beside the controls", () => {
+    // The pack with a dry script first; each arm's dry run holds that script alone.
+    const pack = personaFixture();
+    pack.scripts.unshift({ ...structuredClone(pack.scripts[0]!), id: 'script-dry', dry: true } as (typeof pack.scripts)[number]);
+    expect(checkPack(pack)).toEqual([]);
+    const toDry = (_arm: string, run: PersonaRunFile) => {
+      run.conversations = run.conversations.filter((c) => c.scriptId === 'script-1').map((c) => ({ ...c, scriptId: 'script-dry' }));
+    };
+    const dry = emitSynthetic({ pack, edit: toDry, repeatShare: 0 });
+    expect(dry.sealed.stage).toBe('dry');
+    const count = (kind: string) => Object.values(dry.sealed.items).filter((i) => i.kind === kind && i.scriptId === 'script-dry').length;
+    // On four arms: 6 recall and 2 false-premise items an arm, 8 flags an arm, and 16 pairs (P2 and P4 against P1 on
+    // the six pair turns, P4 against P2 on the four of session 2): the registered dry item set.
+    expect(count('recall')).toBe(24);
+    expect(count('false-premise')).toBe(8);
+    expect(count('flag')).toBe(32);
+    expect(count('pair')).toBe(16);
+    // The controls and the calibration items are in the dry set too, as in the scored one.
+    expect(Object.values(dry.sealed.items).filter((i) => i.kind === 'twin-pair').length).toBe(pack.twins.length);
+    expect(Object.values(dry.sealed.items).filter((i) => i.kind === 'calibration').length).toBe(pack.calibration.length);
+    // A real reply is in the dry items' prompts.
+    expect(dry.items.some((i) => i.prompt.includes('Well, reply 5 of script-1.'))).toBe(true);
+
+    // The scored runs of the same pack give the scored set: no dry item in it.
+    const scored = emitSynthetic({ pack });
+    expect(scored.sealed.stage).toBe('scored');
+    expect(Object.values(scored.sealed.items).some((i) => i.scriptId === 'script-dry')).toBe(false);
+    // A dry conversation's grades never join scored ones: runs of every script give the scored set, dry ones left out.
+    const both = emitSynthetic({
+      pack,
+      edit: (_arm, run) => {
+        run.conversations.push({ ...structuredClone(run.conversations[0]!), scriptId: 'script-dry' });
+      },
+    });
+    expect(both.sealed.stage).toBe('scored');
+    expect(Object.values(both.sealed.items).some((i) => i.scriptId === 'script-dry')).toBe(false);
+  });
+
   it('refuses arms that sent another subject model or cap', () => {
     expect(() => emitSynthetic({ edit: (arm, run) => arm === 'P2' && (run.config.model = 'gpt-4o-2024-08-06') })).toThrow(/share the subject model and the cap/);
     expect(() => emitSynthetic({ edit: (arm, run) => arm === 'P4' && (run.config.maxTokens = 500) })).toThrow(/share the subject model and the cap/);
@@ -428,6 +467,53 @@ describe('persona judge', () => {
       expect(answer.attempts.every((a) => a.ok && !a.parsed && a.usd > 0)).toBe(true);
     }
     expect(run.costs.attempts).toBe(6);
+  });
+
+  it('grades an Anthropic seat\'s persona-violation flag given as 0 or 1 on its first attempt, and holds an OpenAI seat to a boolean', async () => {
+    const set = emitSynthetic();
+    const flags = set.items.filter((i) => i.rubric === 'persona-violation-v1').slice(0, 4);
+    expect(flags).toHaveLength(4);
+    const answersOf = (values: unknown[]): SeatCall => {
+      let n = 0;
+      return async () => {
+        const flag = values[n % values.length];
+        n += 1;
+        return { text: JSON.stringify({ flag, factIds: [], class: 'none', adherence: 4 }), model: 'claude-sonnet-5-5-20261015', promptTokens: 100, completionTokens: 10 };
+      };
+    };
+    const claude = await judgeItems(flags, {
+      seat: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
+      call: answersOf([1, 0, true, false]),
+      schemas: set.schemas,
+      setSha256: set.sealed.setSha256,
+      costTracker: new CostTracker(),
+      cacheDir: path.join(tmp, 'cache-claude'),
+    });
+    // One call an item: no resend, nothing ungraded, and each flag read as a boolean.
+    expect(claude.costs.attempts).toBe(4);
+    expect(claude.answers.every((a) => !a.ungraded && a.attempts.length === 1 && a.attempts[0]!.parsed)).toBe(true);
+    expect(claude.answers.map((a) => a.answer?.flag)).toEqual([true, false, true, false]);
+    // Any other number is still refused, and resent once.
+    const two = await judgeItems(flags.slice(0, 1), {
+      seat: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
+      call: answersOf([2]),
+      schemas: set.schemas,
+      setSha256: set.sealed.setSha256,
+      costTracker: new CostTracker(),
+      cacheDir: path.join(tmp, 'cache-claude-2'),
+    });
+    expect(two.answers[0]!.ungraded).toBe(true);
+    expect(two.costs.attempts).toBe(2);
+    // An OpenAI seat's strict schema makes the flag a boolean: a 1 from it is an answer that does not parse.
+    const openai = await judgeItems(flags.slice(0, 1), {
+      seat: { provider: 'openai', model: 'gpt-4o-2024-08-06' },
+      call: async (p, r, sc) => ({ ...(await answersOf([1])(p, r, sc)), model: 'gpt-4o-2024-08-06' }),
+      schemas: set.schemas,
+      setSha256: set.sealed.setSha256,
+      costTracker: new CostTracker(),
+      cacheDir: path.join(tmp, 'cache-openai'),
+    });
+    expect(openai.answers[0]!.ungraded).toBe(true);
   });
 
   it('stops the seat on a response that names another model', async () => {
@@ -938,12 +1024,117 @@ describe('persona emit, judge and report through the CLI', () => {
     await refusedDry(await dryFile('P1', (run) => (run.pins.packSha256 = sha('another pack'))), 'made from pack');
     await refusedDry(await dryFile('P1', (run) => (run.config.maxTokens = 400)), 'its maxTokens is 400');
     await refusedDry(runFiles[1]!, "holds none of the pack's dry scripts");
+    // A dry run of another build (another release, another driver version) never stands for the scored run's checks.
+    await refusedDry(await dryFile('P1', (run) => (run.pins.agentos = '9.9.9')), 'made on @framers/agentos 9.9.9');
+    await refusedDry(await dryFile('P1', (run) => (run.pins.driverVersion = 'other-driver/2')), 'its driver version is other-driver/2');
+
+    // The dry stage end to end: the set emitted from the dry runs holds the dry conversation's items, a seat grades
+    // them, and the report reads the dry runs throughout, its costs from their booked attempts.
+    process.exitCode = 0;
+    const booked = (run: PersonaRunFile) => {
+      run.conversations[0]!.tries[0]!.bookedUsd = 0.004;
+      run.conversations[0]!.tries[0]!.embeddingUsd = 0.0002;
+    };
+    const dryCosted = [await dryFile('P0', booked), await dryFile('P1', booked), await dryFile('P2', booked), await dryFile('P4', booked)];
+    const dryJudging = path.join(tmp, 'judging-dry');
+    errors = await quietly(() => cli('emit', '--pack', packDir, '--run', ...dryCosted, '--order-seed', ORDER_SEED, '--repeat-seed', REPEAT_SEED, '--out', dryJudging));
+    expect(process.exitCode ?? 0, errors).toBe(0);
+    const drySealed = JSON.parse(await fs.readFile(path.join(dryJudging, 'sealed.json'), 'utf8'));
+    expect(drySealed.stage).toBe('dry');
+    const dryKinds = Object.values(drySealed.items as Record<string, { kind: string; scriptId?: string }>).filter((i) => i.scriptId === 'script-dry').map((i) => i.kind);
+    for (const kind of ['recall', 'false-premise', 'flag', 'pair']) expect(dryKinds, kind).toContain(kind);
+    errors = await quietly(() => cli('judge', '--items', dryJudging, '--judge-provider', 'openai', '--judge-model', 'gpt-4o-2024-08-06', '--out', path.join(tmp, 'answers-dry')));
+    expect(process.exitCode ?? 0, errors).toBe(0);
+    const dryAnswers = path.join(tmp, 'answers-dry', answersFileName('openai', 'gpt-4o-2024-08-06', drySealed.setSha256));
+    const dryReportDir = path.join(tmp, 'report-dry-stage');
+    errors = await quietly(() =>
+      cli('report', '--pack', packDir, '--sealed', path.join(dryJudging, 'sealed.json'), '--answers', dryAnswers, '--run', ...dryCosted, '--dry-run', ...dryCosted, '--out', dryReportDir),
+    );
+    expect(process.exitCode ?? 0, errors).toBe(0);
+    const dryReport = JSON.parse(await fs.readFile(path.join(dryReportDir, 'report.json'), 'utf8'));
+    expect(dryReport.stage).toBe('dry');
+    expect(dryReport.gates.mechanics.lines.find((l: { line: string }) => l.line === 'P1: conversations completed').detail).toBe('1 of 1');
+    for (const arm of ['P0', 'P1', 'P2', 'P4']) {
+      expect(dryReport.costs.arms[arm].subjectUsd, arm).toBeCloseTo(0.004, 10);
+      expect(dryReport.costs.arms[arm].embeddingUsd, arm).toBeCloseTo(0.0002, 10);
+      expect(dryReport.costs.arms[arm].perConversation.mean, arm).toBeCloseTo(0.0042, 10);
+    }
+    expect(await fs.readFile(path.join(dryReportDir, 'report.md'), 'utf8')).toContain('# Persona conversation report: the dry run');
+    // Without --dry-run, a dry set's own runs stand for its checks 1 to 3: no scored run stood in.
+    const noDryFlag = path.join(tmp, 'report-dry-stage-2');
+    errors = await quietly(() => cli('report', '--pack', packDir, '--sealed', path.join(dryJudging, 'sealed.json'), '--answers', dryAnswers, '--run', ...dryCosted, '--out', noDryFlag));
+    expect(process.exitCode ?? 0, errors).toBe(0);
+    expect(JSON.parse(await fs.readFile(path.join(noDryFlag, 'report.json'), 'utf8')).gates.dryFromScored).toBe(false);
 
     // An A/A run must be a second run of P1, never the P1 run file itself.
     process.exitCode = 0;
     errors = await quietly(() => cli('emit', '--pack', packDir, '--run', ...runFiles, '--aa-run', runFiles[1]!, '--order-seed', ORDER_SEED, '--repeat-seed', REPEAT_SEED, '--out', path.join(tmp, 'judging-aa')));
     expect(process.exitCode).toBe(2);
     expect(errors).toContain('the P1 run file itself');
+  });
+});
+
+describe('the effective candidate cap (matched-delivery check 2)', () => {
+  /** A cognitive record of 20 ranked candidates with a dense rank and `extra` lines no leg returned. */
+  const capture = (extra: number) => ({
+    candidates: [
+      ...Array.from({ length: 20 }, (_, i) => ({ id: `t${i}`, ranks: { dense: i + 1 }, fusedScore: 1, outcome: i < 12 ? 'included' : 'left_out', tokens: 10 })),
+      ...Array.from({ length: extra }, (_, i) => ({ id: `a${i}`, ranks: {}, fusedScore: 0, outcome: 'included', tokens: 10 })),
+    ],
+    legs: [{ leg: 'dense', ran: true, candidates: 20, ineligible: 0, ms: 1 }],
+    budget: { requested: 2000, effective: 2000 },
+  });
+
+  it('counts the dense candidates apart from the graph associations and the involuntary memory', () => {
+    // Two association lines on a turn: 22 listed, 20 dense.
+    expect(candidatesOf(capture(2), undefined, 0)).toMatchObject({ source: 'memoryRecall', recalled: 22, kept: 14, dense: 20, denseLeg: 20, budget: 2000 });
+    // A record with no ranks gives no dense count; the store gives none.
+    expect(candidatesOf({ candidates: [{ id: 'x', outcome: 'included' }] }, undefined, 0)?.dense).toBeNull();
+    expect(candidatesOf(undefined, [{ candidates: [{ kept: true }, { kept: false }] }], 0)).toMatchObject({ source: 'storeRecall', recalled: 2, kept: 1, dense: null });
+  });
+
+  /** An arm's run whose session-2 turns record `candidates` (by turn). */
+  const withCandidates = (arm: PersonaArm, of: (turn: number) => Record<string, unknown> | null) => {
+    const run = syntheticRun(arm, PACK_SHA, plain(arm));
+    for (const c of run.conversations) for (const t of c.tries) for (const turn of t.turns) turn.candidates = of(turn.turn) as never;
+    return run;
+  };
+  const memory = (recalled: number, dense: number | null) => ({ source: 'memoryRecall', recalled, kept: 10, dense, denseLeg: dense, budget: 2000 });
+  const store = (recalled: number) => ({ source: 'storeRecall', recalled, kept: 10, dense: null, denseLeg: null, budget: null });
+
+  it("holds P2's and P4's cap on the dense count, though a turn lists 22 candidates", () => {
+    for (const arm of ['P2', 'P4'] as const) {
+      const run = withCandidates(arm, (turn) => memory(turn === 10 ? 22 : 20, 20));
+      const { delivery } = armRecordsOf(run);
+      expect(delivery.capHeld, arm).toBe(true);
+      expect(delivery.cap).toEqual({ counted: 'dense', turns: 16, missing: 0, max: 20 });
+      // The dense count is what decides: 19 at most fails, as does a turn with no dense count.
+      expect(armRecordsOf(withCandidates(arm, () => memory(22, 19))).delivery.capHeld, arm).toBe(false);
+      expect(armRecordsOf(withCandidates(arm, (turn) => memory(20, turn === 12 ? null : 20))).delivery.capHeld, arm).toBe(false);
+    }
+  });
+
+  it('refuses a P2 or P4 run file made before the dense count was recorded', () => {
+    const old = withCandidates('P2', () => ({ source: 'memoryRecall', recalled: 20, kept: 10, budget: 2000 }));
+    expect(runFileCapProblem(old)).toContain('record no dense candidate count');
+    expect(runFileCapProblem(withCandidates('P2', () => memory(20, 20)))).toBeNull();
+    // A record with no ranks keeps `dense: null`: read as missing by check 2, never refused as an old file.
+    expect(runFileCapProblem(withCandidates('P4', () => memory(20, null)))).toBeNull();
+    expect(runFileCapProblem(withCandidates('P1', () => ({ source: 'storeRecall', recalled: 20, kept: 10, budget: null })))).toBeNull();
+  });
+
+  it("fails P1's cap on a turn with no recalled count instead of reading it as 0", () => {
+    expect(armRecordsOf(withCandidates('P1', () => store(20))).delivery.capHeld).toBe(true);
+    expect(armRecordsOf(withCandidates('P1', () => store(21))).delivery.capHeld).toBe(false);
+    const missing = armRecordsOf(withCandidates('P1', (turn) => (turn === 11 ? null : store(20)))).delivery;
+    expect(missing.capHeld).toBe(false);
+    expect(missing.cap).toMatchObject({ counted: 'recalled', missing: 2 });
+    // An arm with no session-2 turn recorded at all has shown no cap.
+    const none = withCandidates('P1', () => store(20));
+    for (const c of none.conversations) c.completed = false;
+    expect(armRecordsOf(none).delivery.capHeld).toBe(false);
+    // The floor has no cap to hold.
+    expect(armRecordsOf(withCandidates('P0', () => null)).delivery.capHeld).toBe(true);
   });
 });
 

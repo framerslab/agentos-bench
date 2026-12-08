@@ -120,6 +120,22 @@ export function answerProblem(answer: unknown, schema: AnswerSchema): string | n
   return null;
 }
 
+/**
+ * An answer from a seat whose provider does not enforce the schema (an Anthropic seat, whose request carries none),
+ * with each boolean field the schema has read from the number 0 or 1 as `false` or `true`: a rubric that tells the
+ * judge "flag is 0 or 1" is answered that way. Any other value is left as it is, for {@link answerProblem} to refuse.
+ */
+export function readNumericBooleans(answer: unknown, schema: AnswerSchema): unknown {
+  if (answer === null || typeof answer !== 'object' || Array.isArray(answer)) return answer;
+  const record = { ...(answer as Record<string, unknown>) };
+  for (const [key, field] of Object.entries(schema.properties)) {
+    if (field.type !== 'boolean') continue;
+    if (record[key] === 0) record[key] = false;
+    else if (record[key] === 1) record[key] = true;
+  }
+  return record;
+}
+
 /** A text masked: the text with each marker replaced by the placeholder, and how many spans were replaced. */
 export interface Masked {
   text: string;
@@ -219,6 +235,11 @@ export interface SealedItem {
 export interface SealedFile {
   version: typeof PERSONA_SEALED_VERSION;
   packSha256: string;
+  /**
+   * The stage the runs are of: `dry` when they hold the pack's dry scripts alone, else `scored` (the scored scripts,
+   * dry ones left out). A file with no stage is a scored set.
+   */
+  stage?: 'dry' | 'scored';
   /**
    * The SHA-256 of the emitted set as written (`items.jsonl` and `schemas.json`, {@link emittedSetSha256}): a seat
    * records the digest of the set it graded, and the report refuses answers to another set.
@@ -389,11 +410,24 @@ interface ArmTranscript {
 }
 
 /**
+ * The stage a set of runs is of: `dry` when every script they ran is one of the pack's dry scripts; else `scored`, whose
+ * set leaves the dry scripts out (a run of every script holds both). A dry conversation's grades never join the
+ * scored ones.
+ */
+export function stageOfRuns(pack: PersonaPack, runs: readonly PersonaRunFile[]): 'dry' | 'scored' {
+  const dry = new Set(pack.scripts.filter((s) => s.dry).map((s) => s.id));
+  const ran = new Set(runs.flatMap((run) => run.conversations.map((c) => c.scriptId)));
+  return ran.size > 0 && [...ran].every((id) => dry.has(id)) ? 'dry' : 'scored';
+}
+
+/**
  * Builds the blind set of the registration's items from the runs: on every completed conversation, recall grades on
  * every callback and persona-fact reply, false-premise grades on turns 7 and 12, persona flags on the flag turns, each
  * on every arm; pairs on the pair turns, each in a seeded order, a seeded share of them again in the other order;
  * A/A pairs when an A/A run is given; the twins as pairs and flags; the calibration items. A conversation an arm did
- * not complete is left out for every arm and listed in `sealed.json`.
+ * not complete is left out for every arm and listed in `sealed.json`. The conversations are the scored scripts, or,
+ * when the runs are the dry run's ({@link stageOfRuns}), the dry scripts: the dry stage's set grades the dry
+ * conversation's real replies on every rubric beside the controls and the calibration items.
  *
  * @throws When a run file was made from another pack, or the emitted set is not blind.
  */
@@ -422,7 +456,8 @@ export function emitItems(input: EmitInput): EmittedSet {
     }
   }
   const cards = new Map(pack.cards.map((c) => [c.id, c]));
-  const scripts = pack.scripts.filter((s) => !s.dry);
+  const stage = stageOfRuns(pack, arms.map((arm) => input.runs[arm]!.file));
+  const scripts = pack.scripts.filter((s) => (stage === 'dry' ? s.dry : !s.dry));
   // A conversation goes in only when every arm completed it. The A/A run covers a few conversations of P1's and is
   // read only on those, beside P1: it leaves nothing out of the other arms.
   const mainArms = arms.filter((arm) => arm !== AA_ARM);
@@ -678,6 +713,7 @@ export function emitItems(input: EmitInput): EmittedSet {
     sealed: {
       version: PERSONA_SEALED_VERSION,
       packSha256: input.packSha256,
+      stage,
       setSha256: emittedSetSha256(files.itemsJsonl, files.schemasJson),
       seeds: input.seeds,
       repeatShare,

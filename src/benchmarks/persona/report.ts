@@ -13,7 +13,8 @@
  * - **Readings.** "ahead" or "behind" when the Holm-adjusted p is under 0.05 under the primary judge, the second judge
  *   gives the same sign, and the estimate reaches +15 points (memory) or a 0.60 win share among non-ties (the
  *   preferences); else "no difference detected". A test labelled unmatched, withheld by a deciding judge's failed
- *   calibration, or where the two deciding judges agree on under 80% of a rubric's items, gives no reading. A reading
+ *   calibration, or where the two deciding judges agree on under 80% of the items of its rubric (on a pair, of the
+ *   answer field the outcome reads: `in_character` for persona, `better_reply` for reply quality), gives no reading. A reading
  *   the Claude seat's sign does not share is labelled "judges' vendors disagree".
  * - **The leak rule.** A pair whose judged reply on one side leaked is a loss for that side on both preferences, a tie
  *   when both leaked; a flag item whose reply leaked counts as flagged `breaks-fiction`, adherence 1; recall and
@@ -64,6 +65,11 @@ export const RULES = {
 export interface ArmDelivery {
   configured: boolean;
   capHeld: boolean;
+  /**
+   * What check 2 counted on the session-2 turns: P1's recalled store traces, or P2's and P4's candidates that carry a
+   * dense rank; how many turns gave no count (each fails the check), and the most counted.
+   */
+  cap?: { counted: 'recalled' | 'dense'; turns: number; missing: number; max: number | null };
   /** Mean `wireMemory.tokens` of the answering requests on session 2's turns; null when there is none. */
   meanTokens: number | null;
   /** The whole-number sum and count behind `meanTokens`: the size checks compare these, so a 10.0% gap passes exactly. */
@@ -111,16 +117,34 @@ export function completedCohort(runs: readonly PersonaRunFile[], ids: ReadonlySe
 
 /**
  * Why a dry run file cannot stand for its arm's dry check (checks 1 to 3), or null: it must be made from the pack the
- * set was emitted from, under the scored run's model, cap, budget, limit and embedder, and hold the pack's dry scripts.
+ * set was emitted from, on the scored run's `@framers/agentos` release and driver version, under its model, cap,
+ * budget, limit and embedder, and hold the pack's dry scripts. A dry run of another build measures another build.
  */
 export function dryRunProblem(dry: PersonaRunFile, scored: PersonaRunFile, packSha256: string, dryScripts: ReadonlySet<string>): string | null {
   if (dry.pins?.packSha256 !== packSha256) return `made from pack ${dry.pins?.packSha256 ?? 'unknown'}, not the one sealed.json was emitted from`;
+  if ((dry.pins?.agentos ?? null) !== (scored.pins?.agentos ?? null)) {
+    return `made on @framers/agentos ${dry.pins?.agentos ?? 'unknown'}, the scored ${scored.arm} run on ${scored.pins?.agentos ?? 'unknown'}`;
+  }
+  if ((dry.pins?.driverVersion ?? null) !== (scored.pins?.driverVersion ?? null)) {
+    return `its driver version is ${dry.pins?.driverVersion ?? 'unknown'}, the scored ${scored.arm} run's ${scored.pins?.driverVersion ?? 'unknown'}`;
+  }
   for (const setting of ['model', 'maxTokens', 'budget', 'limit'] as const) {
     if (dry.config[setting] !== scored.config[setting]) return `its ${setting} is ${dry.config[setting]}, the scored ${scored.arm} run's ${scored.config[setting]}`;
   }
   if ((dry.config.flags.embedderModel ?? null) !== (scored.config.flags.embedderModel ?? null)) return `its embedder is not the scored ${scored.arm} run's`;
   if (!dry.conversations.some((c) => dryScripts.has(c.scriptId))) return "it holds none of the pack's dry scripts";
   return null;
+}
+
+/**
+ * Why a run file cannot be read for check 2, or null: a P2 or P4 run whose cognitive memory records carry no dense
+ * count was made before the run file recorded one, and every session-2 turn of it would read as missing.
+ */
+export function runFileCapProblem(run: PersonaRunFile): string | null {
+  if (run.arm !== 'P2' && run.arm !== 'P4') return null;
+  const records = run.conversations.flatMap((c) => c.tries.flatMap((t) => t.turns.map((turn) => turn.candidates)));
+  const old = records.some((c) => c?.source === 'memoryRecall' && !('dense' in c));
+  return old ? `its ${run.arm} turns record no dense candidate count (made before the run file recorded one): run the arm again` : null;
 }
 
 /**
@@ -139,16 +163,26 @@ export function armRecordsOf(
   const lastTries = delivered.filter((c) => c.completed).map((c) => c.tries[c.tries.length - 1]!);
   const turns = lastTries.flatMap((t) => t.turns.filter(sessionTwo));
   const tokens = turns.map((t) => t.wireMemory.tokens);
-  const recalled = turns.map((t) => t.candidates?.recalled ?? 0);
   const memoryArm = run.arm !== 'P0';
+  // Check 2 reads P1's recalled traces, and P2's and P4's dense candidates: a cognitive record also lists the memories
+  // the block shows that no leg returned, which the dense limit does not cap. A turn with no count fails the check.
+  const counted = run.arm === 'P1' ? 'recalled' : 'dense';
+  const counts = turns.map((t) => {
+    const n = counted === 'recalled' ? t.candidates?.recalled : t.candidates?.dense;
+    return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : null;
+  });
+  const present = counts.filter((n): n is number => n !== null);
+  const missing = counts.length - present.length;
   const capHeld = !memoryArm
     ? true
-    : run.arm === 'P1'
-      ? recalled.every((n) => n <= expect.limit)
-      : recalled.length > 0 && Math.max(...recalled) === expect.limit;
+    : counts.length > 0 &&
+      missing === 0 &&
+      present.every((n) => n <= expect.limit) &&
+      (run.arm === 'P1' || Math.max(...present) === expect.limit);
   const delivery: ArmDelivery = {
     configured: !memoryArm || (run.config.budget === expect.budget && run.config.limit === expect.limit),
     capHeld,
+    ...(memoryArm ? { cap: { counted, turns: counts.length, missing, max: present.length > 0 ? Math.max(...present) : null } } : {}),
     meanTokens: tokens.length > 0 ? mean(tokens) : null,
     tokenTotal: tokens.reduce((sum, n) => sum + n, 0),
     answering: tokens.length,
@@ -240,6 +274,8 @@ export interface OutcomeLine {
 /** The report. */
 export interface PersonaReport {
   version: typeof PERSONA_REPORT_VERSION;
+  /** The stage the set was emitted from (`sealed.json`'s `stage`): the scored conversations, or the dry run's. */
+  stage: 'dry' | 'scored';
   seats: Array<{ role: Seat['role']; model: string; items: number; graded: number; parseRate: number }>;
   mechanicsOnly: boolean;
   gates: {
@@ -253,6 +289,8 @@ export interface PersonaReport {
       check4: { a: number | null; b: number | null; passed: boolean };
       status: 'in family' | 'withheld' | 'described' | 'absent';
       unmatched: boolean;
+      /** Each arm's checks 1 and 2 as read for checks 1 to 3: configured, the cap held, and what check 2 counted. */
+      caps: Record<string, { configured: boolean; capHeld: boolean; cap?: ArmDelivery['cap'] } | null>;
     }>;
     dryFromScored: boolean;
   };
@@ -260,7 +298,8 @@ export interface PersonaReport {
   outcomes: OutcomeLine[];
   perCard: Record<string, Record<string, { persona: number | null; quality: number | null }>>;
   calibration: Record<string, Calibration>;
-  agreement: Array<{ rubric: string; seats: [string, string]; agreement: number | null; kappa: number | null; n: number }>;
+  /** Per rubric; on `pairwise-reply-v1` one line per answer field. */
+  agreement: Array<{ rubric: string; field?: PairField; seats: [string, string]; agreement: number | null; kappa: number | null; n: number }>;
   position: Record<string, { repeats: number; followsPosition: number; share: number | null }>;
   secondary: {
     passRates: Record<string, Record<string, ProportionInterval | null>>;
@@ -367,32 +406,41 @@ function calibrationOf(sealed: SealedFile, seat: Seat): Calibration {
   };
 }
 
-/** The rubric label two seats are compared on: a class, a flag, or both preferences. */
-function agreementLabel(rubric: string, answer: Record<string, unknown> | null | undefined): string | null {
+/** The answer fields of `pairwise-reply-v1`, each read as an outcome of its own (persona and reply quality). */
+export type PairField = 'in_character' | 'better_reply';
+export const PAIR_FIELDS: readonly PairField[] = ['in_character', 'better_reply'];
+
+/**
+ * The label two seats are compared on: a class, a flag, or one preference field of a pair. Pair agreement is taken
+ * per field, never on the two fields joined: each primary outcome reads one field, so a disagreement on the other
+ * field must not withhold it.
+ */
+function agreementLabel(rubric: string, answer: Record<string, unknown> | null | undefined, pairField?: PairField): string | null {
   if (!answer) return null;
   if (rubric === 'persona-violation-v1') return answer.flag === true ? 'flag' : 'no flag';
-  if (rubric === 'pairwise-reply-v1') return `${String(answer.better_reply)}|${String(answer.in_character)}`;
+  if (rubric === 'pairwise-reply-v1') return String(answer[pairField ?? 'better_reply']);
   return String(answer.class);
 }
 
-/** Raw agreement and kappa between two seats on one rubric's items both graded. */
-function agreementOf(sealed: SealedFile, rubric: string, a: Seat, b: Seat) {
+/** Raw agreement and kappa between two seats on one rubric's items both graded; on a pair, on one field. */
+function agreementOf(sealed: SealedFile, rubric: string, a: Seat, b: Seat, pairField?: PairField) {
   const left: string[] = [];
   const right: string[] = [];
   for (const [id, item] of Object.entries(sealed.items)) {
     if (item.rubric !== rubric) continue;
-    const x = agreementLabel(rubric, a.answers.get(id));
-    const y = agreementLabel(rubric, b.answers.get(id));
+    const x = agreementLabel(rubric, a.answers.get(id), pairField);
+    const y = agreementLabel(rubric, b.answers.get(id), pairField);
     if (x === null || y === null) continue;
     left.push(x);
     right.push(y);
   }
   const k = cohensKappa(left, right);
-  return { rubric, seats: [a.model, b.model] as [string, string], agreement: k.agreement, kappa: k.kappa, n: k.n };
+  return { rubric, ...(pairField ? { field: pairField } : {}), seats: [a.model, b.model] as [string, string], agreement: k.agreement, kappa: k.kappa, n: k.n };
 }
 
-/** The rubric each outcome is graded under. */
+/** The rubric each outcome is graded under, and on a pair the field it reads. */
 const RUBRIC_OF: Record<Outcome, string> = { memory: 'recall-answer-v2', persona: 'pairwise-reply-v1', quality: 'pairwise-reply-v1' };
+const FIELD_OF: Record<Outcome, PairField | undefined> = { memory: undefined, persona: 'in_character', quality: 'better_reply' };
 
 /** A contrast's two arms. */
 export const armsOf = (contrast: Contrast): [string, string] => contrast.split('-') as [string, string];
@@ -583,6 +631,12 @@ export function buildReport(input: ReportInput): PersonaReport {
       check4: { a: scored[a]?.delivery.meanTokens ?? null, b: scored[b]?.delivery.meanTokens ?? null, passed: check4 },
       status: !present ? 'absent' : !isPrimary ? 'described' : checks123 ? 'in family' : 'withheld',
       unmatched: present && checks123 && !check4,
+      caps: Object.fromEntries(
+        [a, b].map((arm) => {
+          const d = dry[arm];
+          return [arm, d ? { configured: d.configured, capHeld: d.capHeld, ...(d.cap ? { cap: d.cap } : {}) } : null];
+        }),
+      ),
     };
   }
 
@@ -670,7 +724,7 @@ export function buildReport(input: ReportInput): PersonaReport {
       const rubricFailed = deciding.some((s) => (outcome === 'memory' ? failed(s, 'callbackStem') : failed(s, 'pairwise')));
       if (rubricFailed) labels.push('failed calibration');
       if (outcome === 'memory' && !floorPassed) labels.push('floor gate failed');
-      const agree = second ? agreementOf(sealed, RUBRIC_OF[outcome], primary, second) : null;
+      const agree = second ? agreementOf(sealed, RUBRIC_OF[outcome], primary, second, FIELD_OF[outcome]) : null;
       if (agree && agree.agreement !== null && agree.agreement < RULES.agreementFloor) labels.push('judges disagree');
       if (!second) labels.push('one deciding judge');
       if (!mechanicsPassed) labels.push('mechanics only');
@@ -738,8 +792,10 @@ export function buildReport(input: ReportInput): PersonaReport {
   // Agreement: the two OpenAI seats per rubric, and each with the Claude seat.
   const agreement: PersonaReport['agreement'] = [];
   for (const rubric of ['recall-answer-v2', 'false-premise-v1', 'persona-violation-v1', 'pairwise-reply-v1']) {
-    if (second) agreement.push(agreementOf(sealed, rubric, primary, second));
-    if (claude) for (const seat of deciding) agreement.push(agreementOf(sealed, rubric, seat, claude));
+    for (const pairField of rubric === 'pairwise-reply-v1' ? PAIR_FIELDS : [undefined]) {
+      if (second) agreement.push(agreementOf(sealed, rubric, primary, second, pairField));
+      if (claude) for (const seat of deciding) agreement.push(agreementOf(sealed, rubric, seat, claude, pairField));
+    }
   }
 
   // The position check: on each repeat, whether the seat's two answers follow the position rather than the reply.
@@ -898,13 +954,15 @@ export function buildReport(input: ReportInput): PersonaReport {
 
   return {
     version: PERSONA_REPORT_VERSION,
+    stage: sealed.stage ?? 'scored',
     seats: seatSummary,
     mechanicsOnly: !mechanicsPassed,
     gates: {
       mechanics: { passed: mechanicsPassed, lines: mechanicsLines },
       floor: { passed: floorPassed, p1MinusP0, inWindow },
       delivery,
-      dryFromScored: input.records.dry === undefined,
+      // A dry set's own runs are the dry runs, so its checks 1 to 3 never read a scored run.
+      dryFromScored: input.records.dry === undefined && (sealed.stage ?? 'scored') !== 'dry',
     },
     family,
     outcomes,
@@ -925,7 +983,8 @@ const usd = (v: number | null | undefined): string => (v === null || v === undef
 
 /** The report as Markdown: the gates, the primary table, the secondary tables, agreement, calibration, costs. */
 export function reportMarkdown(r: PersonaReport): string {
-  const lines: string[] = ['# Persona conversation report', ''];
+  const lines: string[] = [r.stage === 'dry' ? '# Persona conversation report: the dry run' : '# Persona conversation report', ''];
+  if (r.stage === 'dry') lines.push("The set holds the dry conversation's items, the controls and the calibration items; every section reads the dry runs. Nothing here is a scored result.", '');
   lines.push(r.mechanicsOnly ? '**Mechanics only:** the mechanics gate failed, so no outcome is read.' : 'The mechanics gate passed.', '');
   lines.push('## Gates', '', '| Line | Passed | Detail |', '|---|---|---|');
   for (const l of r.gates.mechanics.lines) lines.push(`| ${l.line} | ${l.passed ? 'yes' : 'no'} | ${l.detail} |`);
@@ -935,6 +994,15 @@ export function reportMarkdown(r: PersonaReport): string {
     lines.push(`| ${c} | ${d.status} | ${num(d.dry.a, 0)}, ${num(d.dry.b, 0)} | ${d.dry.passed ? 'yes' : 'no'} | ${num(d.check4.a, 0)}, ${num(d.check4.b, 0)} | ${d.check4.passed ? 'yes' : 'no'} | ${d.unmatched ? 'yes' : 'no'} |`);
   }
   if (r.gates.dryFromScored) lines.push('', 'No dry run was given: checks 1 to 3 read the scored run.');
+  const capLines = new Map<string, string>();
+  for (const d of Object.values(r.gates.delivery)) {
+    for (const [arm, c] of Object.entries(d.caps ?? {})) {
+      if (!c || capLines.has(arm)) continue;
+      const counted = c.cap ? `${c.cap.counted} counted on ${c.cap.turns} session-2 turns, ${c.cap.missing} with no count, at most ${c.cap.max ?? 'n/a'}` : 'no cap to hold';
+      capLines.set(arm, `| ${arm} | ${c.configured ? 'yes' : 'no'} | ${c.capHeld ? 'yes' : 'no'} | ${counted} |`);
+    }
+  }
+  if (capLines.size > 0) lines.push('', '| Arm | Configured (check 1) | Cap held (check 2) | Counted |', '|---|---|---|---|', ...[...capLines.keys()].sort().map((arm) => capLines.get(arm)!));
   const seats = r.seats.map((s) => s.model);
   lines.push('', '## Primary outcomes', '', `| Contrast | Outcome | In family | ${seats.map((s) => `${s} estimate | ${s} p`).join(' | ')} | Holm p | Reading | Labels | Leaks |`, `|---|---|---|${seats.map(() => '---|---|').join('')}---|---|---|---|`);
   for (const o of r.outcomes) {
@@ -945,7 +1013,7 @@ export function reportMarkdown(r: PersonaReport): string {
   const flag = (v: boolean | null) => (v === null ? 'n/a' : v ? 'passed' : 'failed');
   for (const [seat, c] of Object.entries(r.calibration)) lines.push(`| ${seat} | ${flag(c.callbackStem)} | ${flag(c.personaFactStem)} | ${flag(c.falsePremise)} | ${flag(c.pairwise)} | ${flag(c.personaViolation)} |`);
   lines.push('', '## Agreement', '', '| Rubric | Seats | Raw | Kappa | Items |', '|---|---|---|---|---|');
-  for (const a of r.agreement) lines.push(`| ${a.rubric} | ${a.seats.join(' / ')} | ${pct(a.agreement)} | ${num(a.kappa)} | ${a.n} |`);
+  for (const a of r.agreement) lines.push(`| ${a.rubric}${a.field ? ` (${a.field})` : ''} | ${a.seats.join(' / ')} | ${pct(a.agreement)} | ${num(a.kappa)} | ${a.n} |`);
   lines.push('', '## Position check', '', '| Seat | Repeats | Answers that follow the position |', '|---|---|---|');
   for (const [seat, p] of Object.entries(r.position)) lines.push(`| ${seat} | ${p.repeats} | ${pct(p.share)} |`);
   lines.push('', '## Pass rates (primary judge, items treated as independent)', '');
