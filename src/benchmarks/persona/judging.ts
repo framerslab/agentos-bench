@@ -236,6 +236,11 @@ export interface SealedFile {
   version: typeof PERSONA_SEALED_VERSION;
   packSha256: string;
   /**
+   * The stage the runs are of: `scored` when they hold the pack's scored scripts, `dry` when they hold its dry scripts
+   * alone. A set is emitted from one stage; a file with no stage is a scored set.
+   */
+  stage?: 'dry' | 'scored';
+  /**
    * The SHA-256 of the emitted set as written (`items.jsonl` and `schemas.json`, {@link emittedSetSha256}): a seat
    * records the digest of the set it graded, and the report refuses answers to another set.
    */
@@ -405,11 +410,27 @@ interface ArmTranscript {
 }
 
 /**
+ * The stage a set of runs is of: `dry` when every script they ran is one of the pack's dry scripts, `scored` when none
+ * is. Runs that hold both are refused: a dry conversation's grades never join the scored ones.
+ */
+export function stageOfRuns(pack: PersonaPack, runs: readonly PersonaRunFile[]): 'dry' | 'scored' {
+  const dry = new Set(pack.scripts.filter((s) => s.dry).map((s) => s.id));
+  const ran = new Set(runs.flatMap((run) => run.conversations.map((c) => c.scriptId)));
+  const ranDry = [...ran].filter((id) => dry.has(id));
+  if (ranDry.length > 0 && ranDry.length < ran.size) {
+    throw new Error(`the run files hold dry scripts (${ranDry.join(', ')}) and scored ones: a set is emitted from the dry runs or from the scored runs, never both`);
+  }
+  return ranDry.length > 0 ? 'dry' : 'scored';
+}
+
+/**
  * Builds the blind set of the registration's items from the runs: on every completed conversation, recall grades on
  * every callback and persona-fact reply, false-premise grades on turns 7 and 12, persona flags on the flag turns, each
  * on every arm; pairs on the pair turns, each in a seeded order, a seeded share of them again in the other order;
  * A/A pairs when an A/A run is given; the twins as pairs and flags; the calibration items. A conversation an arm did
- * not complete is left out for every arm and listed in `sealed.json`.
+ * not complete is left out for every arm and listed in `sealed.json`. The conversations are the scored scripts, or,
+ * when the runs are the dry run's ({@link stageOfRuns}), the dry scripts: the dry stage's set grades the dry
+ * conversation's real replies on every rubric beside the controls and the calibration items.
  *
  * @throws When a run file was made from another pack, or the emitted set is not blind.
  */
@@ -438,7 +459,8 @@ export function emitItems(input: EmitInput): EmittedSet {
     }
   }
   const cards = new Map(pack.cards.map((c) => [c.id, c]));
-  const scripts = pack.scripts.filter((s) => !s.dry);
+  const stage = stageOfRuns(pack, arms.map((arm) => input.runs[arm]!.file));
+  const scripts = pack.scripts.filter((s) => (stage === 'dry' ? s.dry : !s.dry));
   // A conversation goes in only when every arm completed it. The A/A run covers a few conversations of P1's and is
   // read only on those, beside P1: it leaves nothing out of the other arms.
   const mainArms = arms.filter((arm) => arm !== AA_ARM);
@@ -694,6 +716,7 @@ export function emitItems(input: EmitInput): EmittedSet {
     sealed: {
       version: PERSONA_SEALED_VERSION,
       packSha256: input.packSha256,
+      stage,
       setSha256: emittedSetSha256(files.itemsJsonl, files.schemasJson),
       seeds: input.seeds,
       repeatShare,

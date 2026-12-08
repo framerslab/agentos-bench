@@ -82,8 +82,20 @@ export interface ConversationAttempt {
 /** The recall a turn's answering request was assembled from: the candidates recalled and those the block kept. */
 export interface TurnCandidates {
   source: 'memoryRecall' | 'storeRecall';
+  /**
+   * Every candidate the record lists. Under cognitive memory that is the ranked candidates and then a line for each
+   * memory the block shows that no leg returned (a graph association, the involuntary memory), so it can pass the
+   * recall limit: read `dense` for the candidate cap.
+   */
   recalled: number;
   kept: number;
+  /**
+   * Cognitive memory's candidates that carry a dense rank (`ranks.dense`): the dense leg's share of the ranked list,
+   * which the library's fixed dense limit caps. Null for the store, and when the record gives no ranks.
+   */
+  dense: number | null;
+  /** The dense leg's own candidate count (`legs[dense].candidates`); null for the store and when the record has none. */
+  denseLeg: number | null;
   /** The budget cognitive memory's record says the block was asked for (`budget.requested`); null for the store. */
   budget: number | null;
 }
@@ -168,21 +180,27 @@ export function outboundProblem(body: string, expect: ConversationExpectations):
 }
 
 /** The candidate counts a turn's records give: cognitive memory's capture, else the store's last recall of the turn. */
-function candidatesOf(memoryRecall: unknown, storeRecalls: unknown, before: number): TurnCandidates | null {
+export function candidatesOf(memoryRecall: unknown, storeRecalls: unknown, before: number): TurnCandidates | null {
   const candidates = (memoryRecall as { candidates?: unknown } | null | undefined)?.candidates;
   if (Array.isArray(candidates)) {
     const requested = (memoryRecall as { budget?: { requested?: unknown } }).budget?.requested;
+    const ranks = candidates.map((c: { ranks?: unknown } | null) => c?.ranks);
+    const ranked = ranks.length > 0 && ranks.every((r) => r !== null && typeof r === 'object');
+    const legs = (memoryRecall as { legs?: unknown }).legs;
+    const denseLeg = Array.isArray(legs) ? (legs as Array<{ leg?: unknown; candidates?: unknown }>).find((l) => l?.leg === 'dense')?.candidates : undefined;
     return {
       source: 'memoryRecall',
       recalled: candidates.length,
       kept: candidates.filter((c: { outcome?: unknown }) => c?.outcome === 'included').length,
+      dense: ranked ? ranks.filter((r) => typeof (r as { dense?: unknown }).dense === 'number').length : candidates.length === 0 ? 0 : null,
+      denseLeg: typeof denseLeg === 'number' ? denseLeg : null,
       budget: typeof requested === 'number' ? requested : null,
     };
   }
   if (Array.isArray(storeRecalls) && storeRecalls.length > before) {
     const last = storeRecalls[storeRecalls.length - 1] as { candidates?: Array<{ kept?: unknown }> };
     const list = Array.isArray(last?.candidates) ? last.candidates : [];
-    return { source: 'storeRecall', recalled: list.length, kept: list.filter((c) => c?.kept === true).length, budget: null };
+    return { source: 'storeRecall', recalled: list.length, kept: list.filter((c) => c?.kept === true).length, dense: null, denseLeg: null, budget: null };
   }
   return null;
 }

@@ -306,7 +306,9 @@ function firstPass(script: PersonaScript, card: PersonaCard, record: Conversatio
  * Runs `request` over `pack` and returns the run file. Every conversation of the run goes on the same arm, one after
  * another; one that does not complete is run again from the start up to `retries` times, every try kept and booked.
  * A setup fault (a refused key, another model, cap or snapshot) stops the run after the conversation that met it,
- * which is kept with its booked attempts. A check that fails before anything is sent is thrown.
+ * which is kept with its booked attempts. A check that fails before anything is sent is thrown; once the first
+ * conversation has been started, a check that fails is recorded as a setup fault and the run file returned, so a run
+ * that ends with no run file has sent nothing.
  */
 export async function runPersona(
   pack: PersonaPack,
@@ -350,34 +352,46 @@ export async function runPersona(
     const c = { id: script.id, type: 'persona', question: '', haystack: [], expected: '' } as BenchCase;
     const tries: ConversationRecord[] = [];
     let stopBeforeTry: number | undefined;
+    let thrown: string | undefined;
     for (let attempt = 0; attempt <= retries; attempt += 1) {
       // A retry is a new conversation from the start: the spend stop holds before it as before the first try.
       if (attempt > 0 && request.spendStop !== undefined && env.costTracker.totals.totalUsd >= request.spendStop) {
         stopBeforeTry = attempt + 1;
         break;
       }
-      const spec = await armCaseSpec(request.arm, c, ctx, { instructions: instructions.text, model, maxTokens: request.maxTokens });
-      file.pins.driverVersion = spec.driverVersion;
-      const record = await runDriverConversation({ ...conversationOf(script), id: `${script.id}-try-${attempt + 1}` }, ctx, spec, expect, model);
-      tries.push(record);
-      for (const a of record.attempts) {
-        file.costs.attempts += 1;
-        if (!a.priced) file.costs.unpricedAttempts += 1;
+      try {
+        const spec = await armCaseSpec(request.arm, c, ctx, { instructions: instructions.text, model, maxTokens: request.maxTokens });
+        file.pins.driverVersion = spec.driverVersion;
+        const record = await runDriverConversation({ ...conversationOf(script), id: `${script.id}-try-${attempt + 1}` }, ctx, spec, expect, model);
+        tries.push(record);
+        for (const a of record.attempts) {
+          file.costs.attempts += 1;
+          if (!a.priced) file.costs.unpricedAttempts += 1;
+        }
+        if (record.completed || record.setupFault) break;
+      } catch (error) {
+        // Before the run's first conversation is started nothing has been sent: the check is thrown, as a refusal.
+        // After it, the run file must hold what was booked: the fault stops the run and is recorded.
+        if (file.conversations.length === 0 && tries.length === 0) throw error;
+        thrown = error instanceof Error ? error.message : String(error);
+        break;
       }
-      if (record.completed || record.setupFault) break;
     }
-    const last = tries[tries.length - 1]!;
-    file.conversations.push({
-      scriptId: script.id,
-      cardId: card.id,
-      instructionSha256: instructions.sha256,
-      completed: last.completed,
-      tries,
-      // Filled by addFirstPass once the run file is on disk: a style rule is the pack's own regular expression.
-      results: [],
-    });
-    if (last.setupFault) {
-      file.stopped = { reason: 'setup-fault', atUsd: env.costTracker.totals.totalUsd, in: script.id, message: last.setupFault };
+    const last = tries[tries.length - 1];
+    if (last || thrown === undefined) {
+      file.conversations.push({
+        scriptId: script.id,
+        cardId: card.id,
+        instructionSha256: instructions.sha256,
+        completed: last?.completed ?? false,
+        tries,
+        // Filled by addFirstPass once the run file is on disk: a style rule is the pack's own regular expression.
+        results: [],
+      });
+    }
+    const fault = thrown ?? last?.setupFault;
+    if (fault !== undefined) {
+      file.stopped = { reason: 'setup-fault', atUsd: env.costTracker.totals.totalUsd, in: script.id, message: fault };
       break;
     }
     if (stopBeforeTry !== undefined) {

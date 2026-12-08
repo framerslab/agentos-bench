@@ -49,6 +49,8 @@ interface SeatPlan {
   ungraded?: (item: SealedItem) => boolean;
   fail?: Array<'callback' | 'persona-fact' | 'false-premise' | 'pairwise' | 'persona-violation'>;
   memory?: Scenario['memory'];
+  /** The seat's own answer to a pair item, from the scenario's. */
+  pair?: (item: SealedItem, answer: Record<string, unknown>) => Record<string, unknown>;
 }
 
 /** The sealed key of a scenario: every item kind, with ids equal to keys. */
@@ -140,6 +142,7 @@ function seatOf(sealed: SealedFile, s: Scenario, plan: SeatPlan): JudgeRun {
         const winner = side === 'x' ? item.arms[0] : side === 'y' ? item.arms[1] : undefined;
         const value = winner === undefined ? 'tie' : winner === item.order![0] ? 'Reply 1' : 'Reply 2';
         answer = { better_reply: value, in_character: value };
+        if (plan.pair) answer = plan.pair(item, answer);
         break;
       }
       case 'calibration': {
@@ -544,6 +547,30 @@ describe('the persona report', () => {
     expect(described.gates.delivery['P4-P2'].checks123).toBe(false);
     expect(described.suggestion).toMatchObject({ arm: 'P2', holds: false });
     expect(described.suggestion!.blocked).toContain('P4 against P2: withheld');
+  });
+
+  it('takes pair agreement per answer field, so judges who differ on better_reply alone withhold only reply quality', () => {
+    // The second judge answers in_character as the first on every pair, and better_reply the other way on the pairs of
+    // half the cards: under 80% agreement on better_reply, 100% on in_character. Joined, the two fields would agree on
+    // under 80% too and withhold the persona outcome with them.
+    const flip = (v: unknown) => (v === 'Reply 1' ? 'Reply 2' : v === 'Reply 2' ? 'Reply 1' : 'Reply 1');
+    const r = reportOf(
+      { memory: memoryOf(() => 1), prefer: (_c, card) => (card % 2 === 0 ? 'x' : 'y') },
+      recordsOf(EVEN, EVEN),
+      [
+        { model: 'gpt-4o-2024-08-06' },
+        { model: 'gpt-6.2-sol', pair: (item, answer) => (Number(item.scriptId!.split('-')[1]) < 8 ? { ...answer, better_reply: flip(answer.better_reply) } : answer) },
+      ],
+    );
+    for (const contrast of ['P2-P1', 'P4-P1'] as const) {
+      expect(line(r, contrast, 'persona').labels, contrast).not.toContain('judges disagree');
+      expect(line(r, contrast, 'quality').labels, contrast).toContain('judges disagree');
+    }
+    const pairLines = r.agreement.filter((a) => a.rubric === 'pairwise-reply-v1' && a.seats[1] === 'gpt-6.2-sol');
+    expect(pairLines.map((a) => a.field)).toEqual(['in_character', 'better_reply']);
+    expect(pairLines[0]!.agreement).toBe(1);
+    expect(pairLines[1]!.agreement!).toBeLessThan(0.8);
+    expect(reportMarkdown(r)).toContain('| pairwise-reply-v1 (better_reply) |');
   });
 
   it("scores leaked replies by the leak rule and gives every arm's leak count", () => {

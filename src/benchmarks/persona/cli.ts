@@ -3,7 +3,10 @@
  * @description The `persona` command group: `persona check` validates a pack, `persona run` runs its conversations on
  * one arm and writes the run file, `persona emit` builds the blind judge items from the arms' run files, `persona judge`
  * grades them on one seat, and `persona report` joins the sealed key with the seats' answers. Every refusal names its
- * flag and sends nothing; it exits with code 2.
+ * flag and sends nothing; it exits with code 2. `persona run` also exits 2 when a conversation met a setup fault, and
+ * then its run file holds every attempt booked; once it has sent anything it always writes the run file (or, when the
+ * name cannot be taken, keeps it in a side file and exits 1), so a `persona run` that exits 2 with no run file sent
+ * nothing.
  */
 import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -279,11 +282,17 @@ export function registerPersonaCommands(program: Command): void {
           const file = await runPersona(pack, packSha256(read.bytes), request, { costTracker: new CostTracker(), scratchDir, dataDir: scratchDir });
           const published = await publishRunFile(out, file, pack);
           if (!published.published) {
-            return refuse(
-              published.why === 'exists'
-                ? `--out ${opts.out}: ${name} exists; this run is kept in ${path.basename(published.kept)}`
-                : `--out ${opts.out}: ${name} could not be published (${published.why}); this run is kept in ${path.basename(published.kept)}`,
+            // The run has sent its requests, so this is no refusal (exit 2 means nothing was sent): exit 1, the run
+            // kept in its side file.
+            console.error(
+              `[persona] ${
+                published.why === 'exists'
+                  ? `--out ${opts.out}: ${name} exists; this run is kept in ${path.basename(published.kept)}`
+                  : `--out ${opts.out}: ${name} could not be published (${published.why}); this run is kept in ${path.basename(published.kept)}`
+              }`,
             );
+            process.exitCode = 1;
+            return;
           }
           if (published.firstPassError) console.error(`[persona] the first pass failed (${published.firstPassError}); ${name} holds the run without it`);
           const completed = file.conversations.filter((c) => c.completed).length;
@@ -307,7 +316,7 @@ export function registerPersonaCommands(program: Command): void {
 
   persona
     .command('emit')
-    .description('Build the blind judge items from the arms\' run files: items.jsonl (id, rubric, prompt), schemas.json, and sealed.json, the key no judge step reads.')
+    .description('Build the blind judge items from the arms\' run files: items.jsonl (id, rubric, prompt), schemas.json, and sealed.json, the key no judge step reads. Run files of the pack\'s dry scripts give the dry stage\'s set (the dry conversation\'s items, the controls and the calibration items); run files of its scored scripts give the scored set; a mix is refused.')
     .requiredOption('--pack <dir>', `The folder that holds ${PACK_FILE}, rubrics.json and masking.json`)
     .requiredOption('--run <files...>', 'One run file per arm (persona-run/1)')
     .option('--aa-run <file>', 'A second P1 run file, for the A/A pairs')
@@ -373,7 +382,7 @@ export function registerPersonaCommands(program: Command): void {
         ['items.jsonl', files.itemsJsonl],
       ]);
       if (problem) return refuse(`--out ${opts.out}: the emitted set could not be published (${problem}); nothing of it is left there`);
-      console.log(`[persona] emitted ${set.items.length} items; ${set.sealed.dropped.length} conversations left out; masked spans ${JSON.stringify(set.sealed.maskedSpans)}; ${opts.out}`);
+      console.log(`[persona] emitted ${set.items.length} items of the ${set.sealed.stage} stage; ${set.sealed.dropped.length} conversations left out; masked spans ${JSON.stringify(set.sealed.maskedSpans)}; ${opts.out}`);
     });
 
   persona
@@ -429,7 +438,7 @@ export function registerPersonaCommands(program: Command): void {
     .requiredOption('--pack <dir>', `The folder that holds ${PACK_FILE}`)
     .requiredOption('--sealed <file>', 'The sealed.json persona emit wrote')
     .requiredOption('--answers <files...>', 'The seats\' answers files: the primary OpenAI seat first, then the second, and the Anthropic seat')
-    .requiredOption('--run <files...>', 'The scored run file of each arm')
+    .requiredOption('--run <files...>', 'The run file of each arm the set was emitted from: the scored runs, or for a dry set the dry runs')
     .option('--dry-run <files...>', 'The dry run file of each arm, for matched-delivery checks 1 to 3')
     .option('--budget <tokens>', 'The budget every memory arm ran at (2000 by default)', positiveInteger('--budget'))
     .option('--limit <n>', 'The recall limit every memory arm ran at (20 by default)', positiveInteger('--limit'))
@@ -465,10 +474,13 @@ export function registerPersonaCommands(program: Command): void {
       }
       const missing = Object.keys(key.runs).filter((arm) => arm !== AA_ARM && !scoredRuns[arm]);
       if (missing.length > 0) return refuse(`--run: no run file for ${missing.join(', ')}, which sealed.json was emitted from`);
-      // The delivery checks read the conversations the paired statistics read: the scripts every arm completed.
+      // The delivery checks read the conversations the paired statistics read: the scripts every arm completed. A set
+      // emitted from the dry runs reads the dry scripts throughout, so its mechanics and costs are the dry run's own,
+      // from its run files' booked attempts.
       const records: ArmRecords = { scored: {} };
-      const scoredCohort = completedCohort(Object.values(scoredRuns), scoredScripts);
-      for (const [arm, run] of Object.entries(scoredRuns)) records.scored[arm] = armRecordsOf(run, expect, scoredScripts, scoredCohort);
+      const stageScripts = key.stage === 'dry' ? dryScripts : scoredScripts;
+      const scoredCohort = completedCohort(Object.values(scoredRuns), stageScripts);
+      for (const [arm, run] of Object.entries(scoredRuns)) records.scored[arm] = armRecordsOf(run, expect, stageScripts, scoredCohort);
       if (opts.dryRun) {
         // A dry run file stands for its arm's dry check only when it is that arm's run of the pack's dry scripts, under
         // the scored run's settings. Without --dry-run the scored runs stand in, and the report says so.

@@ -8,7 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
-import { existsSync, promises as fs } from 'node:fs';
+import { existsSync, readdirSync, writeFileSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildCli } from '../src/cli.js';
@@ -191,14 +191,16 @@ describe('the persona conversation suite', () => {
       // counted from cognitive memory's own record.
       const p1 = runs.P1!.run.conversations[0].tries[0];
       expect(p1.metadata).toMatchObject({ tokenBudget: 2000, recallLimit: 20 });
-      expect(p1.turns[8].candidates).toMatchObject({ source: 'storeRecall' });
+      expect(p1.turns[8].candidates).toMatchObject({ source: 'storeRecall', dense: null });
       for (const arm of ['P2', 'P4']) {
         const { run } = runs[arm]!;
         expect(run.config.flags.gmiRecall).toEqual({ budgetTokens: 2000, layout: 'split' });
         const candidates = run.conversations[0].tries[0].turns[8].candidates;
         expect(candidates, arm).toMatchObject({ source: 'memoryRecall', budget: 2000 });
         expect(candidates.recalled, arm).toBeGreaterThan(0);
-        expect(candidates.recalled, arm).toBeLessThanOrEqual(20);
+        // The dense count the candidate cap is read on: the candidates with a dense rank, never more than listed.
+        expect(candidates.dense, arm).toBeGreaterThan(0);
+        expect(candidates.dense, arm).toBeLessThanOrEqual(Math.min(20, candidates.recalled));
       }
       expect(runs.P0!.run.conversations[0].tries[0].turns[8].candidates).toBeNull();
       // One instruction text on every arm.
@@ -362,6 +364,30 @@ describe('the persona conversation suite', () => {
     // Refused before anything is sent.
     expect(second.chat).toHaveLength(0);
     expect(await fs.readFile(path.join(out, name!), 'utf8')).toBe(before);
+  }, TIMEOUT);
+
+  it('exits 1, never 2, when its file name is taken after the run sent requests, and keeps the run', async () => {
+    const out = path.join(outDir, 'P0');
+    let taken = false;
+    await stub.close();
+    // On the first forwarded request, another file takes the run's name (the lock beside it names it).
+    stub = await startOpenAiStub(() => {
+      if (!taken) {
+        taken = true;
+        const lock = readdirSync(out).find((f) => f.endsWith('.json.lock'))!;
+        writeFileSync(path.join(out, lock.replace(/\.lock$/, '')), '{}');
+      }
+      return REPLY;
+    });
+    process.env.OPENAI_BASE_URL = stub.url;
+    const { exitCode, errors, chat } = await runArm('P0');
+    expect(chat.length).toBeGreaterThan(0);
+    // Exit 2 says nothing was sent; this run sent requests, so it exits 1 with its run in a side file.
+    expect(exitCode).toBe(1);
+    expect(errors).toContain('this run is kept in');
+    const side = readdirSync(out).filter((f) => f.includes('.json.complete-'));
+    expect(side).toHaveLength(1);
+    expect(JSON.parse(await fs.readFile(path.join(out, side[0]!), 'utf8')).costs.attempts).toBe(chat.length);
   }, TIMEOUT);
 
   it('publishes the run file once, whole and with its first pass, leaving no lock or side file', async () => {
