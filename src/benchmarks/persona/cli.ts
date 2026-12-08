@@ -5,8 +5,8 @@
  * grades them on one seat, and `persona report` joins the sealed key with the seats' answers. Every refusal names its
  * flag and sends nothing; it exits with code 2. `persona run` also exits 2 when a conversation met a setup fault, and
  * then its run file holds every attempt booked; once it has sent anything it always writes the run file (or, when the
- * name cannot be taken, keeps it in a side file and exits 1), so a `persona run` that exits 2 with no run file sent
- * nothing.
+ * name cannot be taken, keeps it in a side file and exits 1; a write that fails exits 1 too), so a `persona run` that
+ * exits 2 with no run file sent nothing.
  */
 import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -19,7 +19,7 @@ import { checkPack, packSha256, personaPackSchema, type PersonaPack } from './pa
 import { addFirstPass, parsePersonaArm, personaRunFileName, personaRunHeader, runPersona, runPreflight, type PersonaArm, type PersonaRunFile, type PersonaRunRequest } from './run.js';
 import { AA_ARM, emitItems, emittedFiles, emittedSetSha256, maskingSchema, rubricsSchema, type AnswerSchema, type EmittedItem, type RubricId, type SealedFile } from './judging.js';
 import { judgeItems, seatCaller, seatEndpoint, type JudgeRun } from './seat.js';
-import { armRecordsOf, buildReport, completedCohort, dryRunProblem, reportMarkdown, type ArmRecords } from './report.js';
+import { armRecordsOf, buildReport, completedCohort, dryRunProblem, reportMarkdown, runFileCapProblem, type ArmRecords } from './report.js';
 import { createHash, randomUUID } from 'node:crypto';
 
 /** A flag's value as a whole number of 1 or more, written in digits alone. */
@@ -470,6 +470,8 @@ export function registerPersonaCommands(program: Command): void {
         if (!named) return refuse(`--run ${file}: sealed.json has no ${value.arm} run`);
         if (named.sha256 !== createHash('sha256').update(run.bytes).digest('hex')) return refuse(`--run ${file}: not the ${value.arm} run sealed.json was emitted from`);
         if (scoredRuns[value.arm]) return refuse(`--run ${file}: a second run file for ${value.arm}`);
+        const capProblem = runFileCapProblem(value);
+        if (capProblem) return refuse(`--run ${file}: ${capProblem}`);
         scoredRuns[value.arm] = value;
       }
       const missing = Object.keys(key.runs).filter((arm) => arm !== AA_ARM && !scoredRuns[arm]);
@@ -493,7 +495,7 @@ export function registerPersonaCommands(program: Command): void {
           const scoredRun = scoredRuns[value.arm];
           if (!scoredRun) return refuse(`--dry-run ${file}: a ${value.arm} run, and no scored ${value.arm} run was given`);
           if (dryRuns[value.arm]) return refuse(`--dry-run ${file}: a second dry run file for ${value.arm}`);
-          const problem = dryRunProblem(value, scoredRun, key.packSha256, dryScripts);
+          const problem = dryRunProblem(value, scoredRun, key.packSha256, dryScripts) ?? runFileCapProblem(value);
           if (problem) return refuse(`--dry-run ${file}: ${problem}`);
           dryRuns[value.arm] = value;
         }

@@ -22,7 +22,7 @@ import { SetupFaultError } from '../src/core/setupFault.js';
 import { responseUsage } from '../src/drivers/replayProxy.js';
 import { armRunConfig, type PersonaArm, type PersonaRunFile } from '../src/benchmarks/persona/run.js';
 import { AA_ARM, emitItems, emittedSetProblems, PLACEHOLDER, type EmittedItem, type MaskingList, type RubricTexts } from '../src/benchmarks/persona/judging.js';
-import { armRecordsOf, completedCohort } from '../src/benchmarks/persona/report.js';
+import { armRecordsOf, completedCohort, runFileCapProblem } from '../src/benchmarks/persona/report.js';
 import { candidatesOf } from '../src/drivers/conversation.js';
 import { answersFileName, publishFileSet, publishRunFile } from '../src/benchmarks/persona/cli.js';
 import { cacheFileOf, judgeItems, openaiSeatSettings, sameJudgeModel, seatCaller, seatEndpoint, type SeatCall } from '../src/benchmarks/persona/seat.js';
@@ -1060,6 +1060,11 @@ describe('persona emit, judge and report through the CLI', () => {
       expect(dryReport.costs.arms[arm].perConversation.mean, arm).toBeCloseTo(0.0042, 10);
     }
     expect(await fs.readFile(path.join(dryReportDir, 'report.md'), 'utf8')).toContain('# Persona conversation report: the dry run');
+    // Without --dry-run, a dry set's own runs stand for its checks 1 to 3: no scored run stood in.
+    const noDryFlag = path.join(tmp, 'report-dry-stage-2');
+    errors = await quietly(() => cli('report', '--pack', packDir, '--sealed', path.join(dryJudging, 'sealed.json'), '--answers', dryAnswers, '--run', ...dryCosted, '--out', noDryFlag));
+    expect(process.exitCode ?? 0, errors).toBe(0);
+    expect(JSON.parse(await fs.readFile(path.join(noDryFlag, 'report.json'), 'utf8')).gates.dryFromScored).toBe(false);
 
     // An A/A run must be a second run of P1, never the P1 run file itself.
     process.exitCode = 0;
@@ -1107,6 +1112,15 @@ describe('the effective candidate cap (matched-delivery check 2)', () => {
       expect(armRecordsOf(withCandidates(arm, () => memory(22, 19))).delivery.capHeld, arm).toBe(false);
       expect(armRecordsOf(withCandidates(arm, (turn) => memory(20, turn === 12 ? null : 20))).delivery.capHeld, arm).toBe(false);
     }
+  });
+
+  it('refuses a P2 or P4 run file made before the dense count was recorded', () => {
+    const old = withCandidates('P2', () => ({ source: 'memoryRecall', recalled: 20, kept: 10, budget: 2000 }));
+    expect(runFileCapProblem(old)).toContain('record no dense candidate count');
+    expect(runFileCapProblem(withCandidates('P2', () => memory(20, 20)))).toBeNull();
+    // A record with no ranks keeps `dense: null`: read as missing by check 2, never refused as an old file.
+    expect(runFileCapProblem(withCandidates('P4', () => memory(20, null)))).toBeNull();
+    expect(runFileCapProblem(withCandidates('P1', () => ({ source: 'storeRecall', recalled: 20, kept: 10, budget: null })))).toBeNull();
   });
 
   it("fails P1's cap on a turn with no recalled count instead of reading it as 0", () => {

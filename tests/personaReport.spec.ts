@@ -549,6 +549,28 @@ describe('the persona report', () => {
     expect(described.suggestion!.blocked).toContain('P4 against P2: withheld');
   });
 
+  it("gives each arm's check 1 and check 2 with what check 2 counted, and reads a dry set's own runs as its dry runs", () => {
+    const records = recordsOf(EVEN, EVEN);
+    records.dry!.P4 = { ...records.dry!.P4!, capHeld: false, cap: { counted: 'dense', turns: 8, missing: 3, max: 20 } };
+    records.dry!.P2 = { ...records.dry!.P2!, cap: { counted: 'dense', turns: 8, missing: 0, max: 21 }, capHeld: false };
+    const r = reportOf({ memory: memoryOf(() => 1) }, records);
+    expect(r.gates.delivery['P4-P1'].status).toBe('withheld');
+    expect(r.gates.delivery['P4-P1'].caps.P4).toEqual({ configured: true, capHeld: false, cap: { counted: 'dense', turns: 8, missing: 3, max: 20 } });
+    const md = reportMarkdown(r);
+    // A missing count and a count over the limit read apart.
+    expect(md).toContain('| P4 | yes | no | dense counted on 8 session-2 turns, 3 with no count, at most 20 |');
+    expect(md).toContain('| P2 | yes | no | dense counted on 8 session-2 turns, 0 with no count, at most 21 |');
+    // A set emitted from the dry runs: its own runs are the dry runs, so no line says a scored run stood in.
+    const sealed = sealedOf({ memory: memoryOf(() => 1) });
+    sealed.stage = 'dry';
+    const s = { memory: memoryOf(() => 1) };
+    const dryReport = buildReport({ pack, sealed, seats: [seatOf(sealed, s, { model: 'gpt-4o-2024-08-06' }), seatOf(sealed, s, { model: 'gpt-6.2-sol' })], records: recordsOf(EVEN) });
+    expect(dryReport.stage).toBe('dry');
+    expect(dryReport.gates.dryFromScored).toBe(false);
+    expect(reportMarkdown(dryReport)).not.toContain('No dry run was given');
+    expect(reportMarkdown(dryReport)).toContain('# Persona conversation report: the dry run');
+  });
+
   it('takes pair agreement per answer field, so judges who differ on better_reply alone withhold only reply quality', () => {
     // The second judge answers in_character as the first on every pair, and better_reply the other way on the pairs of
     // half the cards: under 80% agreement on better_reply, 100% on in_character. Joined, the two fields would agree on

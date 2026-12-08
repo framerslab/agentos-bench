@@ -137,6 +137,17 @@ export function dryRunProblem(dry: PersonaRunFile, scored: PersonaRunFile, packS
 }
 
 /**
+ * Why a run file cannot be read for check 2, or null: a P2 or P4 run whose cognitive memory records carry no dense
+ * count was made before the run file recorded one, and every session-2 turn of it would read as missing.
+ */
+export function runFileCapProblem(run: PersonaRunFile): string | null {
+  if (run.arm !== 'P2' && run.arm !== 'P4') return null;
+  const records = run.conversations.flatMap((c) => c.tries.flatMap((t) => t.turns.map((turn) => turn.candidates)));
+  const old = records.some((c) => c?.source === 'memoryRecall' && !('dense' in c));
+  return old ? `its ${run.arm} turns record no dense candidate count (made before the run file recorded one): run the arm again` : null;
+}
+
+/**
  * One arm's delivery, mechanics and costs, read from its run file at the registered budget and limit, over the
  * conversations of `scripts`. Delivery reads only those of `deliveryScripts` when given: the scripts every arm completed.
  */
@@ -278,6 +289,8 @@ export interface PersonaReport {
       check4: { a: number | null; b: number | null; passed: boolean };
       status: 'in family' | 'withheld' | 'described' | 'absent';
       unmatched: boolean;
+      /** Each arm's checks 1 and 2 as read for checks 1 to 3: configured, the cap held, and what check 2 counted. */
+      caps: Record<string, { configured: boolean; capHeld: boolean; cap?: ArmDelivery['cap'] } | null>;
     }>;
     dryFromScored: boolean;
   };
@@ -618,6 +631,12 @@ export function buildReport(input: ReportInput): PersonaReport {
       check4: { a: scored[a]?.delivery.meanTokens ?? null, b: scored[b]?.delivery.meanTokens ?? null, passed: check4 },
       status: !present ? 'absent' : !isPrimary ? 'described' : checks123 ? 'in family' : 'withheld',
       unmatched: present && checks123 && !check4,
+      caps: Object.fromEntries(
+        [a, b].map((arm) => {
+          const d = dry[arm];
+          return [arm, d ? { configured: d.configured, capHeld: d.capHeld, ...(d.cap ? { cap: d.cap } : {}) } : null];
+        }),
+      ),
     };
   }
 
@@ -942,7 +961,8 @@ export function buildReport(input: ReportInput): PersonaReport {
       mechanics: { passed: mechanicsPassed, lines: mechanicsLines },
       floor: { passed: floorPassed, p1MinusP0, inWindow },
       delivery,
-      dryFromScored: input.records.dry === undefined,
+      // A dry set's own runs are the dry runs, so its checks 1 to 3 never read a scored run.
+      dryFromScored: input.records.dry === undefined && (sealed.stage ?? 'scored') !== 'dry',
     },
     family,
     outcomes,
@@ -974,6 +994,15 @@ export function reportMarkdown(r: PersonaReport): string {
     lines.push(`| ${c} | ${d.status} | ${num(d.dry.a, 0)}, ${num(d.dry.b, 0)} | ${d.dry.passed ? 'yes' : 'no'} | ${num(d.check4.a, 0)}, ${num(d.check4.b, 0)} | ${d.check4.passed ? 'yes' : 'no'} | ${d.unmatched ? 'yes' : 'no'} |`);
   }
   if (r.gates.dryFromScored) lines.push('', 'No dry run was given: checks 1 to 3 read the scored run.');
+  const capLines = new Map<string, string>();
+  for (const d of Object.values(r.gates.delivery)) {
+    for (const [arm, c] of Object.entries(d.caps ?? {})) {
+      if (!c || capLines.has(arm)) continue;
+      const counted = c.cap ? `${c.cap.counted} counted on ${c.cap.turns} session-2 turns, ${c.cap.missing} with no count, at most ${c.cap.max ?? 'n/a'}` : 'no cap to hold';
+      capLines.set(arm, `| ${arm} | ${c.configured ? 'yes' : 'no'} | ${c.capHeld ? 'yes' : 'no'} | ${counted} |`);
+    }
+  }
+  if (capLines.size > 0) lines.push('', '| Arm | Configured (check 1) | Cap held (check 2) | Counted |', '|---|---|---|---|', ...[...capLines.keys()].sort().map((arm) => capLines.get(arm)!));
   const seats = r.seats.map((s) => s.model);
   lines.push('', '## Primary outcomes', '', `| Contrast | Outcome | In family | ${seats.map((s) => `${s} estimate | ${s} p`).join(' | ')} | Holm p | Reading | Labels | Leaks |`, `|---|---|---|${seats.map(() => '---|---|').join('')}---|---|---|---|`);
   for (const o of r.outcomes) {

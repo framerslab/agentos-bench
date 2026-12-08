@@ -298,13 +298,13 @@ export interface JudgeOptions {
 /** The ledger of an item's paid attempts that no cached grade holds yet: beside its cache file. */
 const ledgerFileOf = (cacheFile: string): string => `${cacheFile.slice(0, -'.json'.length)}.attempts.json`;
 
-/** Whether both usage counts are whole numbers of 0 or more: only then is an attempt priced. */
 /**
  * Whether a seat's provider holds its replies to the answer schema: OpenAI's strict `json_schema` response format does;
  * an Anthropic seat's request carries no schema, so its answers are read with {@link readNumericBooleans}.
  */
 export const seatEnforcesSchema = (provider: JudgeSeat['provider']): boolean => provider === 'openai';
 
+/** Whether both usage counts are whole numbers of 0 or more: only then is an attempt priced. */
 const priceable = (promptTokens: number | null, completionTokens: number | null): boolean => promptTokens !== null && completionTokens !== null;
 
 /**
