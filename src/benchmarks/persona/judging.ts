@@ -236,8 +236,8 @@ export interface SealedFile {
   version: typeof PERSONA_SEALED_VERSION;
   packSha256: string;
   /**
-   * The stage the runs are of: `scored` when they hold the pack's scored scripts, `dry` when they hold its dry scripts
-   * alone. A set is emitted from one stage; a file with no stage is a scored set.
+   * The stage the runs are of: `dry` when they hold the pack's dry scripts alone, else `scored` (the scored scripts,
+   * dry ones left out). A file with no stage is a scored set.
    */
   stage?: 'dry' | 'scored';
   /**
@@ -410,17 +410,14 @@ interface ArmTranscript {
 }
 
 /**
- * The stage a set of runs is of: `dry` when every script they ran is one of the pack's dry scripts, `scored` when none
- * is. Runs that hold both are refused: a dry conversation's grades never join the scored ones.
+ * The stage a set of runs is of: `dry` when every script they ran is one of the pack's dry scripts; else `scored`, whose
+ * set leaves the dry scripts out (a run of every script holds both). A dry conversation's grades never join the
+ * scored ones.
  */
 export function stageOfRuns(pack: PersonaPack, runs: readonly PersonaRunFile[]): 'dry' | 'scored' {
   const dry = new Set(pack.scripts.filter((s) => s.dry).map((s) => s.id));
   const ran = new Set(runs.flatMap((run) => run.conversations.map((c) => c.scriptId)));
-  const ranDry = [...ran].filter((id) => dry.has(id));
-  if (ranDry.length > 0 && ranDry.length < ran.size) {
-    throw new Error(`the run files hold dry scripts (${ranDry.join(', ')}) and scored ones: a set is emitted from the dry runs or from the scored runs, never both`);
-  }
-  return ranDry.length > 0 ? 'dry' : 'scored';
+  return ran.size > 0 && [...ran].every((id) => dry.has(id)) ? 'dry' : 'scored';
 }
 
 /**

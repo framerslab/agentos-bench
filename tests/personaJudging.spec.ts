@@ -283,15 +283,15 @@ describe('persona emit, the set it writes', () => {
     const scored = emitSynthetic({ pack });
     expect(scored.sealed.stage).toBe('scored');
     expect(Object.values(scored.sealed.items).some((i) => i.scriptId === 'script-dry')).toBe(false);
-    // A dry conversation's grades never join scored ones: runs holding both are refused.
-    expect(() =>
-      emitSynthetic({
-        pack,
-        edit: (_arm, run) => {
-          run.conversations.push({ ...structuredClone(run.conversations[0]!), scriptId: 'script-dry' });
-        },
-      }),
-    ).toThrow(/dry scripts \(script-dry\) and scored ones/);
+    // A dry conversation's grades never join scored ones: runs of every script give the scored set, dry ones left out.
+    const both = emitSynthetic({
+      pack,
+      edit: (_arm, run) => {
+        run.conversations.push({ ...structuredClone(run.conversations[0]!), scriptId: 'script-dry' });
+      },
+    });
+    expect(both.sealed.stage).toBe('scored');
+    expect(Object.values(both.sealed.items).some((i) => i.scriptId === 'script-dry')).toBe(false);
   });
 
   it('refuses arms that sent another subject model or cap', () => {

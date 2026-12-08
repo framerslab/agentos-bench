@@ -316,7 +316,7 @@ export function registerPersonaCommands(program: Command): void {
 
   persona
     .command('emit')
-    .description('Build the blind judge items from the arms\' run files: items.jsonl (id, rubric, prompt), schemas.json, and sealed.json, the key no judge step reads. Run files of the pack\'s dry scripts give the dry stage\'s set (the dry conversation\'s items, the controls and the calibration items); run files of its scored scripts give the scored set; a mix is refused.')
+    .description('Build the blind judge items from the arms\' run files: items.jsonl (id, rubric, prompt), schemas.json, and sealed.json, the key no judge step reads. Run files of the pack\'s dry scripts give the dry stage\'s set (the dry conversation\'s items, the controls and the calibration items); any other run files give the scored set, its dry scripts left out.')
     .requiredOption('--pack <dir>', `The folder that holds ${PACK_FILE}, rubrics.json and masking.json`)
     .requiredOption('--run <files...>', 'One run file per arm (persona-run/1)')
     .option('--aa-run <file>', 'A second P1 run file, for the A/A pairs')
