@@ -8,6 +8,8 @@
  *   `json_schema` response format; `temperature: 0` on a `gpt-4o` model, `reasoning_effort: 'low'` on any other.
  * - **Anthropic** (`--judge-provider anthropic`): through AgentOS's provider path (`generateText`), thinking off in the
  *   model's own off shape (`between_tools` on Sonnet 5.5), effort `low`, and no temperature, which the model refuses.
+ *   Its request carries no schema, so a boolean field of its answer (the persona-violation `flag`) is read from `0` or
+ *   `1` as well as from `false` or `true`.
  *
  * A reply that does not parse against the schema is sent once more; both attempts are booked, and an item whose second
  * reply does not parse is counted `ungraded`. Every attempt is booked to the seat's spend, a failed one too. Answers
@@ -21,7 +23,7 @@ import type { CostTracker } from '../../core/CostTracker.js';
 import { SetupFaultError } from '../../core/setupFault.js';
 import { isDatedSnapshot } from '../../core/snapshots.js';
 import { gmiUpstreamProblem } from '../../drivers/upstream.js';
-import { answerProblem, type AnswerSchema, type EmittedItem, type RubricId } from './judging.js';
+import { answerProblem, readNumericBooleans, type AnswerSchema, type EmittedItem, type RubricId } from './judging.js';
 
 export const PERSONA_ANSWERS_VERSION = 'persona-answers/1';
 
@@ -297,6 +299,12 @@ export interface JudgeOptions {
 const ledgerFileOf = (cacheFile: string): string => `${cacheFile.slice(0, -'.json'.length)}.attempts.json`;
 
 /** Whether both usage counts are whole numbers of 0 or more: only then is an attempt priced. */
+/**
+ * Whether a seat's provider holds its replies to the answer schema: OpenAI's strict `json_schema` response format does;
+ * an Anthropic seat's request carries no schema, so its answers are read with {@link readNumericBooleans}.
+ */
+export const seatEnforcesSchema = (provider: JudgeSeat['provider']): boolean => provider === 'openai';
+
 const priceable = (promptTokens: number | null, completionTokens: number | null): boolean => promptTokens !== null && completionTokens !== null;
 
 /**
@@ -392,7 +400,8 @@ export async function judgeItems(items: readonly EmittedItem[], o: JudgeOptions)
       const usd = priceable(promptTokens, completionTokens)
         ? o.costTracker.record({ category: 'judge', model: o.seat.model, tokensIn: promptTokens!, tokensOut: completionTokens!, tag: `${item.id}:${attempt + 1}` })
         : 0;
-      const parsed = parseAnswerText(text);
+      const raw = parseAnswerText(text);
+      const parsed = raw === undefined || seatEnforcesSchema(o.seat.provider) ? raw : readNumericBooleans(raw, schema);
       const problem = parsed === undefined ? 'the reply holds no JSON object' : answerProblem(parsed, schema);
       answer.attempts.push({ id, ok: true, parsed: problem === null, promptTokens, completionTokens, usd });
       run.costs.attempts += 1;

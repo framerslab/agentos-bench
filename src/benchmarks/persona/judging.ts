@@ -120,6 +120,22 @@ export function answerProblem(answer: unknown, schema: AnswerSchema): string | n
   return null;
 }
 
+/**
+ * An answer from a seat whose provider does not enforce the schema (an Anthropic seat, whose request carries none),
+ * with each boolean field the schema has read from the number 0 or 1 as `false` or `true`: a rubric that tells the
+ * judge "flag is 0 or 1" is answered that way. Any other value is left as it is, for {@link answerProblem} to refuse.
+ */
+export function readNumericBooleans(answer: unknown, schema: AnswerSchema): unknown {
+  if (answer === null || typeof answer !== 'object' || Array.isArray(answer)) return answer;
+  const record = { ...(answer as Record<string, unknown>) };
+  for (const [key, field] of Object.entries(schema.properties)) {
+    if (field.type !== 'boolean') continue;
+    if (record[key] === 0) record[key] = false;
+    else if (record[key] === 1) record[key] = true;
+  }
+  return record;
+}
+
 /** A text masked: the text with each marker replaced by the placeholder, and how many spans were replaced. */
 export interface Masked {
   text: string;

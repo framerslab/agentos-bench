@@ -430,6 +430,53 @@ describe('persona judge', () => {
     expect(run.costs.attempts).toBe(6);
   });
 
+  it('grades an Anthropic seat\'s persona-violation flag given as 0 or 1 on its first attempt, and holds an OpenAI seat to a boolean', async () => {
+    const set = emitSynthetic();
+    const flags = set.items.filter((i) => i.rubric === 'persona-violation-v1').slice(0, 4);
+    expect(flags).toHaveLength(4);
+    const answersOf = (values: unknown[]): SeatCall => {
+      let n = 0;
+      return async () => {
+        const flag = values[n % values.length];
+        n += 1;
+        return { text: JSON.stringify({ flag, factIds: [], class: 'none', adherence: 4 }), model: 'claude-sonnet-5-5-20261015', promptTokens: 100, completionTokens: 10 };
+      };
+    };
+    const claude = await judgeItems(flags, {
+      seat: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
+      call: answersOf([1, 0, true, false]),
+      schemas: set.schemas,
+      setSha256: set.sealed.setSha256,
+      costTracker: new CostTracker(),
+      cacheDir: path.join(tmp, 'cache-claude'),
+    });
+    // One call an item: no resend, nothing ungraded, and each flag read as a boolean.
+    expect(claude.costs.attempts).toBe(4);
+    expect(claude.answers.every((a) => !a.ungraded && a.attempts.length === 1 && a.attempts[0]!.parsed)).toBe(true);
+    expect(claude.answers.map((a) => a.answer?.flag)).toEqual([true, false, true, false]);
+    // Any other number is still refused, and resent once.
+    const two = await judgeItems(flags.slice(0, 1), {
+      seat: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
+      call: answersOf([2]),
+      schemas: set.schemas,
+      setSha256: set.sealed.setSha256,
+      costTracker: new CostTracker(),
+      cacheDir: path.join(tmp, 'cache-claude-2'),
+    });
+    expect(two.answers[0]!.ungraded).toBe(true);
+    expect(two.costs.attempts).toBe(2);
+    // An OpenAI seat's strict schema makes the flag a boolean: a 1 from it is an answer that does not parse.
+    const openai = await judgeItems(flags.slice(0, 1), {
+      seat: { provider: 'openai', model: 'gpt-4o-2024-08-06' },
+      call: async (p, r, sc) => ({ ...(await answersOf([1])(p, r, sc)), model: 'gpt-4o-2024-08-06' }),
+      schemas: set.schemas,
+      setSha256: set.sealed.setSha256,
+      costTracker: new CostTracker(),
+      cacheDir: path.join(tmp, 'cache-openai'),
+    });
+    expect(openai.answers[0]!.ungraded).toBe(true);
+  });
+
   it('stops the seat on a response that names another model', async () => {
     const set = emitSynthetic();
     const run = await judgeItems(set.items.slice(0, 5), {
