@@ -26,8 +26,12 @@ const LAYOUTS: Layout[] = ['note', 'split', 'records', 'records-dated'];
 /** The module's layout functions, read off the namespace so a missing export fails its test, not the file. */
 const parseGmiMemoryLayout = (value: string) =>
   ((recall as unknown as Record<string, unknown>).parseGmiMemoryLayout as (value: string) => Layout)(value);
-const gmiMemoryLayoutProblem = (build?: (options: unknown) => unknown) =>
-  ((recall as unknown as Record<string, unknown>).gmiMemoryLayoutProblem as (build?: (options: unknown) => unknown) => Promise<string | null>)(build);
+type Ask = { layout?: Layout; installed?: string };
+const gmiMemoryLayoutProblem = (build?: (options: unknown) => unknown, ask?: Ask) =>
+  ((recall as unknown as Record<string, unknown>).gmiMemoryLayoutProblem as (build?: (options: unknown) => unknown, ask?: Ask) => Promise<string | null>)(
+    build,
+    ask,
+  );
 
 const APPLICATION_NOTE_FRAME =
   '[Note from the application, not from the person. It is for this reply only: never quote it or mention it.]';
@@ -114,6 +118,31 @@ describe('asking the installed library whether it takes the option', () => {
     expect(problem).toContain('memory.recall.layout');
     expect(problem).toContain('does not take');
     expect(closed).toBe(true);
+  });
+
+  it('reads a release that builds the agent from the one that retired the option on as one that runs split alone', async () => {
+    let closed = 0;
+    const builds = () => ({ close: async () => { closed += 1; } });
+    // From 0.22.0 the library sends every turn's memory as split does and ignores the key: split runs as asked.
+    expect(await gmiMemoryLayoutProblem(builds, { layout: 'split', installed: '0.22.0' })).toBeNull();
+    expect(await gmiMemoryLayoutProblem(builds, { layout: 'split', installed: '0.23.1' })).toBeNull();
+    // Any other layout would run as split under its own name.
+    for (const layout of ['note', 'records', 'records-dated'] as const) {
+      const problem = await gmiMemoryLayoutProblem(builds, { layout, installed: '0.23.1' });
+      expect(problem).toContain(`'${layout}' would run as split`);
+      expect(problem).toContain('memory.recall.layout');
+    }
+    // Before it, a release that builds the agent never had the option, split included; and a pre-release of a later
+    // version may be cut before the retirement, so it is not trusted to send split.
+    expect(await gmiMemoryLayoutProblem(builds, { layout: 'split', installed: '0.21.6' })).toContain('does not take');
+    expect(await gmiMemoryLayoutProblem(builds, { layout: 'split', installed: '0.22.0-dev.0' })).toContain('does not take');
+    expect(await gmiMemoryLayoutProblem(builds, { layout: 'split', installed: 'unknown' })).toContain('does not take');
+    expect(closed).toBe(8);
+    // A release that refuses the option where no cognitive memory runs takes every layout, whatever its version.
+    const refuses = () => {
+      throw Object.assign(new Error('agent(): memory.recall.layout needs cognitive memory'), { option: 'layout' });
+    };
+    expect(await gmiMemoryLayoutProblem(refuses, { layout: 'records', installed: '0.23.1' })).toBeNull();
   });
 
   it('reads any other failure as a problem that says so', async () => {

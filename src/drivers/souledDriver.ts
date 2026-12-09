@@ -10,7 +10,8 @@
  * - `gmi` (unset; the library's default): `souledAgent({ runtime: 'gmi' })` with cognitive memory off. The same
  *   provider files and recalls; the GMI runtime sends its block as a user-role message before the turn's.
  * - `gmi-memory`: `souledAgent({ runtime: 'gmi', memory })` with cognitive memory on, embedding through the run's
- *   embedder. The soul's mind files each side in the same store and recalls what it filed.
+ *   embedder. The soul's mind files each side in the same store and recalls what it filed. `--budget` sets
+ *   `memory.recall.budget.totalTokens` and `--gmi-memory-layout` sets `memory.recall.layout`, as under `--driver gmi`.
  *
  * Every mode names its runtime, so a release that moves `souledAgent()`'s default does not move a row. The wiki is
  * never compiled (`compile: false`): close() makes no model call. The haystack is filed through the agent's session as
@@ -23,12 +24,12 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { BenchCase, BenchContext, CaseRun } from '../core/IBenchmark.js';
 import { SetupFaultError } from '../core/setupFault.js';
-import { souledAgentosProblem, souledModeOf, type SouledMode } from './agentMemory.js';
+import { souledAgentosProblem, souledModeOf, souledRecallOf, type SouledMode } from './agentMemory.js';
 import { questionMemoryReplay } from './cognitiveSeat.js';
 import type { agent } from '@framers/agentos/api/agent';
-import { COGNITIVE_MAX_STEPS, GMI_DRIVER_INSTRUCTIONS, SOULED_DRIVER_VERSION } from './constants.js';
+import { COGNITIVE_MAX_STEPS, SOULED_DRIVER_VERSION } from './constants.js';
 import { gmiRecallStages } from './evidence.js';
-import { gmiMemoryOption, runDriverCase, type DriverAgent } from './gmiDriver.js';
+import { driverAgentOptions, gmiMemoryOption, runDriverCase, type DriverAgent, type DriverAgentOptions, type DriverCaseSpec } from './gmiDriver.js';
 
 /** The runtime each mode names. */
 export const SOULED_RUNTIME: Readonly<Record<SouledMode, 'legacy' | 'gmi'>> = {
@@ -57,22 +58,38 @@ export function soulLoadFault(built: unknown): SetupFaultError | null {
  */
 export type SouledCandidates = 'memoryRecall' | 'not resolved';
 
+/** The recall settings a `gmi-memory` row hands the soul's cognitive memory (agentMemory.ts, where the cache key reads them too). */
+export { souledRecallOf };
+
 export async function runSouledCase(c: BenchCase, ctx: BenchContext): Promise<CaseRun> {
+  return runDriverCase(c, ctx, souledCaseSpec(c, ctx));
+}
+
+/**
+ * The souled driver's case spec: `souledAgent()` over a workspace soul of the case's own. `o` sets the SOUL.md body,
+ * the model id and the output cap for a caller other than LongMemEval ({@link DriverAgentOptions}).
+ */
+export function souledCaseSpec(_c: BenchCase, ctx: BenchContext, o: DriverAgentOptions = {}): DriverCaseSpec {
   const mode = souledModeOf(ctx.config);
+  const { instructions, ...agentOptions } = driverAgentOptions(ctx, o);
   const runtime = SOULED_RUNTIME[mode];
   const memoryOn = mode === 'gmi-memory';
   // The memory option, read before the case takes a key: a refused embedder fails the case before anything is sent.
   // A release older than the souledAgent() the driver was written against is refused before anything is made.
   const releaseProblem = souledAgentosProblem();
   if (releaseProblem) throw new Error(`--driver souled: ${releaseProblem}`);
-  const memory = memoryOn ? gmiMemoryOption({ embedderModel: ctx.config.embedderModel }, undefined, '--driver souled') : undefined;
+  // The run's recall budget and layout reach the soul's cognitive memory; the soul keeps its own store, so the store,
+  // the retrieval mode and the reranker are never passed (the CLI and the runner refuse them under this driver).
+  const memory = memoryOn
+    ? gmiMemoryOption({ embedderModel: ctx.config.embedderModel, gmiRecall: souledRecallOf(ctx.config) }, undefined, '--driver souled')
+    : undefined;
   type Hook = NonNullable<Parameters<typeof agent>[0]['onBeforeGeneration']>;
   const replay = ctx.config.gmiResendMemory ? questionMemoryReplay<Parameters<Hook>[0]['messages'][number]>() : undefined;
   if (replay && !memoryOn) throw new SetupFaultError('--gmi-resend-memory requires --souled-mode gmi-memory');
   let workspace: string | undefined;
   let candidates: SouledCandidates = 'not resolved';
 
-  return runDriverCase(c, ctx, {
+  return {
     driver: 'souled',
     driverVersion: SOULED_DRIVER_VERSION,
     // A souled agent's session passes a turn's time on: the soul's provider files each side at it and recalls at it.
@@ -87,14 +104,14 @@ export async function runSouledCase(c: BenchCase, ctx: BenchContext): Promise<Ca
       // One workspace a case, one user, one store: nothing one case files is in scope for another.
       const folder = await fs.mkdtemp(path.join(ctx.scratchDir, 'souled-'));
       workspace = folder;
-      await fs.writeFile(path.join(folder, 'SOUL.md'), `${GMI_DRIVER_INSTRUCTIONS}\n`, 'utf8');
+      await fs.writeFile(path.join(folder, 'SOUL.md'), `${instructions}\n`, 'utf8');
       const { souledAgent } = await import('@framers/agentos/api/souledAgent');
       let built: Awaited<ReturnType<typeof souledAgent>>;
       try {
         built = await souledAgent({
           name: 'bench-reader',
           provider: 'openai',
-          model: ctx.config.reader,
+          ...agentOptions,
           apiKey: key,
           baseUrl,
           fallbackProviders: [],
@@ -142,5 +159,5 @@ export async function runSouledCase(c: BenchCase, ctx: BenchContext): Promise<Ca
     done: async () => {
       if (workspace) await fs.rm(workspace, { recursive: true, force: true });
     },
-  });
+  };
 }

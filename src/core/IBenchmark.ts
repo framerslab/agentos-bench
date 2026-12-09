@@ -346,7 +346,10 @@ export interface RunConfig {
   spendStop?: number;
 
   /**
-   * `driver: 'gmi'` only: the agent's recall settings. A field left unset
+   * `driver: 'gmi'`: the agent's recall settings. `driver: 'souled'` with
+   * `souledMode: 'gmi-memory'`: `budgetTokens` and `layout` alone, handed to
+   * the soul's cognitive memory (the soul keeps its own store, so `store`,
+   * `retrieval` and `rerank` are refused). A field left unset
    * takes the library's default. `budgetTokens` is
    * `memory.recall.budget.totalTokens`; `store` keeps memory in the process
    * (`memory`, the default) or in one SQLite file per case under the run's

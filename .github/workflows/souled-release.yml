@@ -1,0 +1,75 @@
+name: Souled driver on a named release
+
+# Runs the souled driver's recall budget and layout tests against a named @framers/agentos release, beside the
+# lockfile's: whether a souled agent's memory block obeys --budget is the library's behaviour, and it can differ
+# between releases. A pull request that changes the code those tests drive (the souled driver, the memory option and
+# layout check it shares with --driver gmi, the CLI, the runner) or the dependency manifests runs it on the default
+# release; a dispatch names any release. The lockfile is never committed from here.
+#
+#   gh workflow run souled-release.yml -R framerslab/agentos-bench --ref <branch> -f agentos=<x.y.z>
+
+on:
+  workflow_dispatch:
+    inputs:
+      agentos:
+        description: 'The @framers/agentos release to install (x.y.z)'
+        required: true
+        default: '0.23.1'
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - src/drivers/souledDriver.ts
+      - src/drivers/agentMemory.ts
+      - src/drivers/gmiDriver.ts
+      - src/drivers/recall.ts
+      - src/drivers/constants.ts
+      - src/cli.ts
+      - src/core/BenchmarkRunner.ts
+      - tests/souledDriver.spec.ts
+      - package.json
+      - pnpm-lock.yaml
+      - .github/workflows/souled-release.yml
+
+concurrency:
+  group: souled-release-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  budget:
+    name: Souled budget and layout on the named release
+    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      AGENTOS: ${{ inputs.agentos || '0.23.1' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - name: Install the lockfile, then the named release
+        run: |
+          set -euo pipefail
+          printf '%s' "$AGENTOS" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::agentos must be x.y.z, got '$AGENTOS'"; exit 1; }
+          pnpm install --frozen-lockfile
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.devDependencies["@framers/agentos"] = process.env.AGENTOS;
+            fs.writeFileSync("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+          '
+          pnpm install --no-frozen-lockfile
+          version=$(node -p 'require("@framers/agentos/package.json").version')
+          [ "$version" = "$AGENTOS" ] || { echo "::error::@framers/agentos $version is installed, not $AGENTOS"; exit 1; }
+          echo "@framers/agentos $version"
+      - name: The souled recall budget and layout tests
+        run: pnpm exec vitest run tests/souledDriver.spec.ts -t "a souled recall budget and layout"

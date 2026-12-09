@@ -53,6 +53,7 @@ import type { IEmbeddingManager } from '@framers/agentos/core/embeddings/IEmbedd
 import type { MemoryRetrievalProfile } from '@framers/agentos';
 import { SessionSummarizer } from '@framers/agentos/memory';
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamProblem } from './drivers/upstream.js';
+import { registerPersonaCommands } from './benchmarks/persona/cli.js';
 import { gmiMemoryLayoutProblem, parseGmiMemoryLayout, parseGmiRecallMode, parseGmiRerank, type GmiMemoryLayout, type GmiRerank } from './drivers/recall.js';
 import { readCaseIds } from './core/caseIds.js';
 import { isDatedSnapshot } from './core/snapshots.js';
@@ -61,6 +62,18 @@ import { parseTurnDates, turnDatesAgentosProblem, turnDatesOf, type TurnDatesMod
 import { TURN_DATES_AGENTOS_VERSION } from './drivers/constants.js';
 import { parseMemoryFraming, type MemoryFraming } from './drivers/memoryFraming.js';
 import { agentMemoryControlProblem } from './core/BenchmarkRunner.js';
+
+/** The recall options a souled agent's cognitive memory takes (`--souled-mode gmi-memory`), by attribute name. */
+const SOULED_RECALL_OPTIONS: ReadonlySet<string> = new Set(['budget', 'gmiMemoryLayout']);
+
+/** Each cognitive-memory recall option's flag, by attribute name, for the refusals that name them. */
+const RECALL_FLAGS: Readonly<Record<string, string>> = {
+  budget: '--budget',
+  gmiStore: '--gmi-store',
+  recall: '--recall',
+  rerank: '--rerank',
+  gmiMemoryLayout: '--gmi-memory-layout',
+};
 
 /**
  * The `run` options that act under `--driver gmi`, by commander attribute name: the driver's own, the models, the
@@ -913,8 +926,8 @@ export function buildCli(): Command {
     )
     .option(
       '--budget <tokens>',
-      'With --driver gmi: memory.recall.budget.totalTokens, the whole memory block a turn sends (>= 1). Unset: the library default.',
-      parsePositiveInteger
+      'With --driver gmi, or --driver souled --souled-mode gmi-memory: memory.recall.budget.totalTokens, the whole memory block a turn sends (>= 1, in digits). Unset: the library default.',
+      strictPositiveInteger('--budget')
     )
     .option(
       '--gmi-store <kind>',
@@ -933,7 +946,7 @@ export function buildCli(): Command {
     )
     .option(
       '--gmi-memory-layout <layout>',
-      "With --driver gmi: memory.recall.layout, where the agent's request puts its memory block: 'note' (in the question's message), 'split' (that note as a message of its own), 'records' (between <memory> tags in a message of its own) or 'records-dated' (records, each recall section oldest first). Needs an installed @framers/agentos that takes the option. Unset: not passed, the library default.",
+      "With --driver gmi, or --driver souled --souled-mode gmi-memory: memory.recall.layout, where the agent's request puts its memory block: 'note' (in the question's message), 'split' (that note as a message of its own), 'records' (between <memory> tags in a message of its own) or 'records-dated' (records, each recall section oldest first). Needs an installed @framers/agentos that takes the option; from 0.22.0 the library sends every turn's memory as 'split' and takes only that. Unset: not passed, the library default.",
       parseGmiMemoryLayout
     )
     .option(
@@ -1274,7 +1287,21 @@ export function buildCli(): Command {
           return refuse('--souled-mode picks a souled agent\'s row: it takes effect only with --driver souled');
         }
         const recallSet = ['budget', 'gmiStore', 'recall', 'rerank', 'gmiMemoryLayout'].filter((name) => opts[name] !== undefined);
-        if (recallSet.length > 0 && !(driver === 'gmi' && agentMemory === 'on')) {
+        if (driver === 'souled') {
+          // A souled agent's cognitive memory runs over the soul's own store: its budget and its layout are settings of
+          // that memory, under --souled-mode gmi-memory alone; the store, the retrieval mode and the reranker are not.
+          const notSouled = recallSet.filter((name) => !SOULED_RECALL_OPTIONS.has(name));
+          if (notSouled.length > 0) {
+            return refuse(
+              `${notSouled.map((name) => RECALL_FLAGS[name]).join(', ')}: the soul keeps its own store, so only --budget and --gmi-memory-layout set a souled agent's recall`
+            );
+          }
+          if (recallSet.length > 0 && opts.souledMode !== 'gmi-memory') {
+            return refuse(
+              `${recallSet.map((name) => RECALL_FLAGS[name]).join(', ')}: --budget and --gmi-memory-layout set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`
+            );
+          }
+        } else if (recallSet.length > 0 && !(driver === 'gmi' && agentMemory === 'on')) {
           return refuse(
             `--budget, --gmi-store, --recall, --rerank and --gmi-memory-layout set cognitive memory's recall, which only --driver gmi with memory on has`
           );
@@ -1295,9 +1322,10 @@ export function buildCli(): Command {
         // An older @framers/agentos drops a turn's time without a word: a dated mode on it would record undated answers.
         const datesProblem = turnDatesAgentosProblem(turnDatesOf({ turnDates: opts.turnDates as TurnDatesMode | undefined }));
         if (datesProblem) return refuse(datesProblem);
-        // A release without memory.recall.layout would drop it without a word: asked of the library before anything runs.
+        // A release without memory.recall.layout would drop it without a word, and one that retired it sends every turn's
+        // memory as split does: asked of the library before anything runs.
         if (opts.gmiMemoryLayout !== undefined) {
-          const layoutProblem = await gmiMemoryLayoutProblem();
+          const layoutProblem = await gmiMemoryLayoutProblem(undefined, { layout: opts.gmiMemoryLayout as GmiMemoryLayout });
           if (layoutProblem) return refuse(layoutProblem);
         }
         if (opts.rerank !== undefined) {
@@ -1509,7 +1537,14 @@ export function buildCli(): Command {
                 ...(gmiRerank !== undefined ? { rerank: gmiRerank } : {}),
                 ...(opts.gmiMemoryLayout ? { layout: opts.gmiMemoryLayout as GmiMemoryLayout } : {}),
               }
-            : undefined,
+            : // A souled gmi-memory row's budget and layout (refused above under any other souled mode); a souled row
+              // that sets neither keeps no recall settings, as it always has.
+              opts.driver === 'souled' && (typeof opts.budget === 'number' || opts.gmiMemoryLayout)
+              ? {
+                  ...(typeof opts.budget === 'number' ? { budgetTokens: opts.budget } : {}),
+                  ...(opts.gmiMemoryLayout ? { layout: opts.gmiMemoryLayout as GmiMemoryLayout } : {}),
+                }
+              : undefined,
         gmiUpstream: opts.driver ? gmiUpstreamEndpoint() : undefined,
         caseIdsFile: opts.caseIds as string | undefined,
         readerSnapshot: opts.readerSnapshot as string | undefined,
@@ -2026,6 +2061,8 @@ export function buildCli(): Command {
        
       console.log(`Wrote ${outPath}`);
     });
+
+  registerPersonaCommands(program);
 
   return program;
 }

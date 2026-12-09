@@ -70,34 +70,56 @@ export function parseGmiMemoryLayout(value: string): GmiMemoryLayout {
 /** Builds an agent from options, as `agent()` of `@framers/agentos` does. */
 type AgentBuild = (options: unknown) => unknown;
 
+/** What the layout probe is told: the layout the run asks for, and the installed release (read from its manifest). */
+export interface GmiMemoryLayoutAsk {
+  /** The layout the run sets; unset reads as a layout other than `split`. */
+  layout?: GmiMemoryLayout;
+  /** The installed `@framers/agentos` version; `AGENTOS_VERSION` when omitted. */
+  installed?: string;
+}
+
 /**
- * Why the installed `@framers/agentos` cannot run `--gmi-memory-layout`, or null when it takes the option. Asked of the
- * library itself, never read from a version number: an agent is built on the default runtime with
- * `memory.recall.layout: 'note'`, where no cognitive memory runs. A release that has the option refuses it there,
- * naming the field (`option: 'layout'`); a release without it builds the agent and would drop the setting without a
- * word, so every row of the run would be the library's default under another name. Nothing is sent: the agent is built
- * and closed, never asked.
+ * Why the installed `@framers/agentos` cannot run `--gmi-memory-layout <layout>`, or null when it runs it. Asked of the
+ * library itself first: an agent is built on the default runtime with `memory.recall.layout: 'note'`, where no
+ * cognitive memory runs. A release that has the option refuses it there, naming the field (`option: 'layout'`), and
+ * runs every layout. A release that builds the agent either never had the option or has retired it, and the library
+ * gives the two the same answer, so the installed version tells them apart: from `SPLIT_ONLY_AGENTOS_VERSION` (0.22.0)
+ * the library sends every turn's memory as `split` does and ignores the key, so `split` runs as asked and any other
+ * layout would run as `split` under another name; before it, every layout would be dropped without a word and every
+ * row would be the library's default under another name. Nothing is sent: the agent is built and closed, never asked.
  *
  * @param build - The agent factory to ask; the installed library's `agent()` when omitted.
+ * @param ask - The layout the run asks for and the installed release.
  */
-export async function gmiMemoryLayoutProblem(build?: AgentBuild): Promise<string | null> {
+export async function gmiMemoryLayoutProblem(build?: AgentBuild, ask: GmiMemoryLayoutAsk = {}): Promise<string | null> {
   const make: AgentBuild = build ?? ((await import('@framers/agentos/api/agent')).agent as unknown as AgentBuild);
-  const { AGENTOS_VERSION } = await import('./constants.js');
+  const { AGENTOS_VERSION, SPLIT_ONLY_AGENTOS_VERSION } = await import('./constants.js');
+  const { atLeastRelease } = await import('./turnDates.js');
+  const installed = ask.installed ?? AGENTOS_VERSION;
   let built: unknown;
   try {
     built = make({ provider: 'openai', model: 'layout-probe', apiKey: 'layout-probe', memory: { recall: { layout: 'note' } } });
   } catch (error) {
     if ((error as { option?: unknown } | null)?.option === 'layout') return null;
     const message = error instanceof Error ? error.message : String(error);
-    return `asking the installed @framers/agentos ${AGENTOS_VERSION} whether it takes memory.recall.layout failed: ${message}`;
+    return `asking the installed @framers/agentos ${installed} whether it takes memory.recall.layout failed: ${message}`;
   }
   try {
     await (built as { close?: () => unknown } | null)?.close?.();
   } catch {
     // The probe sent nothing; a failed close leaves nothing to report.
   }
+  if (atLeastRelease(installed, SPLIT_ONLY_AGENTOS_VERSION)) {
+    if (ask.layout === 'split') return null;
+    return (
+      `the installed @framers/agentos ${installed} ignores memory.recall.layout and sends every turn's memory as ` +
+      `--gmi-memory-layout split does (a user message of its own before the question), so ` +
+      `${ask.layout === undefined ? 'another layout' : `'${ask.layout}'`} would run as split under another name. ` +
+      `Use --gmi-memory-layout split, or install a release before ${SPLIT_ONLY_AGENTOS_VERSION}, which takes every layout`
+    );
+  }
   return (
-    `the installed @framers/agentos ${AGENTOS_VERSION} does not take memory.recall.layout: it builds an agent with the ` +
+    `the installed @framers/agentos ${installed} does not take memory.recall.layout: it builds an agent with the ` +
     'option set where no cognitive memory runs, which a release with the option refuses, so it would drop the layout ' +
     'without a word. Install a release that has it'
   );
