@@ -17,12 +17,14 @@ export interface StubChat {
 }
 
 /**
- * How the stub answers a chat request beyond its text: the `model` its response names (unset: the requested id, as
- * OpenAI echoes a snapshot; `null`: no `model` field at all) and an HTTP error status with OpenAI's error body.
+ * How the stub answers a chat or embeddings request beyond its default text/word-hash behavior: the `model` its
+ * response names (unset: the requested id, as OpenAI echoes a snapshot; `null`: no `model` field at all), an HTTP
+ * error status with OpenAI's error body, and an optional `embed` override for deterministic vector geometry in tests.
  */
 export interface StubChatOptions {
   model?: (chat: StubChat) => string | null | undefined;
   error?: (chat: StubChat) => { status: number; code: string; message: string } | undefined;
+  embed?: (text: string) => number[];
 }
 
 export interface OpenAiStub {
@@ -82,12 +84,20 @@ export async function startOpenAiStub(
       if (route.endsWith('/embeddings')) {
         stub.embeddingCalls += 1;
         const inputs: string[] = Array.isArray(body.input) ? body.input : [body.input];
+        let data: Array<{ object: 'embedding'; index: number; embedding: number[] }>;
+        try {
+          data = inputs.map((t, index) => ({ object: 'embedding', index, embedding: (options.embed ?? embed)(String(t)) }));
+        } catch {
+          res.writeHead(500, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'embed error', type: 'stub_error', code: 'embed_error' } }));
+          return;
+        }
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(
           JSON.stringify({
             object: 'list',
             model: body.model,
-            data: inputs.map((t, index) => ({ object: 'embedding', index, embedding: embed(String(t)) })),
+            data,
             usage: { prompt_tokens: 1, total_tokens: 1 },
           }),
         );

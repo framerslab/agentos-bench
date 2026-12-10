@@ -722,13 +722,21 @@ describe('the souled-agent driver', () => {
         expect(path.basename(hybrid.value.file)).toMatch(/--souled-gmi-memory-recall-hybrid\.json$/);
         expect(hybrid.chat).toHaveLength(1);
         expect(JSON.stringify(hybrid.chat[0]!.body.messages)).toContain('oat flat white');
-        const recallRecord = runHybrid.cases[0].metadata.memoryRecall;
+        const recallRecord = runHybrid.cases[0].metadata.memoryRecall as {
+          retrieval: string;
+          lexicalBackend: string;
+          legs: Array<{ leg: string; ran: boolean; candidates: number }>;
+          candidates: Array<{ id: string; ranks?: { dense?: number; exact_words?: number; recency?: number } }>;
+        };
         expect(runHybrid.cases[0].metadata.gmiRecall).toEqual({ retrieval: 'hybrid' });
         expect(recallRecord.retrieval).toBe('hybrid');
         expect(['fts5', 'fts4']).toContain(recallRecord.lexicalBackend);
         for (const leg of ['dense', 'exact_words', 'recency']) {
-          expect(recallRecord.legs.find((l: { leg: string }) => l.leg === leg), leg).toMatchObject({ ran: true });
+          expect(recallRecord.legs.find((l) => l.leg === leg), leg).toMatchObject({ ran: true });
         }
+        const exactLeg = recallRecord.legs.find((l) => l.leg === 'exact_words');
+        expect(exactLeg?.candidates).toBeGreaterThan(0);
+        expect(recallRecord.candidates.some((c) => c.ranks?.exact_words !== undefined)).toBe(true);
 
         const runnerData = path.join(tmp, 'runner-hybrid-data');
         await fs.mkdir(path.join(runnerData, 'longmemeval'), { recursive: true });
@@ -740,6 +748,15 @@ describe('the souled-agent driver', () => {
           ),
         });
         const runner = new BenchmarkRunner({ dataDir: runnerData, resultsDir: path.join(resultsDir, 'runner-hybrid'), judge });
+        // Pass an inherited stateful prototype getter to confirm single-read materialization reaches execution and disk.
+        let getterReads = 0;
+        class InheritedHybridRecall {
+          get retrieval(): 'hybrid' | 'dense' {
+            getterReads += 1;
+            return getterReads === 1 ? 'hybrid' : 'dense';
+          }
+        }
+        const inherited = new InheritedHybridRecall();
         const viaRunner = await during(() =>
           runner.run(new LongMemEvalS({ reader: new MockReader('gpt-4o-mini'), variant: 's' }), {
             reader: 'gpt-4o-mini',
@@ -750,15 +767,132 @@ describe('the souled-agent driver', () => {
             souledMode: 'gmi-memory',
             embedderModel: 'text-embedding-3-small',
             keepPrompts: true,
-            gmiRecall: { retrieval: 'hybrid' },
+            gmiRecall: inherited as RunConfig['gmiRecall'],
           } as RunConfig),
         );
+        expect(getterReads).toBe(1);
         expect(viaRunner.value.cases.map((c) => c.error)).toEqual([undefined]);
+        expect(viaRunner.value.config.gmiRecall).toEqual({ retrieval: 'hybrid' });
         expect(viaRunner.chat).toHaveLength(1);
-        const runnerRecall = (viaRunner.value.cases[0]!.metadata as { memoryRecall: { retrieval: string; lexicalBackend: string; legs: Array<{ leg: string; ran: boolean }> } }).memoryRecall;
+        const runnerRecall = (
+          viaRunner.value.cases[0]!.metadata as {
+            memoryRecall: {
+              retrieval: string;
+              lexicalBackend: string;
+              legs: Array<{ leg: string; ran: boolean; candidates: number }>;
+              candidates: Array<{ id: string; ranks?: { exact_words?: number } }>;
+            };
+          }
+        ).memoryRecall;
         expect(runnerRecall.retrieval).toBe('hybrid');
         expect(['fts5', 'fts4']).toContain(runnerRecall.lexicalBackend);
         expect(runnerRecall.legs.find((l) => l.leg === 'exact_words')).toMatchObject({ ran: true });
+        expect(runnerRecall.legs.find((l) => l.leg === 'exact_words')?.candidates).toBeGreaterThan(0);
+        expect(runnerRecall.candidates.some((c) => c.ranks?.exact_words !== undefined)).toBe(true);
+        const savedRunnerFiles = await fs.readdir(path.join(resultsDir, 'runner-hybrid', 'runs'));
+        expect(savedRunnerFiles).toHaveLength(1);
+        const savedRunnerRun = JSON.parse(
+          await fs.readFile(path.join(resultsDir, 'runner-hybrid', 'runs', savedRunnerFiles[0]!), 'utf8'),
+        );
+        expect(savedRunnerRun.config.gmiRecall).toEqual({ retrieval: 'hybrid' });
+      },
+      TIMEOUT,
+    );
+
+    it(
+      '--recall hybrid rescues a lexical-only turn via FTS when embeddings are orthogonal and dense/recency exclude it',
+      async () => {
+        const dim = 1536;
+        const axis = (i: number) => {
+          const v = new Array<number>(dim).fill(0);
+          v[i] = 1;
+          return v;
+        };
+        // File 35 filler sessions (70 traces > hybrid's dense overFetch cap of 60 and recency cap of 10), using dates
+        // strictly in Aug/Sep 2025 days 10..29 (zero overlap with question_date '2026-04-05' tokens '2026','04','05').
+        // Place the target after 25 earlier fillers (so dense top-20 fillers 100..109 have no 1-hop temporal graph
+        // edge to it) with oldest timestamp '2025-07-10' (outside recency top-10) and orthogonal axis 1 (outside dense).
+        const fillerBefore = 25;
+        const fillerAfter = 10;
+        const fillerSession = (idx: number) => [
+          {
+            role: 'user',
+            content: `Filler session ${100 + idx}: routine weekly notes covering schedules, errands, weather, groceries, and travel logistics batch ${100 + idx}.`,
+          },
+          {
+            role: 'assistant',
+            content: `Noted routine weekly log ${100 + idx} covering schedules, errands, weather, groceries, and travel logistics.`,
+          },
+        ];
+        // Safe dates with day in 10..29 (never '04' or '05') and months 08/09 in 2025 (never '2026').
+        const fillerDates: string[] = [
+          ...Array.from({ length: 20 }, (_, i) => `2025-08-${String(10 + i).padStart(2, '0')}`),
+          ...Array.from({ length: 15 }, (_, i) => `2025-09-${String(10 + i).padStart(2, '0')}`),
+        ];
+        const targetSession = [
+          { role: 'user', content: 'The HAMT optimization raised framerate by 20 percent in our latest profile.' },
+          { role: 'assistant', content: 'Recorded the 20 percent HAMT framerate improvement.' },
+        ];
+        const lexicalCase = {
+          question_id: 'lexical-rescue',
+          question_type: 'single-session-user',
+          question: 'Do you remember how much the HAMT optimization raised framerate?',
+          answer: '20 percent',
+          question_date: '2026-04-05',
+          answer_session_ids: ['s-hamt'],
+          haystack_sessions: [
+            ...Array.from({ length: fillerBefore }, (_, i) => fillerSession(i)),
+            targetSession,
+            ...Array.from({ length: fillerAfter }, (_, i) => fillerSession(fillerBefore + i)),
+          ],
+          haystack_dates: [
+            ...fillerDates.slice(0, fillerBefore),
+            '2025-07-10',
+            ...fillerDates.slice(fillerBefore, fillerBefore + fillerAfter),
+          ],
+          haystack_session_ids: [
+            ...Array.from({ length: fillerBefore }, (_, i) => `s-fill-${100 + i}`),
+            's-hamt',
+            ...Array.from({ length: fillerAfter }, (_, i) => `s-fill-${100 + fillerBefore + i}`),
+          ],
+        };
+        await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify([lexicalCase]));
+        await stub.close();
+        stub = await startOpenAiStub(
+          (chat) => (JSON.stringify(chat.body.messages).includes('20 percent') ? '20 percent.' : 'I do not know.'),
+          {
+            // Target memory sits on axis 1 (orthogonal to axis 0), while query + all 70 fillers share axis 0 (cosine 1.0).
+            embed: (text) => (text.includes('20 percent') ? axis(1) : axis(0)),
+          },
+        );
+        process.env.OPENAI_BASE_URL = stub.url;
+
+        const dense = await during(() => row('lexical-dense', ...souledMemory, '--budget', '2000', '--recall', 'dense'));
+        const hybrid = await during(() => row('lexical-hybrid', ...souledMemory, '--budget', '2000', '--recall', 'hybrid'));
+        expect(dense.chat).toHaveLength(1);
+        expect(hybrid.chat).toHaveLength(1);
+        const denseSent = JSON.stringify(dense.chat[0]!.body.messages);
+        const hybridSent = JSON.stringify(hybrid.chat[0]!.body.messages);
+        expect(denseSent).not.toContain('20 percent');
+        expect(hybridSent).toContain('20 percent');
+        const hybridRecall = hybrid.value.run.cases[0].metadata.memoryRecall as {
+          lexicalBackend: string;
+          legs: Array<{ leg: string; ran: boolean; candidates: number }>;
+          candidates: Array<{
+            id: string;
+            ranks?: { dense?: number; exact_words?: number; recency?: number };
+            reserve?: boolean;
+            outcome?: string;
+          }>;
+        };
+        expect(['fts5', 'fts4']).toContain(hybridRecall.lexicalBackend);
+        expect(hybridRecall.legs.find((l) => l.leg === 'exact_words')?.candidates).toBe(2);
+        // Prove the rescued candidate came strictly from exact_words (absent from both dense and recency legs) and was included.
+        const ftsOnly = hybridRecall.candidates.filter(
+          (c) => c.ranks?.exact_words !== undefined && c.ranks?.dense === undefined && c.ranks?.recency === undefined,
+        );
+        expect(ftsOnly.length).toBeGreaterThan(0);
+        expect(ftsOnly.some((c) => c.reserve === true && c.outcome === 'included')).toBe(true);
       },
       TIMEOUT,
     );
@@ -830,6 +964,36 @@ describe('the souled-agent driver', () => {
           String(retrieval),
         ).rejects.toThrow(/gmiRecall\.retrieval must be 'dense' \| 'hybrid'/);
       }
+      for (const badRecall of [null, 123, 1n, Symbol('bad'), true, 'hybrid', ['hybrid']]) {
+        await expect(
+          attempt({ souledMode: 'gmi-memory', gmiRecall: badRecall as unknown as RunConfig['gmiRecall'] }),
+          String(badRecall),
+        ).rejects.toThrow(/gmiRecall must be an object/);
+      }
+      // Own enumerable __proto__ key and symbol keys must not bypass allowlist validation.
+      const protoPayload = JSON.parse('{"__proto__":{"layout":"split"},"retrieval":"hybrid"}');
+      await expect(attempt({ souledMode: 'gmi-memory', gmiRecall: protoPayload })).rejects.toThrow(/gmiRecall\.__proto__/);
+      await expect(
+        attempt({ souledMode: 'gmi-memory', gmiRecall: { [Symbol('store')]: 'sqlite' } as unknown as RunConfig['gmiRecall'] }),
+      ).rejects.toThrow(/gmiRecall\.Symbol\(store\)/);
+      // Bogus layout rejected at preflight before scratch allocation.
+      await expect(
+        attempt({ souledMode: 'gmi-memory', gmiRecall: { layout: 'bogus' as unknown as 'split' } }),
+      ).rejects.toThrow(/gmiRecall\.layout must be/);
+      // Inherited/non-enumerable settings on the config itself remain enforced when gmiRecall is snapshotted.
+      const inheritedResend = Object.assign(Object.create({ gmiResendMemory: true }), {
+        reader: 'gpt-4o-mini',
+        memoryMode: 'full-cognitive',
+        replayMode: 'observe',
+        concurrency: 1,
+        driver: 'souled',
+        souledMode: 'gmi',
+        embedderModel: 'text-embedding-3-small',
+        gmiRecall: {},
+      }) as RunConfig;
+      await expect(
+        runner.run(new LongMemEvalS({ reader: new MockReader('gpt-4o-mini'), variant: 's' }), inheritedResend),
+      ).rejects.toThrow(/--gmi-resend-memory/);
       // Inherited/non-enumerable getters exposing recall settings must not slip past validation under keyword modes.
       class InheritedRecall {
         get retrieval(): 'hybrid' {
@@ -845,6 +1009,43 @@ describe('the souled-agent driver', () => {
       expect(stub.chat).toHaveLength(0);
       expect(existsSync(path.join(resultsDir, 'runner-refused', 'runs'))).toBe(false);
     });
+
+    it('reads an outer gmiRecall getter once and drops an empty gmiRecall object on keyword souled modes', async () => {
+      const judge = new LongMemEvalJudge({
+        reader: new MockReader('gpt-4o').on(
+          () => true,
+          () => ({ text: 'yes', tokensIn: 0, tokensOut: 1, model: 'gpt-4o', latencyMs: 0 }),
+        ),
+      });
+      const outDir = path.join(resultsDir, 'runner-empty-recall');
+      const runner = new BenchmarkRunner({ dataDir, resultsDir: outDir, judge });
+      let outerReads = 0;
+      const cfg = {
+        reader: 'gpt-4o-mini',
+        memoryMode: 'full-cognitive',
+        replayMode: 'observe',
+        concurrency: 1,
+        driver: 'souled',
+        souledMode: 'gmi',
+        embedderModel: 'text-embedding-3-small',
+      } as RunConfig;
+      Object.defineProperty(cfg, 'gmiRecall', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          outerReads += 1;
+          return outerReads === 1 ? {} : { retrieval: 'hybrid' };
+        },
+      });
+      const res = await runner.run(new LongMemEvalS({ reader: new MockReader('gpt-4o-mini'), variant: 's' }), cfg);
+      expect(outerReads).toBe(1);
+      expect(res.cases.map((c) => c.error)).toEqual([undefined]);
+      expect(res.config.gmiRecall).toBeUndefined();
+      const files = await fs.readdir(path.join(outDir, 'runs'));
+      expect(files).toHaveLength(1);
+      const persisted = JSON.parse(await fs.readFile(path.join(outDir, 'runs', files[0]!), 'utf8'));
+      expect(persisted.config.gmiRecall).toBeUndefined();
+    }, TIMEOUT);
 
     it('hands the soul only the budget, layout and retrieval mode, and labels and keys each combination apart', () => {
       expect(
