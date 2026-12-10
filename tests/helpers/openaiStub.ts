@@ -87,19 +87,9 @@ export async function startOpenAiStub(
         let data: Array<{ object: 'embedding'; index: number; embedding: number[] }>;
         try {
           data = inputs.map((t, index) => ({ object: 'embedding', index, embedding: (options.embed ?? embed)(String(t)) }));
-        } catch (error: unknown) {
-          let message = 'embed error';
-          if (error instanceof Error) {
-            message = error.message;
-          } else {
-            try {
-              message = String(error);
-            } catch {
-              message = 'embed error';
-            }
-          }
+        } catch {
           res.writeHead(500, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ error: { message, type: 'stub_error', code: 'embed_error' } }));
+          res.end(JSON.stringify({ error: { message: 'embed error', type: 'stub_error', code: 'embed_error' } }));
           return;
         }
         res.writeHead(200, { 'content-type': 'application/json' });
