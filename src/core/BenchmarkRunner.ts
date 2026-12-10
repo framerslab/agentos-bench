@@ -1354,8 +1354,13 @@ export class BenchmarkRunner {
     const cache = new Cache(path.join(this.opts.dataDir, 'cache'));
     const costTracker = new CostTracker();
 
+    const materializedConfig =
+      config.driver === 'souled' && config.gmiRecall !== undefined
+        ? { ...config, gmiRecall: souledRecallOf(config) }
+        : config;
+
     const ctx: BenchContext = {
-      config: resolveRunConfig(config),
+      config: resolveRunConfig(materializedConfig),
       judge: this.opts.judge,
       cache,
       costTracker,
@@ -1390,7 +1395,7 @@ export class BenchmarkRunner {
         // A driver run records its endpoint as the cache keyed it, in the form the CLI writes: the one it
         // names, or else the one OPENAI_BASE_URL gave when it started.
         config: redactSecretsFromConfig(
-          ctx.config.driver ? { ...config, gmiUpstream: ctx.config.gmiUpstream } : config,
+          ctx.config.driver ? { ...materializedConfig, gmiUpstream: ctx.config.gmiUpstream } : materializedConfig,
         ),
         startedAt,
         completedAt: new Date().toISOString(),
