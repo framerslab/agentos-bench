@@ -5,6 +5,7 @@
  * agent runtime.
  */
 import type { MemoryFraming } from './memoryFraming.js';
+import type { GmiRecallMode } from './recall.js';
 import { STORE_RECALL_LIMIT } from './storeProvider.js';
 import { AGENTOS_VERSION, SOULED_AGENTOS_VERSION } from './constants.js';
 import { atLeastRelease } from './turnDates.js';
@@ -78,24 +79,29 @@ export function souledModeOf(config: { souledMode?: SouledMode }): SouledMode {
   return config.souledMode ?? 'gmi';
 }
 
-/** The recall settings a souled row may set (`--budget`, `--gmi-memory-layout`). */
+/** The recall settings a souled row may set (`--budget`, `--gmi-memory-layout`, `--recall`). */
 export interface SouledRecall {
   budgetTokens?: number;
   layout?: string;
+  retrieval?: GmiRecallMode;
 }
 
 /**
- * The recall settings a `gmi-memory` row hands the soul's cognitive memory: the budget (`--budget`) and the layout
- * (`--gmi-memory-layout`), each only when the run sets it, in that order, and nothing else of the run's `gmiRecall`.
- * The case-run cache key reads a souled row's recall through it too, so a caller that lists the two in another order,
- * or sets one to undefined, gets the keys of the run the CLI makes with the same flags.
+ * The recall settings a `gmi-memory` row hands the soul's cognitive memory: the budget (`--budget`), the layout
+ * (`--gmi-memory-layout`) and the retrieval mode (`--recall`), each only when the run sets it, in that order, and
+ * nothing else of the run's `gmiRecall`. The case-run cache key reads a souled row's recall through it too, so a
+ * caller that lists them in another order, or sets one to undefined, gets the keys of the run the CLI makes with the
+ * same flags.
  */
-export function souledRecallOf<R extends SouledRecall>(config: { gmiRecall?: R }): Pick<R, 'budgetTokens' | 'layout'> {
+export function souledRecallOf<R extends SouledRecall>(
+  config: { gmiRecall?: R },
+): Pick<R, 'budgetTokens' | 'layout' | 'retrieval'> {
   const recall: SouledRecall = config.gmiRecall ?? {};
   return {
     ...(recall.budgetTokens !== undefined ? { budgetTokens: recall.budgetTokens } : {}),
     ...(recall.layout !== undefined ? { layout: recall.layout } : {}),
-  } as unknown as Pick<R, 'budgetTokens' | 'layout'>;
+    ...(recall.retrieval !== undefined ? { retrieval: recall.retrieval } : {}),
+  } as unknown as Pick<R, 'budgetTokens' | 'layout' | 'retrieval'>;
 }
 
 /** `--agent-memory <mode>`. */
@@ -118,8 +124,8 @@ export function agentMemoryOf(config: { driver?: DriverName; agentMemory?: Agent
  * `agent-on`, `agent-frozen`, `agent-gold`, `gmi-default`). The agent driver's controls a run
  * sets follow, in this order: `--store-recall-limit` (`-recall-limit-<n>`), `--agent-memory-budget`
  * (`-memory-budget-<tokens>`) and `--memory-framing strip-datamark` (`-strip-datamark`); a souled row's recall budget
- * (`--budget`, `-budget-<tokens>`) and layout (`--gmi-memory-layout`, `-layout-<layout>`) follow its mode and
- * `-resend-memory`; then a `--turn-dates` mode
+ * (`--budget`, `-budget-<tokens>`), layout (`--gmi-memory-layout`, `-layout-<layout>`) and retrieval mode (`--recall`,
+ * `-recall-<mode>`) follow its mode and `-resend-memory`; then a `--turn-dates` mode
  * other than `all` (`gmi-turn-dates-filed`, `agent-on-strip-datamark-turn-dates-off`), so no two rows of a table share
  * a summary row or a file. A run that sets none of them keeps the label it always had, and so does one that names a
  * control's default (`--memory-framing production`, `--store-recall-limit 8`).
@@ -133,7 +139,7 @@ export function driverLabel(config: {
   memoryFraming?: MemoryFraming;
   storeRecallLimit?: number;
   agentMemoryBudget?: number;
-  gmiRecall?: { budgetTokens?: number; layout?: string };
+  gmiRecall?: { budgetTokens?: number; layout?: string; retrieval?: GmiRecallMode };
 }): string | undefined {
   if (!config.driver) return undefined;
   const mode = agentMemoryOf(config);
@@ -145,11 +151,12 @@ export function driverLabel(config: {
         : `${config.driver}-${mode}`,
   ];
   if (config.gmiResendMemory) parts.push('resend-memory');
-  // A souled row's recall settings: two runs of one mode at different budgets or layouts never share a file or a row.
-  // `--driver gmi` rows keep the labels they always had.
+  // A souled row's recall settings: two runs of one mode at different budgets, layouts or retrieval modes never share a
+  // file or a row. `--driver gmi` rows keep the labels they always had.
   if (config.driver === 'souled') {
     if (config.gmiRecall?.budgetTokens !== undefined) parts.push(`budget-${config.gmiRecall.budgetTokens}`);
     if (config.gmiRecall?.layout !== undefined) parts.push(`layout-${config.gmiRecall.layout}`);
+    if (config.gmiRecall?.retrieval !== undefined) parts.push(`recall-${config.gmiRecall.retrieval}`);
   }
   const recallLimit = namedStoreRecallLimit(config);
   if (recallLimit !== undefined) parts.push(`recall-limit-${recallLimit}`);

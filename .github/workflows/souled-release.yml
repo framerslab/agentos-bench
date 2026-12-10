@@ -71,5 +71,5 @@ jobs:
           version=$(node -p 'require("@framers/agentos/package.json").version')
           [ "$version" = "$AGENTOS" ] || { echo "::error::@framers/agentos $version is installed, not $AGENTOS"; exit 1; }
           echo "@framers/agentos $version"
-      - name: The souled recall budget and layout tests
-        run: pnpm exec vitest run tests/souledDriver.spec.ts -t "a souled recall budget and layout"
+      - name: The souled recall budget, layout and retrieval tests
+        run: pnpm exec vitest run tests/souledDriver.spec.ts -t "a souled recall"

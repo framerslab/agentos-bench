@@ -471,8 +471,8 @@ export function computeCaseRunKeyParts(
       runKeyParts.push('cognitive-seat:1');
       resultKeyParts.push('cognitive-seat:1');
     }
-    // A souled row's recall is keyed as the driver reads it (budget, then layout, each only when set), so a caller that
-    // orders or leaves out the two otherwise shares the keys of the CLI's run; a --driver gmi row keeps its keys.
+    // A souled row's recall is keyed as the driver reads it (budget, layout, then retrieval, each only when set), so a
+    // caller that orders or leaves them out otherwise shares the keys of the CLI's run; a --driver gmi row keeps its keys.
     const recall = config.driver === 'souled' ? souledRecallOf(config) : (config.gmiRecall ?? {});
     const driverTag = `driver:${config.driver}:${version}:agentos@${AGENTOS_VERSION}:${config.gmiUpstream ?? ''}:${JSON.stringify(recall)}`;
     runKeyParts.push(driverTag);
@@ -1228,31 +1228,42 @@ function notRunForSpend(c: BenchCase, limit: number): CaseResult {
 }
 
 /** The recall settings a souled row's cognitive memory takes (`--souled-mode gmi-memory`). */
-const SOULED_RECALL_KEYS: ReadonlySet<string> = new Set(['budgetTokens', 'layout']);
+const SOULED_RECALL_KEYS: ReadonlySet<string> = new Set(['budgetTokens', 'layout', 'retrieval']);
 
 /**
  * Why a souled run's `gmiRecall` cannot run, or null. Under `--souled-mode gmi-memory` it may hold `budgetTokens`
- * (`--budget`) and `layout` (`--gmi-memory-layout`), which the driver hands the soul's cognitive memory; any other key
- * (`store`, `retrieval`, `rerank`) is refused by name, since the soul keeps its own store. Under `legacy` and `gmi`,
- * whose recall is the soul store's keyword recall, it must hold nothing. A key whose value is unset counts as unset.
+ * (`--budget`), `layout` (`--gmi-memory-layout`) and `retrieval` (`--recall`), which the driver hands the soul's
+ * cognitive memory; any other key (`store`, `rerank`) is refused by name, since the soul keeps its own store. Under
+ * `legacy` and `gmi`, whose recall is the soul store's keyword recall, it must hold nothing. A key whose value is
+ * unset counts as unset.
  */
 export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'souledMode'>): string | null {
-  const set = Object.entries(config.gmiRecall ?? {})
+  const recall = config.gmiRecall;
+  if (!recall) return null;
+  const ownSet = Object.entries(recall)
     .filter(([, value]) => value !== undefined)
     .map(([key]) => key);
+  const directSet = (['budgetTokens', 'layout', 'retrieval', 'store', 'rerank'] as const).filter(
+    (key) => (recall as Record<string, unknown>)[key] !== undefined,
+  );
+  const set = [...new Set([...ownSet, ...directSet])];
   if (set.length === 0) return null;
   const other = set.filter((key) => !SOULED_RECALL_KEYS.has(key));
   if (other.length > 0) {
-    return `gmiRecall.${other.join(', gmiRecall.')}: the soul keeps its own store, so only the budget (--budget) and the layout (--gmi-memory-layout) set a souled agent's recall`;
+    return `gmiRecall.${other.join(', gmiRecall.')}: the soul keeps its own store, so only the budget (--budget), the layout (--gmi-memory-layout) and the retrieval mode (--recall) set a souled agent's recall`;
   }
   // The CLI takes a budget of 1 or more written in digits; a direct caller's 0, fraction, NaN or text is refused alike,
   // before the library is handed a budget the run would be labelled and keyed by.
-  const budget: unknown = config.gmiRecall?.budgetTokens;
+  const budget: unknown = recall.budgetTokens;
   if (budget !== undefined && !(typeof budget === 'number' && Number.isSafeInteger(budget) && budget >= 1)) {
     return `gmiRecall.budgetTokens must be a positive integer (>= 1), as --budget takes it, got ${typeof budget === 'number' ? String(budget) : JSON.stringify(budget)}`;
   }
+  const retrieval: unknown = recall.retrieval;
+  if (retrieval !== undefined && retrieval !== 'dense' && retrieval !== 'hybrid') {
+    return `gmiRecall.retrieval must be 'dense' | 'hybrid', as --recall takes it, got ${JSON.stringify(retrieval)}`;
+  }
   if (souledModeOf(config) !== 'gmi-memory') {
-    return `--budget and --gmi-memory-layout set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`;
+    return `--budget, --gmi-memory-layout and --recall set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`;
   }
   return null;
 }
@@ -1308,8 +1319,8 @@ export class BenchmarkRunner {
         const releaseProblem = souledAgentosProblem();
         if (releaseProblem) throw new Error(`--driver souled: ${releaseProblem}`);
       }
-      // A souled row's recall settings: a gmi-memory row takes a budget and a layout for the soul's cognitive memory,
-      // and nothing else (the soul keeps its own store); a keyword row takes none.
+      // A souled row's recall settings: a gmi-memory row takes a budget, a layout and a retrieval mode for the soul's
+      // cognitive memory, and nothing else (the soul keeps its own store); a keyword row takes none.
       if (config.driver === 'souled') {
         const problem = souledRecallProblem(config);
         if (problem) throw new Error(`--driver souled: ${problem}`);
@@ -1343,8 +1354,13 @@ export class BenchmarkRunner {
     const cache = new Cache(path.join(this.opts.dataDir, 'cache'));
     const costTracker = new CostTracker();
 
+    const materializedConfig =
+      config.driver === 'souled' && config.gmiRecall !== undefined
+        ? { ...config, gmiRecall: souledRecallOf(config) }
+        : config;
+
     const ctx: BenchContext = {
-      config: resolveRunConfig(config),
+      config: resolveRunConfig(materializedConfig),
       judge: this.opts.judge,
       cache,
       costTracker,
@@ -1379,7 +1395,7 @@ export class BenchmarkRunner {
         // A driver run records its endpoint as the cache keyed it, in the form the CLI writes: the one it
         // names, or else the one OPENAI_BASE_URL gave when it started.
         config: redactSecretsFromConfig(
-          ctx.config.driver ? { ...config, gmiUpstream: ctx.config.gmiUpstream } : config,
+          ctx.config.driver ? { ...materializedConfig, gmiUpstream: ctx.config.gmiUpstream } : materializedConfig,
         ),
         startedAt,
         completedAt: new Date().toISOString(),
