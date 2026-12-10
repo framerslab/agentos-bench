@@ -11,7 +11,8 @@
  *   provider files and recalls; the GMI runtime sends its block as a user-role message before the turn's.
  * - `gmi-memory`: `souledAgent({ runtime: 'gmi', memory })` with cognitive memory on, embedding through the run's
  *   embedder. The soul's mind files each side in the same store and recalls what it filed. `--budget` sets
- *   `memory.recall.budget.totalTokens` and `--gmi-memory-layout` sets `memory.recall.layout`, as under `--driver gmi`.
+ *   `memory.recall.budget.totalTokens`, `--gmi-memory-layout` sets `memory.recall.layout`, and `--recall` sets
+ *   `memory.recall.retrieval` (`dense` or `hybrid`, reading the soul's durable full-text index), as under `--driver gmi`.
  *
  * Every mode names its runtime, so a release that moves `souledAgent()`'s default does not move a row. The wiki is
  * never compiled (`compile: false`): close() makes no model call. The haystack is filed through the agent's session as
@@ -78,8 +79,8 @@ export function souledCaseSpec(_c: BenchCase, ctx: BenchContext, o: DriverAgentO
   // A release older than the souledAgent() the driver was written against is refused before anything is made.
   const releaseProblem = souledAgentosProblem();
   if (releaseProblem) throw new Error(`--driver souled: ${releaseProblem}`);
-  // The run's recall budget and layout reach the soul's cognitive memory; the soul keeps its own store, so the store,
-  // the retrieval mode and the reranker are never passed (the CLI and the runner refuse them under this driver).
+  // The run's recall budget, layout and retrieval mode reach the soul's cognitive memory; the soul keeps its own store,
+  // so the store and the reranker are never passed (the CLI and the runner refuse them under this driver).
   const memory = memoryOn
     ? gmiMemoryOption({ embedderModel: ctx.config.embedderModel, gmiRecall: souledRecallOf(ctx.config) }, undefined, '--driver souled')
     : undefined;
