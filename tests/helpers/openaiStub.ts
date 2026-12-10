@@ -23,6 +23,7 @@ export interface StubChat {
 export interface StubChatOptions {
   model?: (chat: StubChat) => string | null | undefined;
   error?: (chat: StubChat) => { status: number; code: string; message: string } | undefined;
+  embed?: (text: string) => number[];
 }
 
 export interface OpenAiStub {
@@ -87,7 +88,7 @@ export async function startOpenAiStub(
           JSON.stringify({
             object: 'list',
             model: body.model,
-            data: inputs.map((t, index) => ({ object: 'embedding', index, embedding: embed(String(t)) })),
+            data: inputs.map((t, index) => ({ object: 'embedding', index, embedding: (options.embed ?? embed)(String(t)) })),
             usage: { prompt_tokens: 1, total_tokens: 1 },
           }),
         );

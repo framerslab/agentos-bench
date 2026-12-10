@@ -1230,6 +1230,39 @@ function notRunForSpend(c: BenchCase, limit: number): CaseResult {
 /** The recall settings a souled row's cognitive memory takes (`--souled-mode gmi-memory`). */
 const SOULED_RECALL_KEYS: ReadonlySet<string> = new Set(['budgetTokens', 'layout', 'retrieval']);
 
+/** Known `GmiRecallConfig` keys checked directly so inherited/non-enumerable getters cannot slip past validation. */
+const KNOWN_GMI_RECALL_KEYS = ['budgetTokens', 'layout', 'retrieval', 'store', 'rerank'] as const;
+
+/**
+ * Reads a souled run's `gmiRecall` once into a plain own-property record, refusing non-object values (`null`,
+ * primitives, arrays). Each own enumerable key and each known recall key is read at most once so a stateful getter
+ * cannot return one value during validation and another during execution or persistence.
+ */
+function readSouledRecallSnapshot(raw: unknown): {
+  record: Record<string, unknown> | undefined;
+  error: string | null;
+} {
+  if (raw === undefined) return { record: undefined, error: null };
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    const shown = raw === null ? 'null' : Array.isArray(raw) ? 'array' : JSON.stringify(raw);
+    return { record: undefined, error: `gmiRecall must be an object, got ${shown}` };
+  }
+  const source = raw as Record<string, unknown>;
+  const record: Record<string, unknown> = {};
+  const seen = new Set<string>();
+  for (const key of Object.keys(source)) {
+    seen.add(key);
+    const value = source[key];
+    if (value !== undefined) record[key] = value;
+  }
+  for (const key of KNOWN_GMI_RECALL_KEYS) {
+    if (seen.has(key)) continue;
+    const value = source[key];
+    if (value !== undefined) record[key] = value;
+  }
+  return { record: Object.keys(record).length > 0 ? record : undefined, error: null };
+}
+
 /**
  * Why a souled run's `gmiRecall` cannot run, or null. Under `--souled-mode gmi-memory` it may hold `budgetTokens`
  * (`--budget`), `layout` (`--gmi-memory-layout`) and `retrieval` (`--recall`), which the driver hands the soul's
@@ -1238,27 +1271,21 @@ const SOULED_RECALL_KEYS: ReadonlySet<string> = new Set(['budgetTokens', 'layout
  * unset counts as unset.
  */
 export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'souledMode'>): string | null {
-  const recall = config.gmiRecall;
-  if (!recall) return null;
-  const ownSet = Object.entries(recall)
-    .filter(([, value]) => value !== undefined)
-    .map(([key]) => key);
-  const directSet = (['budgetTokens', 'layout', 'retrieval', 'store', 'rerank'] as const).filter(
-    (key) => (recall as Record<string, unknown>)[key] !== undefined,
-  );
-  const set = [...new Set([...ownSet, ...directSet])];
-  if (set.length === 0) return null;
+  const { record, error } = readSouledRecallSnapshot(config.gmiRecall);
+  if (error) return error;
+  if (!record) return null;
+  const set = Object.keys(record);
   const other = set.filter((key) => !SOULED_RECALL_KEYS.has(key));
   if (other.length > 0) {
     return `gmiRecall.${other.join(', gmiRecall.')}: the soul keeps its own store, so only the budget (--budget), the layout (--gmi-memory-layout) and the retrieval mode (--recall) set a souled agent's recall`;
   }
   // The CLI takes a budget of 1 or more written in digits; a direct caller's 0, fraction, NaN or text is refused alike,
   // before the library is handed a budget the run would be labelled and keyed by.
-  const budget: unknown = recall.budgetTokens;
+  const budget: unknown = record.budgetTokens;
   if (budget !== undefined && !(typeof budget === 'number' && Number.isSafeInteger(budget) && budget >= 1)) {
     return `gmiRecall.budgetTokens must be a positive integer (>= 1), as --budget takes it, got ${typeof budget === 'number' ? String(budget) : JSON.stringify(budget)}`;
   }
-  const retrieval: unknown = recall.retrieval;
+  const retrieval: unknown = record.retrieval;
   if (retrieval !== undefined && retrieval !== 'dense' && retrieval !== 'hybrid') {
     return `gmiRecall.retrieval must be 'dense' | 'hybrid', as --recall takes it, got ${JSON.stringify(retrieval)}`;
   }
@@ -1276,71 +1303,84 @@ export class BenchmarkRunner {
 
   /** Run the benchmark end-to-end and persist the result. */
   async run(benchmark: IBenchmark, config: RunConfig): Promise<BenchResult> {
+    // Snapshot a souled run's `gmiRecall` once before any guard reads it so inherited or stateful getters cannot diverge
+    // between validation, execution and persistence, and non-object values are refused cleanly.
+    let workingConfig = config;
+    if (config.driver === 'souled') {
+      const snapshot = readSouledRecallSnapshot(config.gmiRecall);
+      if (snapshot.error) throw new Error(`--driver souled: ${snapshot.error}`);
+      if (config.gmiRecall !== undefined) {
+        const next: RunConfig = { ...config };
+        if (snapshot.record !== undefined) next.gmiRecall = snapshot.record as RunConfig['gmiRecall'];
+        else delete next.gmiRecall;
+        workingConfig = next;
+      }
+    }
     // A named endpoint with credentials, a query or a fragment is refused
     // before anything is created: the run would record and key it in a form
     // that drops them.
-    const namedProblem = gmiNamedUpstreamProblem(config.gmiUpstream);
+    const namedProblem = gmiNamedUpstreamProblem(workingConfig.gmiUpstream);
     if (namedProblem) throw new Error(`--driver gmi: ${namedProblem}`);
     // A layout places cognitive memory's block, which only --driver gmi with memory on sends: anywhere else it would
     // name and key a row it changed nothing in. A layout the installed release does not take would be dropped without
     // a word, every row the library's default under another name: asked of the library before anything is created.
     // A souled agent's cognitive memory (--souled-mode gmi-memory) sends a block too, and takes the same option.
-    if (config.gmiRecall?.layout !== undefined) {
-      const souledMemory = config.driver === 'souled' && souledModeOf(config) === 'gmi-memory';
-      if (!souledMemory && (config.driver !== 'gmi' || agentMemoryOf(config) !== 'on')) {
+    if (workingConfig.gmiRecall?.layout !== undefined) {
+      const souledMemory = workingConfig.driver === 'souled' && souledModeOf(workingConfig) === 'gmi-memory';
+      if (!souledMemory && (workingConfig.driver !== 'gmi' || agentMemoryOf(workingConfig) !== 'on')) {
         throw new Error(
           `--gmi-memory-layout places cognitive memory's block, which only --driver gmi with memory on and --driver souled --souled-mode gmi-memory have`,
         );
       }
-      const layoutProblem = await gmiMemoryLayoutProblem(undefined, { layout: config.gmiRecall?.layout });
-      if (layoutProblem) throw new Error(`--driver ${config.driver}: ${layoutProblem}`);
+      const layoutProblem = await gmiMemoryLayoutProblem(undefined, { layout: workingConfig.gmiRecall?.layout });
+      if (layoutProblem) throw new Error(`--driver ${workingConfig.driver}: ${layoutProblem}`);
     }
     // A souled row named for another driver, or for none, would be a row that changed nothing.
-    if (config.gmiResendMemory && (config.driver !== 'souled' || config.souledMode !== 'gmi-memory')) {
+    if (workingConfig.gmiResendMemory && (workingConfig.driver !== 'souled' || workingConfig.souledMode !== 'gmi-memory')) {
       throw new Error('--gmi-resend-memory requires --driver souled --souled-mode gmi-memory');
     }
-    if (config.souledMode !== undefined && config.driver !== 'souled') {
+    if (workingConfig.souledMode !== undefined && workingConfig.driver !== 'souled') {
       throw new Error(`--souled-mode picks a souled agent's row: it takes effect only with --driver souled`);
     }
     // A memory mode the driver has no use for would run as another mode under this one's label and keys.
-    if (config.driver) {
-      const mode = agentMemoryOf(config);
-      if (!AGENT_MEMORY_MODES[config.driver].includes(mode)) {
-        throw new Error(`--agent-memory '${mode}' is not a mode of --driver ${config.driver} (${AGENT_MEMORY_MODES[config.driver].join(' | ')})`);
+    if (workingConfig.driver) {
+      const mode = agentMemoryOf(workingConfig);
+      if (!AGENT_MEMORY_MODES[workingConfig.driver].includes(mode)) {
+        throw new Error(`--agent-memory '${mode}' is not a mode of --driver ${workingConfig.driver} (${AGENT_MEMORY_MODES[workingConfig.driver].join(' | ')})`);
       }
-      if ((mode === 'frozen') !== (config.frozenFrom !== undefined)) {
+      if ((mode === 'frozen') !== (workingConfig.frozenFrom !== undefined)) {
         throw new Error('--agent-memory frozen and --frozen-from <a --driver gmi run file> go together');
       }
-      if (config.souledMode !== undefined && !SOULED_MODES.includes(config.souledMode)) {
-        throw new Error(`--souled-mode must be 'legacy' | 'gmi' | 'gmi-memory', got '${String(config.souledMode)}'`);
+      if (workingConfig.souledMode !== undefined && !SOULED_MODES.includes(workingConfig.souledMode)) {
+        throw new Error(`--souled-mode must be 'legacy' | 'gmi' | 'gmi-memory', got '${String(workingConfig.souledMode)}'`);
       }
       // A release older than the souledAgent() the driver was written against builds another agent under the label.
-      if (config.driver === 'souled') {
+      if (workingConfig.driver === 'souled') {
         const releaseProblem = souledAgentosProblem();
         if (releaseProblem) throw new Error(`--driver souled: ${releaseProblem}`);
       }
       // A souled row's recall settings: a gmi-memory row takes a budget, a layout and a retrieval mode for the soul's
       // cognitive memory, and nothing else (the soul keeps its own store); a keyword row takes none.
-      if (config.driver === 'souled') {
-        const problem = souledRecallProblem(config);
+      if (workingConfig.driver === 'souled') {
+        const problem = souledRecallProblem(workingConfig);
         if (problem) throw new Error(`--driver souled: ${problem}`);
       }
-      if (config.turnDates !== undefined && !TURN_DATES_MODES.includes(config.turnDates)) {
-        throw new Error(`--turn-dates must be 'all' | 'filed' | 'off', got '${String(config.turnDates)}'`);
+      if (workingConfig.turnDates !== undefined && !TURN_DATES_MODES.includes(workingConfig.turnDates)) {
+        throw new Error(`--turn-dates must be 'all' | 'filed' | 'off', got '${String(workingConfig.turnDates)}'`);
       }
       // An installed release that would drop each turn's time is refused before anything is created.
-      const datesProblem = turnDatesAgentosProblem(turnDatesOf(config));
-      if (datesProblem) throw new Error(`--driver ${config.driver}: ${datesProblem}`);
+      const datesProblem = turnDatesAgentosProblem(turnDatesOf(workingConfig));
+      if (datesProblem) throw new Error(`--driver ${workingConfig.driver}: ${datesProblem}`);
     }
     // The agent driver's memory controls act only where the run has what they control; elsewhere a row would be
     // labelled and keyed by a control that changed nothing.
-    const controlProblem = agentMemoryControlProblem(config);
+    const controlProblem = agentMemoryControlProblem(workingConfig);
     if (controlProblem) throw new Error(controlProblem);
     // Checked once, before anything is created: a run whose blocks come from another kind replays nothing a table
     // can use. The digest is the one the case keys name; the driver replays blocks only from bytes with it.
     let frozenDigest: string | undefined;
-    if (config.frozenFrom) {
-      const bytes = await fs.readFile(config.frozenFrom);
+    if (workingConfig.frozenFrom) {
+      const bytes = await fs.readFile(workingConfig.frozenFrom);
       const named = (JSON.parse(bytes.toString('utf8')) as { config?: { driver?: string; agentMemory?: string } }).config;
       if (named?.driver !== 'gmi' || (named.agentMemory !== undefined && named.agentMemory !== 'on')) {
         throw new Error(`--frozen-from must be a --driver gmi run with memory on, got driver '${named?.driver}'`);
@@ -1355,9 +1395,9 @@ export class BenchmarkRunner {
     const costTracker = new CostTracker();
 
     const materializedConfig =
-      config.driver === 'souled' && config.gmiRecall !== undefined
-        ? { ...config, gmiRecall: souledRecallOf(config) }
-        : config;
+      workingConfig.driver === 'souled' && workingConfig.gmiRecall !== undefined
+        ? { ...workingConfig, gmiRecall: souledRecallOf(workingConfig) }
+        : workingConfig;
 
     const ctx: BenchContext = {
       config: resolveRunConfig(materializedConfig),
