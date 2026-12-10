@@ -809,9 +809,30 @@ describe('the souled-agent driver', () => {
           return v;
         };
         // File 35 filler sessions (70 traces > hybrid's dense overFetch cap of 60 and recency cap of 10), using dates
-        // and identifiers disjoint from question_date ('2026-04-05') so zero date tokens bleed into exact_words FTS,
-        // and keeping the target oldest on orthogonal axis 1 so ONLY exact_words FTS5/FTS4 surfaces it via reserve.
-        const fillerCount = 35;
+        // strictly in Aug/Sep 2025 days 10..29 (zero overlap with question_date '2026-04-05' tokens '2026','04','05').
+        // Place the target after 25 earlier fillers (so dense top-20 fillers 100..109 have no 1-hop temporal graph
+        // edge to it) with oldest timestamp '2025-07-10' (outside recency top-10) and orthogonal axis 1 (outside dense).
+        const fillerBefore = 25;
+        const fillerAfter = 10;
+        const fillerSession = (idx: number) => [
+          {
+            role: 'user',
+            content: `Filler session ${100 + idx}: routine weekly notes covering schedules, errands, weather, groceries, and travel logistics batch ${100 + idx}.`,
+          },
+          {
+            role: 'assistant',
+            content: `Noted routine weekly log ${100 + idx} covering schedules, errands, weather, groceries, and travel logistics.`,
+          },
+        ];
+        // Safe dates with day in 10..29 (never '04' or '05') and months 08/09 in 2025 (never '2026').
+        const fillerDates: string[] = [
+          ...Array.from({ length: 20 }, (_, i) => `2025-08-${String(10 + i).padStart(2, '0')}`),
+          ...Array.from({ length: 15 }, (_, i) => `2025-09-${String(10 + i).padStart(2, '0')}`),
+        ];
+        const targetSession = [
+          { role: 'user', content: 'The HAMT optimization raised framerate by 20 percent in our latest profile.' },
+          { role: 'assistant', content: 'Recorded the 20 percent HAMT framerate improvement.' },
+        ];
         const lexicalCase = {
           question_id: 'lexical-rescue',
           question_type: 'single-session-user',
@@ -820,29 +841,20 @@ describe('the souled-agent driver', () => {
           question_date: '2026-04-05',
           answer_session_ids: ['s-hamt'],
           haystack_sessions: [
-            [
-              { role: 'user', content: 'The HAMT optimization raised framerate by 20 percent in our latest profile.' },
-              { role: 'assistant', content: 'Recorded the 20 percent HAMT framerate improvement.' },
-            ],
-            ...Array.from({ length: fillerCount }, (_, i) => [
-              {
-                role: 'user',
-                content: `Filler session ${100 + i}: routine weekly notes covering schedules, errands, weather, groceries, and travel logistics batch ${100 + i}.`,
-              },
-              {
-                role: 'assistant',
-                content: `Noted routine weekly log ${100 + i} covering schedules, errands, weather, groceries, and travel logistics.`,
-              },
-            ]),
+            ...Array.from({ length: fillerBefore }, (_, i) => fillerSession(i)),
+            targetSession,
+            ...Array.from({ length: fillerAfter }, (_, i) => fillerSession(fillerBefore + i)),
           ],
           haystack_dates: [
-            '2025-10-16',
-            ...Array.from({ length: fillerCount }, (_, i) => {
-              const d = new Date(Date.UTC(2025, 9, 17 + i));
-              return d.toISOString().slice(0, 10);
-            }),
+            ...fillerDates.slice(0, fillerBefore),
+            '2025-07-10',
+            ...fillerDates.slice(fillerBefore, fillerBefore + fillerAfter),
           ],
-          haystack_session_ids: ['s-hamt', ...Array.from({ length: fillerCount }, (_, i) => `s-fill-${100 + i}`)],
+          haystack_session_ids: [
+            ...Array.from({ length: fillerBefore }, (_, i) => `s-fill-${100 + i}`),
+            's-hamt',
+            ...Array.from({ length: fillerAfter }, (_, i) => `s-fill-${100 + fillerBefore + i}`),
+          ],
         };
         await fs.writeFile(path.join(dataDir, 'longmemeval', 'longmemeval_s.json'), JSON.stringify([lexicalCase]));
         await stub.close();

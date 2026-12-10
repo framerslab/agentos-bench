@@ -1248,20 +1248,33 @@ function formatRejectedValue(value: unknown): string {
 }
 
 /**
- * Clones `config` while preserving its prototype and non-enumerable/inherited properties, replacing `gmiRecall` with a
- * materialized own data value (or omitting it when `undefined`) without invoking any `gmiRecall` getter on `config`.
+ * Returns a view of `config` that overrides `gmiRecall` with its already-snapshotted value without ever re-invoking a
+ * `gmiRecall` getter on `config`. Binding non-`gmiRecall` reads to `target` preserves prototype getters and class
+ * `#private` fields, while `ownKeys` / `getOwnPropertyDescriptor` expose `gmiRecall` only when defined.
  */
 function withMaterializedGmiRecall(config: RunConfig, recall: RunConfig['gmiRecall'] | undefined): RunConfig {
-  const descriptors = Object.getOwnPropertyDescriptors(config);
-  delete (descriptors as Record<string, PropertyDescriptor>).gmiRecall;
-  const clone = Object.create(Object.getPrototypeOf(config), descriptors) as RunConfig;
-  Object.defineProperty(clone, 'gmiRecall', {
-    value: recall,
-    enumerable: recall !== undefined,
-    configurable: true,
-    writable: true,
+  const recallDescriptor: PropertyDescriptor | undefined =
+    recall !== undefined ? { value: recall, enumerable: true, configurable: true, writable: true } : undefined;
+  return new Proxy(config, {
+    get(target, prop) {
+      if (prop === 'gmiRecall') return recall;
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+    has(target, prop) {
+      if (prop === 'gmiRecall') return recall !== undefined;
+      return Reflect.has(target, prop);
+    },
+    ownKeys(target) {
+      const keys = Reflect.ownKeys(target).filter((k) => k !== 'gmiRecall');
+      if (recall !== undefined) keys.push('gmiRecall');
+      return keys;
+    },
+    getOwnPropertyDescriptor(target, prop) {
+      if (prop === 'gmiRecall') return recallDescriptor;
+      return Reflect.getOwnPropertyDescriptor(target, prop);
+    },
   });
-  return clone;
 }
 
 /**
@@ -1488,9 +1501,17 @@ export class BenchmarkRunner {
         benchmarkId: benchmark.id,
         benchmarkVersion: benchmark.version,
         // A driver run records its endpoint as the cache keyed it, in the form the CLI writes: the one it
-        // names, or else the one OPENAI_BASE_URL gave when it started.
+        // names, or else the one OPENAI_BASE_URL gave when it started. Preserve driver-defining fields even if supplied
+        // via prototype getters so the persisted config and summary label always match what executed.
         config: redactSecretsFromConfig(
-          ctx.config.driver ? { ...materializedConfig, gmiUpstream: ctx.config.gmiUpstream } : materializedConfig,
+          ctx.config.driver
+            ? {
+                ...materializedConfig,
+                ...(materializedConfig.gmiResendMemory ? { gmiResendMemory: true } : {}),
+                ...(materializedConfig.souledMode !== undefined ? { souledMode: materializedConfig.souledMode } : {}),
+                gmiUpstream: ctx.config.gmiUpstream,
+              }
+            : materializedConfig,
         ),
         startedAt,
         completedAt: new Date().toISOString(),
