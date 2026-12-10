@@ -35,7 +35,7 @@ import { AGENT_MEMORY_MODES, SOULED_MODES, agentMemoryOf, namedStoreRecallLimit,
 import { TURN_DATES_MODES, turnDatesAgentosProblem, turnDatesOf } from '../drivers/turnDates.js';
 import { MEMORY_FRAMINGS, memoryFramingOf } from '../drivers/memoryFraming.js';
 import { WIRE_MEMORY_VERSION } from '../drivers/wireMemory.js';
-import { gmiMemoryLayoutProblem } from '../drivers/recall.js';
+import { GMI_MEMORY_LAYOUTS, gmiMemoryLayoutProblem } from '../drivers/recall.js';
 import { SetupFaultError, setupFaultOf } from './setupFault.js';
 import { JUDGE_SNAPSHOT_CHECKED_TAG, isDatedSnapshot } from './snapshots.js';
 import { gmiNamedUpstreamProblem, gmiRunRefusal, gmiUpstreamEndpoint } from '../drivers/upstream.js';
@@ -1233,10 +1233,42 @@ const SOULED_RECALL_KEYS: ReadonlySet<string> = new Set(['budgetTokens', 'layout
 /** Known `GmiRecallConfig` keys checked directly so inherited/non-enumerable getters cannot slip past validation. */
 const KNOWN_GMI_RECALL_KEYS = ['budgetTokens', 'layout', 'retrieval', 'store', 'rerank'] as const;
 
+/** Safe diagnostic representation for rejected values (`bigint`, `symbol`, `null`, arrays, etc.). */
+function formatRejectedValue(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  if (typeof value === 'bigint') return `${value.toString()}n`;
+  if (typeof value === 'symbol') return value.toString();
+  if (typeof value === 'number') return String(value);
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
 /**
- * Reads a souled run's `gmiRecall` once into a plain own-property record, refusing non-object values (`null`,
- * primitives, arrays). Each own enumerable key and each known recall key is read at most once so a stateful getter
- * cannot return one value during validation and another during execution or persistence.
+ * Clones `config` while preserving its prototype and non-enumerable/inherited properties, replacing `gmiRecall` with a
+ * materialized own data value (or omitting it when `undefined`) without invoking any `gmiRecall` getter on `config`.
+ */
+function withMaterializedGmiRecall(config: RunConfig, recall: RunConfig['gmiRecall'] | undefined): RunConfig {
+  const descriptors = Object.getOwnPropertyDescriptors(config);
+  delete (descriptors as Record<string, PropertyDescriptor>).gmiRecall;
+  const clone = Object.create(Object.getPrototypeOf(config), descriptors) as RunConfig;
+  Object.defineProperty(clone, 'gmiRecall', {
+    value: recall,
+    enumerable: recall !== undefined,
+    configurable: true,
+    writable: true,
+  });
+  return clone;
+}
+
+/**
+ * Reads a souled run's `gmiRecall` once into a null-prototype plain record, refusing non-object values (`null`,
+ * primitives, arrays) and preserving own `__proto__` / enumerable symbol keys so allowlist validation rejects them.
+ * Each own enumerable key and each known recall key is read at most once so a stateful getter cannot diverge between
+ * validation, execution and persistence.
  */
 function readSouledRecallSnapshot(raw: unknown): {
   record: Record<string, unknown> | undefined;
@@ -1244,16 +1276,20 @@ function readSouledRecallSnapshot(raw: unknown): {
 } {
   if (raw === undefined) return { record: undefined, error: null };
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    const shown = raw === null ? 'null' : Array.isArray(raw) ? 'array' : JSON.stringify(raw);
-    return { record: undefined, error: `gmiRecall must be an object, got ${shown}` };
+    return { record: undefined, error: `gmiRecall must be an object, got ${formatRejectedValue(raw)}` };
   }
-  const source = raw as Record<string, unknown>;
-  const record: Record<string, unknown> = {};
+  const source = raw as Record<PropertyKey, unknown>;
+  const record: Record<string, unknown> = Object.create(null);
   const seen = new Set<string>();
   for (const key of Object.keys(source)) {
     seen.add(key);
     const value = source[key];
     if (value !== undefined) record[key] = value;
+  }
+  for (const sym of Object.getOwnPropertySymbols(source)) {
+    if (!Object.prototype.propertyIsEnumerable.call(source, sym)) continue;
+    const value = source[sym];
+    if (value !== undefined) record[sym.toString()] = value;
   }
   for (const key of KNOWN_GMI_RECALL_KEYS) {
     if (seen.has(key)) continue;
@@ -1283,11 +1319,15 @@ export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'soule
   // before the library is handed a budget the run would be labelled and keyed by.
   const budget: unknown = record.budgetTokens;
   if (budget !== undefined && !(typeof budget === 'number' && Number.isSafeInteger(budget) && budget >= 1)) {
-    return `gmiRecall.budgetTokens must be a positive integer (>= 1), as --budget takes it, got ${typeof budget === 'number' ? String(budget) : JSON.stringify(budget)}`;
+    return `gmiRecall.budgetTokens must be a positive integer (>= 1), as --budget takes it, got ${formatRejectedValue(budget)}`;
+  }
+  const layout: unknown = record.layout;
+  if (layout !== undefined && !(typeof layout === 'string' && (GMI_MEMORY_LAYOUTS as readonly string[]).includes(layout))) {
+    return `gmiRecall.layout must be ${GMI_MEMORY_LAYOUTS.map((l) => `'${l}'`).join(' | ')}, as --gmi-memory-layout takes it, got ${formatRejectedValue(layout)}`;
   }
   const retrieval: unknown = record.retrieval;
   if (retrieval !== undefined && retrieval !== 'dense' && retrieval !== 'hybrid') {
-    return `gmiRecall.retrieval must be 'dense' | 'hybrid', as --recall takes it, got ${JSON.stringify(retrieval)}`;
+    return `gmiRecall.retrieval must be 'dense' | 'hybrid', as --recall takes it, got ${formatRejectedValue(retrieval)}`;
   }
   if (souledModeOf(config) !== 'gmi-memory') {
     return `--budget, --gmi-memory-layout and --recall set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`;
@@ -1303,24 +1343,31 @@ export class BenchmarkRunner {
 
   /** Run the benchmark end-to-end and persist the result. */
   async run(benchmark: IBenchmark, config: RunConfig): Promise<BenchResult> {
-    // Snapshot a souled run's `gmiRecall` once before any guard reads it so inherited or stateful getters cannot diverge
-    // between validation, execution and persistence, and non-object values are refused cleanly.
+    // Snapshot a souled run's `gmiRecall` once before any guard reads it so outer or nested getters cannot diverge
+    // between validation, execution and persistence, non-object values are refused cleanly, and non-enumerable/inherited
+    // fields on `config` remain intact for all guards.
     let workingConfig = config;
     if (config.driver === 'souled') {
-      const snapshot = readSouledRecallSnapshot(config.gmiRecall);
+      const rawRecall = config.gmiRecall;
+      const snapshot = readSouledRecallSnapshot(rawRecall);
       if (snapshot.error) throw new Error(`--driver souled: ${snapshot.error}`);
-      if (config.gmiRecall !== undefined) {
-        const next: RunConfig = { ...config };
-        if (snapshot.record !== undefined) next.gmiRecall = snapshot.record as RunConfig['gmiRecall'];
-        else delete next.gmiRecall;
-        workingConfig = next;
-      }
+      workingConfig = withMaterializedGmiRecall(
+        config,
+        snapshot.record !== undefined ? (snapshot.record as RunConfig['gmiRecall']) : undefined,
+      );
     }
     // A named endpoint with credentials, a query or a fragment is refused
     // before anything is created: the run would record and key it in a form
     // that drops them.
     const namedProblem = gmiNamedUpstreamProblem(workingConfig.gmiUpstream);
     if (namedProblem) throw new Error(`--driver gmi: ${namedProblem}`);
+    if (workingConfig.driver === 'souled') {
+      if (workingConfig.souledMode !== undefined && !SOULED_MODES.includes(workingConfig.souledMode)) {
+        throw new Error(`--souled-mode must be 'legacy' | 'gmi' | 'gmi-memory', got '${String(workingConfig.souledMode)}'`);
+      }
+      const problem = souledRecallProblem(workingConfig);
+      if (problem) throw new Error(`--driver souled: ${problem}`);
+    }
     // A layout places cognitive memory's block, which only --driver gmi with memory on sends: anywhere else it would
     // name and key a row it changed nothing in. A layout the installed release does not take would be dropped without
     // a word, every row the library's default under another name: asked of the library before anything is created.
@@ -1330,6 +1377,11 @@ export class BenchmarkRunner {
       if (!souledMemory && (workingConfig.driver !== 'gmi' || agentMemoryOf(workingConfig) !== 'on')) {
         throw new Error(
           `--gmi-memory-layout places cognitive memory's block, which only --driver gmi with memory on and --driver souled --souled-mode gmi-memory have`,
+        );
+      }
+      if (!(GMI_MEMORY_LAYOUTS as readonly unknown[]).includes(workingConfig.gmiRecall.layout)) {
+        throw new Error(
+          `--gmi-memory-layout must be ${GMI_MEMORY_LAYOUTS.map((layout) => `'${layout}'`).join(' | ')}, got ${formatRejectedValue(workingConfig.gmiRecall.layout)}`,
         );
       }
       const layoutProblem = await gmiMemoryLayoutProblem(undefined, { layout: workingConfig.gmiRecall?.layout });
@@ -1395,8 +1447,11 @@ export class BenchmarkRunner {
     const costTracker = new CostTracker();
 
     const materializedConfig =
-      workingConfig.driver === 'souled' && workingConfig.gmiRecall !== undefined
-        ? { ...workingConfig, gmiRecall: souledRecallOf(workingConfig) }
+      workingConfig.driver === 'souled'
+        ? withMaterializedGmiRecall(
+            workingConfig,
+            workingConfig.gmiRecall !== undefined ? souledRecallOf(workingConfig) : undefined,
+          )
         : workingConfig;
 
     const ctx: BenchContext = {
