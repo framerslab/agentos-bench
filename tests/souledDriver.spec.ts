@@ -830,6 +830,18 @@ describe('the souled-agent driver', () => {
           String(retrieval),
         ).rejects.toThrow(/gmiRecall\.retrieval must be 'dense' \| 'hybrid'/);
       }
+      // Inherited/non-enumerable getters exposing recall settings must not slip past validation under keyword modes.
+      class InheritedRecall {
+        get retrieval(): 'hybrid' {
+          return 'hybrid';
+        }
+      }
+      await expect(attempt({ souledMode: 'legacy', gmiRecall: new InheritedRecall() as RunConfig['gmiRecall'] })).rejects.toThrow(
+        /only --souled-mode gmi-memory/,
+      );
+      await expect(attempt({ souledMode: 'gmi', gmiRecall: new InheritedRecall() as RunConfig['gmiRecall'] })).rejects.toThrow(
+        /only --souled-mode gmi-memory/,
+      );
       expect(stub.chat).toHaveLength(0);
       expect(existsSync(path.join(resultsDir, 'runner-refused', 'runs'))).toBe(false);
     });

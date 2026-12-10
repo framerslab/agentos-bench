@@ -1238,9 +1238,15 @@ const SOULED_RECALL_KEYS: ReadonlySet<string> = new Set(['budgetTokens', 'layout
  * unset counts as unset.
  */
 export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'souledMode'>): string | null {
-  const set = Object.entries(config.gmiRecall ?? {})
+  const recall = config.gmiRecall;
+  if (!recall) return null;
+  const ownSet = Object.entries(recall)
     .filter(([, value]) => value !== undefined)
     .map(([key]) => key);
+  const directSet = (['budgetTokens', 'layout', 'retrieval', 'store', 'rerank'] as const).filter(
+    (key) => (recall as Record<string, unknown>)[key] !== undefined,
+  );
+  const set = [...new Set([...ownSet, ...directSet])];
   if (set.length === 0) return null;
   const other = set.filter((key) => !SOULED_RECALL_KEYS.has(key));
   if (other.length > 0) {
@@ -1248,11 +1254,11 @@ export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'soule
   }
   // The CLI takes a budget of 1 or more written in digits; a direct caller's 0, fraction, NaN or text is refused alike,
   // before the library is handed a budget the run would be labelled and keyed by.
-  const budget: unknown = config.gmiRecall?.budgetTokens;
+  const budget: unknown = recall.budgetTokens;
   if (budget !== undefined && !(typeof budget === 'number' && Number.isSafeInteger(budget) && budget >= 1)) {
     return `gmiRecall.budgetTokens must be a positive integer (>= 1), as --budget takes it, got ${typeof budget === 'number' ? String(budget) : JSON.stringify(budget)}`;
   }
-  const retrieval: unknown = config.gmiRecall?.retrieval;
+  const retrieval: unknown = recall.retrieval;
   if (retrieval !== undefined && retrieval !== 'dense' && retrieval !== 'hybrid') {
     return `gmiRecall.retrieval must be 'dense' | 'hybrid', as --recall takes it, got ${JSON.stringify(retrieval)}`;
   }
