@@ -5,7 +5,7 @@
  * agent runtime.
  */
 import type { MemoryFraming } from './memoryFraming.js';
-import type { GmiRecallMode } from './recall.js';
+import type { GmiRecallMode, GmiRerank } from './recall.js';
 import { STORE_RECALL_LIMIT } from './storeProvider.js';
 import { AGENTOS_VERSION, SOULED_AGENTOS_VERSION } from './constants.js';
 import { atLeastRelease } from './turnDates.js';
@@ -79,29 +79,29 @@ export function souledModeOf(config: { souledMode?: SouledMode }): SouledMode {
   return config.souledMode ?? 'gmi';
 }
 
-/** The recall settings a souled row may set (`--budget`, `--gmi-memory-layout`, `--recall`). */
+/** The recall settings a souled row may set (`--budget`, `--gmi-memory-layout`, `--recall`, `--rerank`). */
 export interface SouledRecall {
   budgetTokens?: number;
   layout?: string;
   retrieval?: GmiRecallMode;
+  rerank?: GmiRerank;
 }
 
 /**
  * The recall settings a `gmi-memory` row hands the soul's cognitive memory: the budget (`--budget`), the layout
- * (`--gmi-memory-layout`) and the retrieval mode (`--recall`), each only when the run sets it, in that order, and
- * nothing else of the run's `gmiRecall`. The case-run cache key reads a souled row's recall through it too, so a
- * caller that lists them in another order, or sets one to undefined, gets the keys of the run the CLI makes with the
- * same flags.
+ * (`--gmi-memory-layout`), the retrieval mode (`--recall`), and the reranker (`--rerank`), each only when the run sets
+ * it, in that order, and nothing else of the run's `gmiRecall`.
  */
 export function souledRecallOf<R extends SouledRecall>(
   config: { gmiRecall?: R },
-): Pick<R, 'budgetTokens' | 'layout' | 'retrieval'> {
+): Pick<R, 'budgetTokens' | 'layout' | 'retrieval' | 'rerank'> {
   const recall: SouledRecall = config.gmiRecall ?? {};
   return {
     ...(recall.budgetTokens !== undefined ? { budgetTokens: recall.budgetTokens } : {}),
     ...(recall.layout !== undefined ? { layout: recall.layout } : {}),
     ...(recall.retrieval !== undefined ? { retrieval: recall.retrieval } : {}),
-  } as unknown as Pick<R, 'budgetTokens' | 'layout' | 'retrieval'>;
+    ...(recall.rerank !== undefined ? { rerank: recall.rerank } : {}),
+  } as unknown as Pick<R, 'budgetTokens' | 'layout' | 'retrieval' | 'rerank'>;
 }
 
 /** `--agent-memory <mode>`. */
@@ -139,7 +139,7 @@ export function driverLabel(config: {
   memoryFraming?: MemoryFraming;
   storeRecallLimit?: number;
   agentMemoryBudget?: number;
-  gmiRecall?: { budgetTokens?: number; layout?: string; retrieval?: GmiRecallMode };
+  gmiRecall?: { budgetTokens?: number; layout?: string; retrieval?: GmiRecallMode; rerank?: GmiRerank };
 }): string | undefined {
   if (!config.driver) return undefined;
   const mode = agentMemoryOf(config);
@@ -151,12 +151,20 @@ export function driverLabel(config: {
         : `${config.driver}-${mode}`,
   ];
   if (config.gmiResendMemory) parts.push('resend-memory');
-  // A souled row's recall settings: two runs of one mode at different budgets, layouts or retrieval modes never share a
-  // file or a row. `--driver gmi` rows keep the labels they always had.
+  // A souled row's recall settings: two runs of one mode at different budgets, layouts, retrieval modes, or rerankers
+  // never share a file or a row. `--driver gmi` rows keep the labels they always had.
   if (config.driver === 'souled') {
     if (config.gmiRecall?.budgetTokens !== undefined) parts.push(`budget-${config.gmiRecall.budgetTokens}`);
     if (config.gmiRecall?.layout !== undefined) parts.push(`layout-${config.gmiRecall.layout}`);
     if (config.gmiRecall?.retrieval !== undefined) parts.push(`recall-${config.gmiRecall.retrieval}`);
+    if (config.gmiRecall?.rerank !== undefined) {
+      const rr = config.gmiRecall.rerank;
+      parts.push(
+        rr === 'none'
+          ? 'rerank-none'
+          : `rerank-local-${rr.model.replace(/[^A-Za-z0-9._-]+/g, '_')}-${rr.revision.slice(0, 8)}`,
+      );
+    }
   }
   const recallLimit = namedStoreRecallLimit(config);
   if (recallLimit !== undefined) parts.push(`recall-limit-${recallLimit}`);

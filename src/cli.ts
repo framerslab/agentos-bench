@@ -64,7 +64,7 @@ import { parseMemoryFraming, type MemoryFraming } from './drivers/memoryFraming.
 import { agentMemoryControlProblem } from './core/BenchmarkRunner.js';
 
 /** The recall options a souled agent's cognitive memory takes (`--souled-mode gmi-memory`), by attribute name. */
-const SOULED_RECALL_OPTIONS: ReadonlySet<string> = new Set(['budget', 'gmiMemoryLayout', 'recall']);
+const SOULED_RECALL_OPTIONS: ReadonlySet<string> = new Set(['budget', 'gmiMemoryLayout', 'recall', 'rerank']);
 
 /** Each cognitive-memory recall option's flag, by attribute name, for the refusals that name them. */
 const RECALL_FLAGS: Readonly<Record<string, string>> = {
@@ -1288,17 +1288,17 @@ export function buildCli(): Command {
         }
         const recallSet = ['budget', 'gmiStore', 'recall', 'rerank', 'gmiMemoryLayout'].filter((name) => opts[name] !== undefined);
         if (driver === 'souled') {
-          // A souled agent's cognitive memory runs over the soul's own store: its budget, its layout and its retrieval
-          // mode are settings of that memory, under --souled-mode gmi-memory alone; the store and the reranker are not.
+          // A souled agent's cognitive memory runs over the soul's own store: its budget, layout, retrieval mode, and
+          // reranker are settings of that memory, under --souled-mode gmi-memory alone; the store is not.
           const notSouled = recallSet.filter((name) => !SOULED_RECALL_OPTIONS.has(name));
           if (notSouled.length > 0) {
             return refuse(
-              `${notSouled.map((name) => RECALL_FLAGS[name]).join(', ')}: the soul keeps its own store, so only --budget, --gmi-memory-layout and --recall set a souled agent's recall`
+              `${notSouled.map((name) => RECALL_FLAGS[name]).join(', ')}: the soul keeps its own store, so only --budget, --gmi-memory-layout, --recall and --rerank set a souled agent's recall`
             );
           }
           if (recallSet.length > 0 && opts.souledMode !== 'gmi-memory') {
             return refuse(
-              `${recallSet.map((name) => RECALL_FLAGS[name]).join(', ')}: --budget, --gmi-memory-layout and --recall set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`
+              `${recallSet.map((name) => RECALL_FLAGS[name]).join(', ')}: --budget, --gmi-memory-layout, --recall and --rerank set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`
             );
           }
         } else if (recallSet.length > 0 && !(driver === 'gmi' && agentMemory === 'on')) {

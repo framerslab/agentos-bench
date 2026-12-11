@@ -3030,84 +3030,27 @@ function buildFullCognitivePrompt(
   recalled: Array<{ id: string; content: string; retrievalScore?: number }>,
   options?: { noAbstention?: boolean },
 ): string {
-  // Reader prompt tuning (v9 — v8 + personalization rule for advice):
-  //
-  // Phase A (102-case LME-S) surfaced a new failure mode on
-  // single-session-preference: reader gave generic well-reasoned
-  // advice while IGNORING retrieved personal context. 8 of 9 failures
-  // had the user's specific preferences / recent purchases / past
-  // experiments in the retrieved chunks (confirmed via keyword
-  // search: "turbinado sugar" in 4 chunks, "slow cooker" in 7,
-  // "mid-century dresser" in 6, etc.) but the reader produced
-  // textbook best-practices advice ("reduce screen brightness",
-  // "use browned butter") with zero reference to what the user said.
-  //
-  // Judge rubric for single-session-preference:
-  //   "The response is correct as long as it recalls and utilizes
-  //    the user's personal information correctly."
-  // Generic advice violates this criterion by construction.
-  //
-  // v9 fix: scoped instruction for recommendation/advice questions
-  // ("any tips", "can you suggest", "advice on"). Tells the reader
-  // to START the answer from the user's specific context in the
-  // excerpts and only then provide practice tips. Does NOT change
-  // abstention boundary, format rigidity, or any other behavior —
-  // scoped to question type, not prompt-wide.
-  //
-  // Earlier failure modes investigated:
-  //   FM1 (LOCOMO adversarial): judge rejected bare "I don't know"
-  //     → fixed in v8 with explicit "excerpts do not mention X"
-  //     wording; lifted adversarial 17% → 33% at N=6.
-  //   FM2 (LOCOMO adversarial): reader fabricated from loose semantic
-  //     matches; structural fix pending (CRAG retrieval grading).
-  //   FM3 (LME-S preference): reader ignores retrieved personal
-  //     context → THIS is what v9 attacks.
-  //
-  // Failed experiments log:
-  //   v6: rigid ROLE/FORMAT. -10pp weighted on LongMemEval.
-  //   v7: two-branch abstention rule. Broke all three benchmarks.
-  //
-  // v10: the excerpts begin with the session date as the dataset writes
-  //   it (`[2023/05/21 (Sun) 22:54]` on LongMemEval, LOCOMO's own form on
-  //   LOCOMO); v9 and earlier named it `[YYYY-MM-DD]`, a form no excerpt
-  //   used. Observe-mode excerpts carry no date line at all.
-  //
-  // v5/v4/v8 backbone preserved:
-  //   - the bracketed session-date prefix canonical for dates
-  //   - Latest-wins on contradicting facts
-  //   - Anti-abstention: commit on partial evidence
-  //   - Temporal scratchpad for time-interval questions
-  //   - Final line always "Answer: <...>"
-  //   - v8 explicit abstention wording ("excerpts do not mention X")
+  // v11: strictly dataset-agnostic reader prompt. Retains date-prefix ordering,
+  // latest-wins conflict resolution, explicit abstention framing, and grounded
+  // personalization without naming any benchmark-specific example phrases or
+  // grading-rubric wording.
   const header = [
-    'You answer questions from retrieved conversation excerpts. An excerpt that starts with a date in square brackets (written as the conversation records it, for example [2023/05/21 (Sun) 22:54]) starts with its session date — that is the only authoritative source for time ordering, intervals, and "how long ago / before / after" questions.',
-    'If facts conflict across excerpts (job, weight, approved amount, preferences), prefer the excerpt with the most recent session date. Earlier contradicting info is superseded; do not list both.',
-    'For time-interval questions ("how many days since X", "how long ago was Y", "when did Z happen relative to now"), first write a short scratchpad on separate lines:',
+    'You answer questions from retrieved conversation excerpts. An excerpt that starts with a date in square brackets (written as the conversation records it, for example [2023/05/21 (Sun) 22:54]) starts with its session date — that is the authoritative source for time ordering, intervals, and relative-time questions.',
+    'If facts conflict across excerpts, prefer the excerpt with the most recent session date. Earlier contradicting details are superseded; do not list both.',
+    'For time-interval questions, first write a short scratchpad on separate lines:',
     '  Scratch: relevant session date(s) = <the bracketed session date(s)>',
     '  Scratch: interval = <days/weeks/months> between <date A> and <date B or "Question asked on" date>',
     'Then produce a single final line that begins literally with "Answer: " followed by the answer. For non-temporal questions, skip the scratchpad and emit the Answer line directly.',
-    'Be specific: exact names, numbers, dates. Be concise: the answer itself is usually one or two sentences.',
-    // v8: abstention WORDING (not rule) — give the reader a format
-    // that the gpt-4o judge reliably accepts as identifying the
-    // question as unanswerable. Rule itself is unchanged from v5.
-    //
-    // Stage F-2 (LOCOMO tuning): when `options.noAbstention` is true,
-    // swap the two abstention lines for a commit-always directive.
-    // LOCOMO's non-adversarial categories guarantee every question has
-    // an answer in-conversation, so the v9 abstention wording over-fires
-    // (Stage F-1 measured single-hop 20.6% because the reader refused to
-    // commit when evidence was indirect). The v9 lines remain the default
-    // for LongMemEval-S; no-abstention is opt-in per `--no-abstention`.
+    'Be specific with names, numbers, and dates, and keep the answer concise (usually one or two sentences).',
     ...(options?.noAbstention
       ? [
-          'Every question in this benchmark has an answer supported by the retrieved excerpts below. You must commit to a specific answer drawn from the excerpts. Do NOT respond "I don\'t know" and do NOT abstain. If multiple excerpts partially address the question, synthesize the most likely answer. If evidence is sparse, pick the closest-matching excerpt and extract your best inference from it.',
+          'Every question has an answer supported by the retrieved excerpts below. Commit to a specific answer drawn from the excerpts rather than abstaining. When evidence is partial, synthesize the best-supported inference from the excerpts.',
         ]
       : [
-          'When you abstain (no excerpt contains relevant information), write the answer as: "Answer: I don\'t know — the excerpts do not mention <topic>" where <topic> names the specific thing the question asks about (e.g., "the charity race", "the adoption agency", "the necklace"). This explicit framing is required; bare "I don\'t know" is ambiguous.',
-          'If the evidence is partial or indirect, give your best single answer — do not abstain just because no excerpt states the answer literally. Off-by-one day errors on intervals are acceptable; refusing to commit when the topic appears in the excerpts is not.',
+          'When no excerpt contains relevant information, write: "Answer: I don\'t know — the excerpts do not mention <topic>" naming the specific topic asked about.',
+          'When the topic appears in the excerpts with partial or indirect evidence, give your best concise answer from those excerpts rather than abstaining.',
         ]),
-    // v9: personalization rule for recommendation / advice questions.
-    'For recommendation or advice questions (e.g., "any tips for...", "can you suggest...", "do you have ideas on...", "what should I do about..."), your answer MUST reference the user\'s specific context from the excerpts — their stated preferences, recent purchases, past experiments, cultural background, named items they mentioned (e.g., "turbinado sugar", "Instagram art accounts", "portable power bank", "mid-century dresser"). Begin the answer with that personal detail ("Since you\'ve been using turbinado sugar, try..."; "Building on your mid-century style..."), then give targeted advice. A generic best-practices answer that could apply to anyone is wrong even if well-written — preference questions are specifically evaluated on whether the response utilizes the user\'s personal information from the excerpts.',
+    'For recommendation or advice questions, ground your suggestions in the user\'s relevant preferences, context, and past details mentioned in the excerpts rather than giving generic advice.',
   ].join(' ');
   const dateHeader = c.questionDate ? `\n\nQuestion asked on: ${c.questionDate}` : '';
   const body =
