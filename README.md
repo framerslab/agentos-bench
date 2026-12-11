@@ -236,7 +236,14 @@ pnpm bench run longmemeval-s --driver gmi --reader gpt-4o-mini \
 pnpm bench run longmemeval-s --driver gmi --reader gpt-4o-mini \
   --embedder-model text-embedding-3-small --judge-model gpt-4o --budget 1600 --case-ids ids.json \
   --recall hybrid --rerank local:cross-encoder/ms-marco-MiniLM-L6-v2@233902d25c440f23af6f7d6e94d2946bac0bee0a
+
+# Stacked GraphRAG (Layer 1 entity-graph activation + Layer 2 per-scope GraphRAG + hybrid recall)
+pnpm bench run longmemeval-s --driver gmi --reader gpt-6.2-sol \
+  --embedder-model text-embedding-3-small --judge-model gpt-6.2-sol --budget 6400 --case-ids ids.json \
+  --recall hybrid --graph-activation --graphrag
 ```
+
+With `--driver gmi` or `--driver souled --souled-mode gmi-memory`, `--graph-activation` enables Layer 1 scoped entity-graph spreading activation (`memory.graphActivation: true`), `--graphrag` enables Layer 2 per-scope GraphRAG community retrieval (`memory.graphRag: true`), and `--rerank local:<model>@<revision>` runs a pinned local cross-encoder over the recalled pool.
 
 How a case runs:
 
@@ -454,6 +461,9 @@ pnpm bench persona emit --pack ./my-pack \
   --order-seed 42 --repeat-seed 84 --out ./judging
 pnpm bench persona judge --items ./judging --judge-provider openai --judge-model gpt-4o-2024-08-06 --out ./answers
 pnpm bench persona judge --items ./judging --judge-provider openai --judge-model gpt-6.2-sol --out ./answers
+# Cross-vendor second seat (Anthropic)
+pnpm bench persona judge --items ./judging --judge-provider anthropic --judge-model claude-sonnet-5-5 --out ./answers
+# Pass --p1-budget <tokens> on `persona run --arm P1` and `persona report` to calibrate P1 wire tokens against P2/P4
 pnpm bench persona report --pack ./my-pack --sealed ./judging/sealed.json \
   --answers ./answers/answers-openai-gpt-4o-2024-08-06-*.json ./answers/answers-openai-gpt-6.2-sol-*.json \
   --run ./runs/persona-run-P0-….json ./runs/persona-run-P1-….json ./runs/persona-run-P2-….json \
