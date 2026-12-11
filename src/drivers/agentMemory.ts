@@ -4,6 +4,7 @@
  * is recorded under. Kept apart from the drivers so the CLI and the result store can read them without loading the
  * agent runtime.
  */
+import { createHash } from 'node:crypto';
 import type { MemoryFraming } from './memoryFraming.js';
 import type { GmiRecallMode, GmiRerank } from './recall.js';
 import { STORE_RECALL_LIMIT } from './storeProvider.js';
@@ -87,6 +88,12 @@ export interface SouledRecall {
   rerank?: GmiRerank;
 }
 
+/** Canonical plain copy of a `GmiRerank` value in fixed property order (no prototype getters or key-order drift). */
+export function canonicalGmiRerank(rerank: GmiRerank): GmiRerank {
+  if (rerank === 'none') return 'none';
+  return { kind: 'local', model: rerank.model, revision: rerank.revision };
+}
+
 /**
  * The recall settings a `gmi-memory` row hands the soul's cognitive memory: the budget (`--budget`), the layout
  * (`--gmi-memory-layout`), the retrieval mode (`--recall`), and the reranker (`--rerank`), each only when the run sets
@@ -100,7 +107,7 @@ export function souledRecallOf<R extends SouledRecall>(
     ...(recall.budgetTokens !== undefined ? { budgetTokens: recall.budgetTokens } : {}),
     ...(recall.layout !== undefined ? { layout: recall.layout } : {}),
     ...(recall.retrieval !== undefined ? { retrieval: recall.retrieval } : {}),
-    ...(recall.rerank !== undefined ? { rerank: recall.rerank } : {}),
+    ...(recall.rerank !== undefined ? { rerank: canonicalGmiRerank(recall.rerank) } : {}),
   } as unknown as Pick<R, 'budgetTokens' | 'layout' | 'retrieval' | 'rerank'>;
 }
 
@@ -158,12 +165,14 @@ export function driverLabel(config: {
     if (config.gmiRecall?.layout !== undefined) parts.push(`layout-${config.gmiRecall.layout}`);
     if (config.gmiRecall?.retrieval !== undefined) parts.push(`recall-${config.gmiRecall.retrieval}`);
     if (config.gmiRecall?.rerank !== undefined) {
-      const rr = config.gmiRecall.rerank;
-      parts.push(
-        rr === 'none'
-          ? 'rerank-none'
-          : `rerank-local-${rr.model.replace(/[^A-Za-z0-9._-]+/g, '_')}-${rr.revision.slice(0, 8)}`,
-      );
+      const rr = canonicalGmiRerank(config.gmiRecall.rerank);
+      if (rr === 'none') {
+        parts.push('rerank-none');
+      } else {
+        const digest = createHash('sha256').update(`${rr.model}@${rr.revision}`).digest('hex').slice(0, 12);
+        const hint = rr.model.replace(/[^A-Za-z0-9.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
+        parts.push(hint ? `rerank-local-${hint}-${digest}` : `rerank-local-${digest}`);
+      }
     }
   }
   const recallLimit = namedStoreRecallLimit(config);

@@ -1069,6 +1069,34 @@ describe('the souled-agent driver', () => {
       expect(
         driverLabel({ driver: 'souled', souledMode: 'gmi-memory', gmiRecall: { budgetTokens: 2000, layout: 'split', retrieval: 'hybrid', rerank: 'none' } }),
       ).toBe('souled-gmi-memory-budget-2000-layout-split-recall-hybrid-rerank-none');
+
+      // Slash vs underscore model IDs and same-prefix revisions get distinct digest-backed labels.
+      const revA = 'a'.repeat(40);
+      const revB = `${'a'.repeat(8)}${'b'.repeat(32)}`;
+      const slashLabel = driverLabel({
+        driver: 'souled',
+        souledMode: 'gmi-memory',
+        gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: revA } },
+      });
+      const underscoreLabel = driverLabel({
+        driver: 'souled',
+        souledMode: 'gmi-memory',
+        gmiRecall: { rerank: { kind: 'local', model: 'org_model', revision: revA } },
+      });
+      const samePrefixRevLabel = driverLabel({
+        driver: 'souled',
+        souledMode: 'gmi-memory',
+        gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: revB } },
+      });
+      expect(slashLabel).toContain('rerank-local-');
+      expect(slashLabel).not.toBe(underscoreLabel);
+      expect(slashLabel).not.toBe(samePrefixRevLabel);
+
+      // Canonicalizes plain objects with different property insertion orders identically.
+      const reordered = { revision: revA, model: 'org/model', kind: 'local' } as const;
+      expect(JSON.stringify(souledRecallOf({ gmiRecall: { rerank: reordered } }))).toBe(
+        JSON.stringify(souledRecallOf({ gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: revA } } })),
+      );
       expect(driverLabel({ driver: 'souled', souledMode: 'gmi-memory', gmiRecall: { retrieval: 'hybrid' } })).toBe(
         'souled-gmi-memory-recall-hybrid',
       );

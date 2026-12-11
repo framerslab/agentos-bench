@@ -16,7 +16,9 @@ const BANNED_DATASET_LEAK_PHRASES = [
 
 describe('LongMemEval reader prompt hygiene (v11+)', () => {
   it('uses dataset-agnostic reader prompt version v11 or newer', () => {
-    expect(READER_PROMPT_VERSION).toBe('v11');
+    const match = /^v(\d+)$/.exec(READER_PROMPT_VERSION);
+    expect(match).not.toBeNull();
+    expect(Number(match![1])).toBeGreaterThanOrEqual(11);
   });
 
   it('contains zero benchmark-derived example phrases or rubric coaching in LongMemEvalS.ts', () => {

@@ -30,9 +30,8 @@ export function parseGmiRecallMode(value: string): GmiRecallMode {
 }
 
 /**
- * `--rerank` under `--driver gmi`: `none`, or `local:<model>@<revision>`, a cross-encoder in this process at a pinned
- * commit of the model's repository. No remote provider and no LLM judge: either would send memory text out of the
- * process, and the driver measures what can become the library's default.
+ * `--rerank` under `--driver gmi` or `--driver souled --souled-mode gmi-memory`: `none`, or
+ * `local:<model>@<revision>`, a cross-encoder in this process at a pinned commit of the model's repository.
  */
 export function parseGmiRerank(value: string): GmiRerank {
   if (value === 'none') return 'none';
@@ -41,7 +40,7 @@ export function parseGmiRerank(value: string): GmiRerank {
   const revision = match?.[2];
   if (!model || !revision || !MODEL_ID.test(model) || model.includes('..') || !COMMIT_ID.test(revision)) {
     throw new Error(
-      `--rerank with --driver gmi must be 'none' or 'local:<model>@<revision>', where <model> is a Hugging Face model id and <revision> a whole commit id of its repository in lower case (40 or 64 hexadecimal characters); got '${value}'`
+      `--rerank with --driver gmi or --driver souled must be 'none' or 'local:<model>@<revision>', where <model> is a Hugging Face model id and <revision> a whole commit id of its repository in lower case (40 or 64 hexadecimal characters); got '${value}'`
     );
   }
   return { kind: 'local', model, revision };

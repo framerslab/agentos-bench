@@ -1309,6 +1309,13 @@ function readSouledRecallSnapshot(raw: unknown): {
     const value = source[key];
     if (value !== undefined) record[key] = value;
   }
+  // Canonicalize nested `rerank` object once in fixed field order so getter-backed instances
+  // or differently ordered plain objects never diverge between validation, cache keys, and execution.
+  const rawRerank = record.rerank;
+  if (typeof rawRerank === 'object' && rawRerank !== null && !Array.isArray(rawRerank)) {
+    const r = rawRerank as { kind?: unknown; model?: unknown; revision?: unknown };
+    record.rerank = { kind: r.kind, model: r.model, revision: r.revision };
+  }
   return { record: Object.keys(record).length > 0 ? record : undefined, error: null };
 }
 
