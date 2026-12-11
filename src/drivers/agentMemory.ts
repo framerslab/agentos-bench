@@ -170,7 +170,12 @@ export function driverLabel(config: {
         parts.push('rerank-none');
       } else {
         const digest = createHash('sha256').update(`${rr.model}@${rr.revision}`).digest('hex').slice(0, 12);
-        const hint = rr.model.replace(/[^A-Za-z0-9.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
+        const rawHint = rr.model.slice(0, 48).replace(/[^A-Za-z0-9.-]/g, '-');
+        let start = 0;
+        let end = rawHint.length;
+        while (start < end && rawHint[start] === '-') start += 1;
+        while (end > start && rawHint[end - 1] === '-') end -= 1;
+        const hint = rawHint.slice(start, end).slice(0, 24);
         parts.push(hint ? `rerank-local-${hint}-${digest}` : `rerank-local-${digest}`);
       }
     }
