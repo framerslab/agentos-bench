@@ -199,6 +199,7 @@ export function registerPersonaCommands(program: Command): void {
     .requiredOption('--arm <arm>', 'P0 | P1 | P2 | P4', parsePersonaArm)
     .option('--scripts <ids>', 'Comma-separated script ids, run in the pack\'s order. Unset: every script.')
     .requiredOption('--budget <tokens>', 'The memory block\'s budget: P1\'s store budget, P2\'s and P4\'s recall budget (>= 1, in digits).', positiveInteger('--budget'))
+    .option('--p1-budget <tokens>', 'Optional calibrated store budget for --arm P1 to match delivered wire tokens against P2/P4 (>= 1, in digits).', positiveInteger('--p1-budget'))
     .requiredOption('--limit <n>', 'P1\'s store recall limit; P2 and P4 take only cognitive memory\'s fixed dense candidate count (20).', positiveInteger('--limit'))
     .requiredOption('--reader <model>', 'The subject model.')
     .option('--reader-snapshot <id>', 'The dated snapshot every request names and every response must name.')
@@ -218,6 +219,7 @@ export function registerPersonaCommands(program: Command): void {
         arm: PersonaArm;
         scripts?: string;
         budget: number;
+        p1Budget?: number;
         limit: number;
         reader: string;
         readerSnapshot?: string;
@@ -244,6 +246,7 @@ export function registerPersonaCommands(program: Command): void {
           arm: opts.arm,
           ...(scripts ? { scripts } : {}),
           budget: opts.budget,
+          ...(opts.p1Budget !== undefined ? { p1Budget: opts.p1Budget } : {}),
           limit: opts.limit,
           reader: opts.reader,
           ...(opts.readerSnapshot ? { readerSnapshot: opts.readerSnapshot } : {}),
@@ -437,13 +440,14 @@ export function registerPersonaCommands(program: Command): void {
     .description('Join sealed.json with the seats\' answers and the arms\' run files: report.json and report.md.')
     .requiredOption('--pack <dir>', `The folder that holds ${PACK_FILE}`)
     .requiredOption('--sealed <file>', 'The sealed.json persona emit wrote')
-    .requiredOption('--answers <files...>', 'The seats\' answers files: the primary OpenAI seat first, then the second, and the Anthropic seat')
+    .requiredOption('--answers <files...>', 'The seats\' answers files: two OpenAI deciding seats (plus an optional Anthropic sensitivity seat), or a cross-vendor deciding pair of one OpenAI seat and one Anthropic seat')
     .requiredOption('--run <files...>', 'The run file of each arm the set was emitted from: the scored runs, or for a dry set the dry runs')
     .option('--dry-run <files...>', 'The dry run file of each arm, for matched-delivery checks 1 to 3')
     .option('--budget <tokens>', 'The budget every memory arm ran at (2000 by default)', positiveInteger('--budget'))
+    .option('--p1-budget <tokens>', 'Optional calibrated budget P1 ran at to match delivered wire tokens against P2/P4', positiveInteger('--p1-budget'))
     .option('--limit <n>', 'The recall limit every memory arm ran at (20 by default)', positiveInteger('--limit'))
     .requiredOption('--out <dir>', 'The folder report.json and report.md are written to')
-    .action(async (opts: { pack: string; sealed: string; answers: string[]; run: string[]; dryRun?: string[]; budget?: number; limit?: number; out: string }) => {
+    .action(async (opts: { pack: string; sealed: string; answers: string[]; run: string[]; dryRun?: string[]; budget?: number; p1Budget?: number; limit?: number; out: string }) => {
       const read = await readPack(opts.pack);
       if ('error' in read) return refuse(read.error);
       const sealed = await readJson(opts.sealed, '--sealed');
@@ -451,7 +455,7 @@ export function registerPersonaCommands(program: Command): void {
       const key = sealed.value as SealedFile;
       if (key.packSha256 !== packSha256(read.bytes)) return refuse(`--pack ${opts.pack}: its SHA-256 is not the one sealed.json was emitted from`);
       const pack = personaPackSchema.parse(read.raw);
-      const expect = { budget: opts.budget ?? 2000, limit: opts.limit ?? 20 };
+      const expect = { budget: opts.budget ?? 2000, limit: opts.limit ?? 20, ...(opts.p1Budget !== undefined ? { p1Budget: opts.p1Budget } : {}) };
       const scoredScripts = new Set(pack.scripts.filter((s) => !s.dry).map((s) => s.id));
       const dryScripts = new Set(pack.scripts.filter((s) => s.dry).map((s) => s.id));
       const seats: JudgeRun[] = [];

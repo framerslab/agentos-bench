@@ -128,8 +128,13 @@ export function dryRunProblem(dry: PersonaRunFile, scored: PersonaRunFile, packS
   if ((dry.pins?.driverVersion ?? null) !== (scored.pins?.driverVersion ?? null)) {
     return `its driver version is ${dry.pins?.driverVersion ?? 'unknown'}, the scored ${scored.arm} run's ${scored.pins?.driverVersion ?? 'unknown'}`;
   }
-  for (const setting of ['model', 'maxTokens', 'budget', 'limit'] as const) {
+  for (const setting of ['model', 'maxTokens', 'limit'] as const) {
     if (dry.config[setting] !== scored.config[setting]) return `its ${setting} is ${dry.config[setting]}, the scored ${scored.arm} run's ${scored.config[setting]}`;
+  }
+  const dryBudget = scored.arm === 'P1' ? (dry.config.p1Budget ?? dry.config.budget) : dry.config.budget;
+  const scoredBudget = scored.arm === 'P1' ? (scored.config.p1Budget ?? scored.config.budget) : scored.config.budget;
+  if (dryBudget !== scoredBudget) {
+    return `its effective budget is ${dryBudget}, the scored ${scored.arm} run's ${scoredBudget}`;
   }
   if ((dry.config.flags.embedderModel ?? null) !== (scored.config.flags.embedderModel ?? null)) return `its embedder is not the scored ${scored.arm} run's`;
   if (!dry.conversations.some((c) => dryScripts.has(c.scriptId))) return "it holds none of the pack's dry scripts";
@@ -153,7 +158,7 @@ export function runFileCapProblem(run: PersonaRunFile): string | null {
  */
 export function armRecordsOf(
   run: PersonaRunFile,
-  expect: { budget: number; limit: number } = { budget: 2000, limit: 20 },
+  expect: { budget: number; limit: number; p1Budget?: number } = { budget: 2000, limit: 20 },
   scripts?: ReadonlySet<string>,
   deliveryScripts?: ReadonlySet<string>,
 ) {
@@ -179,8 +184,10 @@ export function armRecordsOf(
       missing === 0 &&
       present.every((n) => n <= expect.limit) &&
       (run.arm === 'P1' || Math.max(...present) === expect.limit);
+  const expectedBudget = run.arm === 'P1' ? (expect.p1Budget ?? expect.budget) : expect.budget;
+  const actualBudget = run.arm === 'P1' ? (run.config.p1Budget ?? run.config.budget) : run.config.budget;
   const delivery: ArmDelivery = {
-    configured: !memoryArm || (run.config.budget === expect.budget && run.config.limit === expect.limit),
+    configured: !memoryArm || (actualBudget === expectedBudget && run.config.limit === expect.limit),
     capHeld,
     ...(memoryArm ? { cap: { counted, turns: counts.length, missing, max: present.length > 0 ? Math.max(...present) : null } } : {}),
     meanTokens: tokens.length > 0 ? mean(tokens) : null,
@@ -549,7 +556,10 @@ function passRate(
 export interface ReportInput {
   pack: PersonaPack;
   sealed: SealedFile;
-  /** Each seat's answers: the OpenAI seats in order (primary, then second), and the Anthropic seat. */
+  /**
+   * Each seat's answers: either two OpenAI seats (primary, second) plus an optional Anthropic sensitivity seat, or a
+   * cross-vendor deciding pair of one OpenAI seat (primary) and one Anthropic seat (second).
+   */
   seats: JudgeRun[];
   records: ArmRecords;
 }
@@ -585,10 +595,14 @@ export function buildReport(input: ReportInput): PersonaReport {
     run,
     answers: new Map(run.answers.map((a) => [a.id, a.ungraded ? null : a.answer])),
   });
+  // Two-seat cross-vendor mode: when exactly one OpenAI seat and one Anthropic seat are supplied (e.g. gpt-6.2-sol +
+  // claude-sonnet-5-5), the Anthropic seat serves as the second deciding judge. When two OpenAI seats are supplied,
+  // they are the deciding pair and an Anthropic seat stays the vendor-sensitivity seat.
+  const crossVendorSecond = openai.length === 1 && claudeRun !== undefined;
   const seats: Seat[] = [
     toSeat(openai[0]!, 'primary'),
-    ...(openai[1] ? [toSeat(openai[1], 'second')] : []),
-    ...(claudeRun ? [toSeat(claudeRun, 'claude')] : []),
+    ...(openai[1] ? [toSeat(openai[1], 'second')] : crossVendorSecond ? [toSeat(claudeRun!, 'second')] : []),
+    ...(!crossVendorSecond && claudeRun ? [toSeat(claudeRun, 'claude')] : []),
   ];
   const primary = seats[0]!;
   const second = seats.find((s) => s.role === 'second');

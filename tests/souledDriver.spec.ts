@@ -1134,6 +1134,36 @@ describe('the souled-agent driver', () => {
       }
       expect(serialised({ layout: 'split' })).not.toBe(serialised({ budgetTokens: 2000, layout: 'split' }));
       expect(serialised({ retrieval: 'hybrid' })).not.toBe(serialised(undefined));
+
+      // Layer 1 (--graph-activation) and Layer 2 (--graphrag) labels, canonical souled recall, and distinct cache keys.
+      expect(driverLabel({ driver: 'souled', souledMode: 'gmi-memory', gmiRecall: { graphActivation: true } })).toBe(
+        'souled-gmi-memory-graph-act',
+      );
+      expect(
+        driverLabel({
+          driver: 'souled',
+          souledMode: 'gmi-memory',
+          gmiRecall: { retrieval: 'hybrid', graphActivation: true, graphRag: true },
+        }),
+      ).toBe('souled-gmi-memory-recall-hybrid-graph-act-graphrag');
+      expect(driverLabel({ driver: 'gmi', gmiRecall: { graphActivation: true, graphRag: true } })).toBe(
+        'gmi-graph-act-graphrag',
+      );
+      expect(souledRecallOf({ gmiRecall: { retrieval: 'hybrid', graphActivation: true, graphRag: true } })).toEqual({
+        retrieval: 'hybrid',
+        graphActivation: true,
+        graphRag: true,
+      });
+      expect(souledRecallOf({ gmiRecall: { retrieval: 'hybrid', graphActivation: false, graphRag: false } })).toEqual({
+        retrieval: 'hybrid',
+      });
+      const graphKeys = [
+        serialised({ retrieval: 'hybrid' }),
+        serialised({ retrieval: 'hybrid', graphActivation: true }),
+        serialised({ retrieval: 'hybrid', graphRag: true }),
+        serialised({ retrieval: 'hybrid', graphActivation: true, graphRag: true }),
+      ];
+      expect(new Set(graphKeys).size).toBe(graphKeys.length);
     });
   });
 });

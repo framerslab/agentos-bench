@@ -369,6 +369,10 @@ export interface RunConfig {
      * driver's cache fingerprint with the other recall settings. Unset: not passed, the library's default.
      */
     layout?: 'note' | 'split' | 'records' | 'records-dated';
+    /** Layer 1 entity-graph Anderson spreading activation (`memory.graphActivation`, `--graph-activation`). */
+    graphActivation?: boolean;
+    /** Layer 2 per-scope GraphRAG retrieval (`memory.graphRag`, `--graphrag`). */
+    graphRag?: boolean;
   };
 
   /**

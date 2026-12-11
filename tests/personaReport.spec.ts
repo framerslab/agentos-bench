@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { personaPackSchema } from '../src/benchmarks/persona/pack.js';
 import type { SealedFile, SealedItem } from '../src/benchmarks/persona/judging.js';
 import type { JudgeRun } from '../src/benchmarks/persona/seat.js';
-import { buildReport, matched, matchedDelivery, reportMarkdown, type ArmDelivery, type ArmRecords, type Contrast, type PersonaReport } from '../src/benchmarks/persona/report.js';
+import { armRecordsOf, buildReport, matched, matchedDelivery, reportMarkdown, type ArmDelivery, type ArmRecords, type Contrast, type PersonaReport } from '../src/benchmarks/persona/report.js';
 import { signFlipPValue } from '../src/benchmarks/persona/stats.js';
 import { personaFixture } from './helpers/personaFixture.js';
 
@@ -620,5 +620,75 @@ describe('the persona report', () => {
     const masked = r.secondary.masked.find((m) => m.contrast === 'P4-P1' && m.outcome === 'persona')!;
     expect(masked.estimate).toBe(1);
     expect(JSON.stringify(r)).not.toContain('masking-limited');
+  });
+
+  it('uses an Anthropic seat as the second deciding judge when paired with one OpenAI seat', () => {
+    const r = reportOf({ memory: memoryOf(() => 3) }, recordsOf(EVEN, EVEN), [
+      { model: 'gpt-6.2-sol' },
+      { model: 'claude-sonnet-5-5', provider: 'anthropic' },
+    ]);
+    expect(r.mechanicsOnly).toBe(false);
+    expect(r.seats.map((s) => [s.role, s.model])).toEqual([
+      ['primary', 'gpt-6.2-sol'],
+      ['second', 'claude-sonnet-5-5'],
+    ]);
+    expect(line(r, 'P2-P1', 'memory').reading).toBe('ahead');
+    expect(line(r, 'P2-P1', 'memory').labels).not.toContain('one deciding judge');
+  });
+
+  it('validates calibrated p1Budget on P1 while keeping P2 and P4 on expect.budget', () => {
+    const baseRun = (arm: 'P1' | 'P2', budget: number, p1Budget?: number) =>
+      ({
+        version: 'persona-run/1',
+        arm,
+        config: {
+          arm,
+          flags: {} as never,
+          upstream: 'https://api.openai.com/v1',
+          model: 'gpt-4o-mini-2024-07-18',
+          maxTokens: 300,
+          budget,
+          ...(p1Budget !== undefined ? { p1Budget } : {}),
+          limit: 20,
+          scripts: ['s1'],
+        },
+        pins: { agentos: '0.23.1', packSha256: 'abc', driverVersion: 'v1' },
+        instructions: {},
+        conversations: [
+          {
+            scriptId: 's1',
+            cardId: 'c1',
+            instructionSha256: 'h1',
+            completed: true,
+            tries: [
+              {
+                completed: true,
+                bookedUsd: 0.01,
+                embeddingUsd: 0,
+                attempts: [],
+                turns: [
+                  {
+                    turn: 9,
+                    session: 2,
+                    reply: 'ok',
+                    wireMemory: { encoding: 'o200k_base', blocks: 1, chars: 6400, tokens: 1680 },
+                    candidates: arm === 'P1' ? { source: 'store', recalled: 20 } : { source: 'memoryRecall', dense: 20 },
+                  },
+                ],
+              },
+            ],
+            results: [],
+          },
+        ],
+        costs: { readerUsd: 0.01, embeddingUsd: 0, totalUsd: 0.01, attempts: 1, unpricedAttempts: 0 },
+        stopped: null,
+      }) as never;
+
+    const p1 = armRecordsOf(baseRun('P1', 2000, 1550), { budget: 2000, p1Budget: 1550, limit: 20 });
+    const p1Wrong = armRecordsOf(baseRun('P1', 2000, 2000), { budget: 2000, p1Budget: 1550, limit: 20 });
+    const p2 = armRecordsOf(baseRun('P2', 2000), { budget: 2000, p1Budget: 1550, limit: 20 });
+    expect(p1.delivery.configured).toBe(true);
+    expect(p1Wrong.delivery.configured).toBe(false);
+    expect(p2.delivery.configured).toBe(true);
   });
 });
