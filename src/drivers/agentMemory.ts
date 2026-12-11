@@ -192,7 +192,7 @@ export function driverLabel(config: {
       }
     }
   }
-  if (config.driver === 'souled' || config.driver === 'gmi') {
+  if ((config.driver === 'souled' && souledModeOf(config) === 'gmi-memory') || (config.driver === 'gmi' && mode === 'on')) {
     if (config.gmiRecall?.graphActivation === true) parts.push('graph-act');
     if (config.gmiRecall?.graphRag === true) parts.push('graphrag');
   }

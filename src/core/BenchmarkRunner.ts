@@ -1228,10 +1228,17 @@ function notRunForSpend(c: BenchCase, limit: number): CaseResult {
 }
 
 /** The recall settings a souled row's cognitive memory takes (`--souled-mode gmi-memory`). */
-const SOULED_RECALL_KEYS: ReadonlySet<string> = new Set(['budgetTokens', 'layout', 'retrieval', 'rerank']);
+const SOULED_RECALL_KEYS: ReadonlySet<string> = new Set([
+  'budgetTokens',
+  'layout',
+  'retrieval',
+  'rerank',
+  'graphActivation',
+  'graphRag',
+]);
 
 /** Known `GmiRecallConfig` keys checked directly so inherited/non-enumerable getters cannot slip past validation. */
-const KNOWN_GMI_RECALL_KEYS = ['budgetTokens', 'layout', 'retrieval', 'store', 'rerank'] as const;
+const KNOWN_GMI_RECALL_KEYS = ['budgetTokens', 'layout', 'retrieval', 'store', 'rerank', 'graphActivation', 'graphRag'] as const;
 
 /** Safe diagnostic representation for rejected values (`bigint`, `symbol`, `null`, arrays, etc.). */
 function formatRejectedValue(value: unknown): string {
@@ -1332,7 +1339,7 @@ export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'soule
   const set = Object.keys(record);
   const other = set.filter((key) => !SOULED_RECALL_KEYS.has(key));
   if (other.length > 0) {
-    return `gmiRecall.${other.join(', gmiRecall.')}: the soul keeps its own store, so only the budget (--budget), the layout (--gmi-memory-layout), the retrieval mode (--recall) and the reranker (--rerank) set a souled agent's recall`;
+    return `gmiRecall.${other.join(', gmiRecall.')}: the soul keeps its own store, so only the budget (--budget), the layout (--gmi-memory-layout), the retrieval mode (--recall), the reranker (--rerank), --graph-activation and --graphrag set a souled agent's recall`;
   }
   // The CLI takes a budget of 1 or more written in digits; a direct caller's 0, fraction, NaN or text is refused alike,
   // before the library is handed a budget the run would be labelled and keyed by.
@@ -1364,8 +1371,16 @@ export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'soule
       return `gmiRecall.rerank must be 'none' or { kind: 'local', model, revision }, as --rerank takes it, got ${formatRejectedValue(rerank)}`;
     }
   }
+  const graphActivation: unknown = record.graphActivation;
+  if (graphActivation !== undefined && typeof graphActivation !== 'boolean') {
+    return `gmiRecall.graphActivation must be a boolean, got ${formatRejectedValue(graphActivation)}`;
+  }
+  const graphRag: unknown = record.graphRag;
+  if (graphRag !== undefined && typeof graphRag !== 'boolean') {
+    return `gmiRecall.graphRag must be a boolean, got ${formatRejectedValue(graphRag)}`;
+  }
   if (souledModeOf(config) !== 'gmi-memory') {
-    return `--budget, --gmi-memory-layout, --recall and --rerank set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`;
+    return `--budget, --gmi-memory-layout, --recall, --rerank, --graph-activation and --graphrag set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`;
   }
   return null;
 }
@@ -1421,6 +1436,15 @@ export class BenchmarkRunner {
       }
       const layoutProblem = await gmiMemoryLayoutProblem(undefined, { layout: workingConfig.gmiRecall?.layout });
       if (layoutProblem) throw new Error(`--driver ${workingConfig.driver}: ${layoutProblem}`);
+    }
+    if (workingConfig.gmiRecall?.graphActivation === true || workingConfig.gmiRecall?.graphRag === true) {
+      const souledMemory = workingConfig.driver === 'souled' && souledModeOf(workingConfig) === 'gmi-memory';
+      const gmiMemory = workingConfig.driver === 'gmi' && agentMemoryOf(workingConfig) === 'on';
+      if (!souledMemory && !gmiMemory) {
+        throw new Error(
+          '--graph-activation and --graphrag require cognitive memory (--driver gmi with memory on, or --driver souled --souled-mode gmi-memory)',
+        );
+      }
     }
     // A souled row named for another driver, or for none, would be a row that changed nothing.
     if (workingConfig.gmiResendMemory && (workingConfig.driver !== 'souled' || workingConfig.souledMode !== 'gmi-memory')) {

@@ -440,7 +440,7 @@ export function registerPersonaCommands(program: Command): void {
     .description('Join sealed.json with the seats\' answers and the arms\' run files: report.json and report.md.')
     .requiredOption('--pack <dir>', `The folder that holds ${PACK_FILE}`)
     .requiredOption('--sealed <file>', 'The sealed.json persona emit wrote')
-    .requiredOption('--answers <files...>', 'The seats\' answers files: the primary OpenAI seat first, then the second, and the Anthropic seat')
+    .requiredOption('--answers <files...>', 'The seats\' answers files: two OpenAI deciding seats (plus an optional Anthropic sensitivity seat), or a cross-vendor deciding pair of one OpenAI seat and one Anthropic seat')
     .requiredOption('--run <files...>', 'The run file of each arm the set was emitted from: the scored runs, or for a dry set the dry runs')
     .option('--dry-run <files...>', 'The dry run file of each arm, for matched-delivery checks 1 to 3')
     .option('--budget <tokens>', 'The budget every memory arm ran at (2000 by default)', positiveInteger('--budget'))

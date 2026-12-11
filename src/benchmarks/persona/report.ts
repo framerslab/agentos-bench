@@ -128,11 +128,13 @@ export function dryRunProblem(dry: PersonaRunFile, scored: PersonaRunFile, packS
   if ((dry.pins?.driverVersion ?? null) !== (scored.pins?.driverVersion ?? null)) {
     return `its driver version is ${dry.pins?.driverVersion ?? 'unknown'}, the scored ${scored.arm} run's ${scored.pins?.driverVersion ?? 'unknown'}`;
   }
-  for (const setting of ['model', 'maxTokens', 'budget', 'limit'] as const) {
+  for (const setting of ['model', 'maxTokens', 'limit'] as const) {
     if (dry.config[setting] !== scored.config[setting]) return `its ${setting} is ${dry.config[setting]}, the scored ${scored.arm} run's ${scored.config[setting]}`;
   }
-  if ((dry.config.p1Budget ?? null) !== (scored.config.p1Budget ?? null)) {
-    return `its p1Budget is ${dry.config.p1Budget ?? 'unset'}, the scored ${scored.arm} run's ${scored.config.p1Budget ?? 'unset'}`;
+  const dryBudget = scored.arm === 'P1' ? (dry.config.p1Budget ?? dry.config.budget) : dry.config.budget;
+  const scoredBudget = scored.arm === 'P1' ? (scored.config.p1Budget ?? scored.config.budget) : scored.config.budget;
+  if (dryBudget !== scoredBudget) {
+    return `its effective budget is ${dryBudget}, the scored ${scored.arm} run's ${scoredBudget}`;
   }
   if ((dry.config.flags.embedderModel ?? null) !== (scored.config.flags.embedderModel ?? null)) return `its embedder is not the scored ${scored.arm} run's`;
   if (!dry.conversations.some((c) => dryScripts.has(c.scriptId))) return "it holds none of the pack's dry scripts";
@@ -554,7 +556,10 @@ function passRate(
 export interface ReportInput {
   pack: PersonaPack;
   sealed: SealedFile;
-  /** Each seat's answers: the OpenAI seats in order (primary, then second), and the Anthropic seat. */
+  /**
+   * Each seat's answers: either two OpenAI seats (primary, second) plus an optional Anthropic sensitivity seat, or a
+   * cross-vendor deciding pair of one OpenAI seat (primary) and one Anthropic seat (second).
+   */
   seats: JudgeRun[];
   records: ArmRecords;
 }
