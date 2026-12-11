@@ -4,8 +4,9 @@
  * is recorded under. Kept apart from the drivers so the CLI and the result store can read them without loading the
  * agent runtime.
  */
+import { createHash } from 'node:crypto';
 import type { MemoryFraming } from './memoryFraming.js';
-import type { GmiRecallMode } from './recall.js';
+import type { GmiRecallMode, GmiRerank } from './recall.js';
 import { STORE_RECALL_LIMIT } from './storeProvider.js';
 import { AGENTOS_VERSION, SOULED_AGENTOS_VERSION } from './constants.js';
 import { atLeastRelease } from './turnDates.js';
@@ -79,29 +80,35 @@ export function souledModeOf(config: { souledMode?: SouledMode }): SouledMode {
   return config.souledMode ?? 'gmi';
 }
 
-/** The recall settings a souled row may set (`--budget`, `--gmi-memory-layout`, `--recall`). */
+/** The recall settings a souled row may set (`--budget`, `--gmi-memory-layout`, `--recall`, `--rerank`). */
 export interface SouledRecall {
   budgetTokens?: number;
   layout?: string;
   retrieval?: GmiRecallMode;
+  rerank?: GmiRerank;
+}
+
+/** Canonical plain copy of a `GmiRerank` value in fixed property order (no prototype getters or key-order drift). */
+export function canonicalGmiRerank(rerank: GmiRerank): GmiRerank {
+  if (rerank === 'none') return 'none';
+  return { kind: 'local', model: rerank.model, revision: rerank.revision };
 }
 
 /**
  * The recall settings a `gmi-memory` row hands the soul's cognitive memory: the budget (`--budget`), the layout
- * (`--gmi-memory-layout`) and the retrieval mode (`--recall`), each only when the run sets it, in that order, and
- * nothing else of the run's `gmiRecall`. The case-run cache key reads a souled row's recall through it too, so a
- * caller that lists them in another order, or sets one to undefined, gets the keys of the run the CLI makes with the
- * same flags.
+ * (`--gmi-memory-layout`), the retrieval mode (`--recall`), and the reranker (`--rerank`), each only when the run sets
+ * it, in that order, and nothing else of the run's `gmiRecall`.
  */
 export function souledRecallOf<R extends SouledRecall>(
   config: { gmiRecall?: R },
-): Pick<R, 'budgetTokens' | 'layout' | 'retrieval'> {
+): Pick<R, 'budgetTokens' | 'layout' | 'retrieval' | 'rerank'> {
   const recall: SouledRecall = config.gmiRecall ?? {};
   return {
     ...(recall.budgetTokens !== undefined ? { budgetTokens: recall.budgetTokens } : {}),
     ...(recall.layout !== undefined ? { layout: recall.layout } : {}),
     ...(recall.retrieval !== undefined ? { retrieval: recall.retrieval } : {}),
-  } as unknown as Pick<R, 'budgetTokens' | 'layout' | 'retrieval'>;
+    ...(recall.rerank !== undefined ? { rerank: canonicalGmiRerank(recall.rerank) } : {}),
+  } as unknown as Pick<R, 'budgetTokens' | 'layout' | 'retrieval' | 'rerank'>;
 }
 
 /** `--agent-memory <mode>`. */
@@ -139,7 +146,7 @@ export function driverLabel(config: {
   memoryFraming?: MemoryFraming;
   storeRecallLimit?: number;
   agentMemoryBudget?: number;
-  gmiRecall?: { budgetTokens?: number; layout?: string; retrieval?: GmiRecallMode };
+  gmiRecall?: { budgetTokens?: number; layout?: string; retrieval?: GmiRecallMode; rerank?: GmiRerank };
 }): string | undefined {
   if (!config.driver) return undefined;
   const mode = agentMemoryOf(config);
@@ -151,12 +158,27 @@ export function driverLabel(config: {
         : `${config.driver}-${mode}`,
   ];
   if (config.gmiResendMemory) parts.push('resend-memory');
-  // A souled row's recall settings: two runs of one mode at different budgets, layouts or retrieval modes never share a
-  // file or a row. `--driver gmi` rows keep the labels they always had.
+  // A souled row's recall settings: two runs of one mode at different budgets, layouts, retrieval modes, or rerankers
+  // never share a file or a row. `--driver gmi` rows keep the labels they always had.
   if (config.driver === 'souled') {
     if (config.gmiRecall?.budgetTokens !== undefined) parts.push(`budget-${config.gmiRecall.budgetTokens}`);
     if (config.gmiRecall?.layout !== undefined) parts.push(`layout-${config.gmiRecall.layout}`);
     if (config.gmiRecall?.retrieval !== undefined) parts.push(`recall-${config.gmiRecall.retrieval}`);
+    if (config.gmiRecall?.rerank !== undefined) {
+      const rr = canonicalGmiRerank(config.gmiRecall.rerank);
+      if (rr === 'none') {
+        parts.push('rerank-none');
+      } else {
+        const digest = createHash('sha256').update(`${rr.model}@${rr.revision}`).digest('hex').slice(0, 12);
+        const rawHint = rr.model.slice(0, 48).replace(/[^A-Za-z0-9.-]/g, '-');
+        let start = 0;
+        let end = rawHint.length;
+        while (start < end && rawHint[start] === '-') start += 1;
+        while (end > start && rawHint[end - 1] === '-') end -= 1;
+        const hint = rawHint.slice(start, end).slice(0, 24);
+        parts.push(hint ? `rerank-local-${hint}-${digest}` : `rerank-local-${digest}`);
+      }
+    }
   }
   const recallLimit = namedStoreRecallLimit(config);
   if (recallLimit !== undefined) parts.push(`recall-limit-${recallLimit}`);

@@ -79,8 +79,8 @@ export function souledCaseSpec(_c: BenchCase, ctx: BenchContext, o: DriverAgentO
   // A release older than the souledAgent() the driver was written against is refused before anything is made.
   const releaseProblem = souledAgentosProblem();
   if (releaseProblem) throw new Error(`--driver souled: ${releaseProblem}`);
-  // The run's recall budget, layout and retrieval mode reach the soul's cognitive memory; the soul keeps its own store,
-  // so the store and the reranker are never passed (the CLI and the runner refuse them under this driver).
+  // The run's recall budget, layout, retrieval mode, and reranker reach the soul's cognitive memory; the soul keeps
+  // its own store, so the store override is never passed (the CLI and the runner refuse it under this driver).
   const memory = memoryOn
     ? gmiMemoryOption({ embedderModel: ctx.config.embedderModel, gmiRecall: souledRecallOf(ctx.config) }, undefined, '--driver souled')
     : undefined;

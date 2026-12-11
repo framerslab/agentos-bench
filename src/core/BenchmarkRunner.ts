@@ -1228,7 +1228,7 @@ function notRunForSpend(c: BenchCase, limit: number): CaseResult {
 }
 
 /** The recall settings a souled row's cognitive memory takes (`--souled-mode gmi-memory`). */
-const SOULED_RECALL_KEYS: ReadonlySet<string> = new Set(['budgetTokens', 'layout', 'retrieval']);
+const SOULED_RECALL_KEYS: ReadonlySet<string> = new Set(['budgetTokens', 'layout', 'retrieval', 'rerank']);
 
 /** Known `GmiRecallConfig` keys checked directly so inherited/non-enumerable getters cannot slip past validation. */
 const KNOWN_GMI_RECALL_KEYS = ['budgetTokens', 'layout', 'retrieval', 'store', 'rerank'] as const;
@@ -1309,15 +1309,21 @@ function readSouledRecallSnapshot(raw: unknown): {
     const value = source[key];
     if (value !== undefined) record[key] = value;
   }
+  // Canonicalize nested `rerank` object once in fixed field order so getter-backed instances
+  // or differently ordered plain objects never diverge between validation, cache keys, and execution.
+  const rawRerank = record.rerank;
+  if (typeof rawRerank === 'object' && rawRerank !== null && !Array.isArray(rawRerank)) {
+    const r = rawRerank as { kind?: unknown; model?: unknown; revision?: unknown };
+    record.rerank = { kind: r.kind, model: r.model, revision: r.revision };
+  }
   return { record: Object.keys(record).length > 0 ? record : undefined, error: null };
 }
 
 /**
  * Why a souled run's `gmiRecall` cannot run, or null. Under `--souled-mode gmi-memory` it may hold `budgetTokens`
- * (`--budget`), `layout` (`--gmi-memory-layout`) and `retrieval` (`--recall`), which the driver hands the soul's
- * cognitive memory; any other key (`store`, `rerank`) is refused by name, since the soul keeps its own store. Under
- * `legacy` and `gmi`, whose recall is the soul store's keyword recall, it must hold nothing. A key whose value is
- * unset counts as unset.
+ * (`--budget`), `layout` (`--gmi-memory-layout`), `retrieval` (`--recall`), and `rerank` (`--rerank`), which the driver
+ * hands the soul's cognitive memory; any other key (`store`) is refused by name, since the soul keeps its own store.
+ * Under `legacy` and `gmi`, whose recall is the soul store's keyword recall, it must hold nothing.
  */
 export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'souledMode'>): string | null {
   const { record, error } = readSouledRecallSnapshot(config.gmiRecall);
@@ -1326,7 +1332,7 @@ export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'soule
   const set = Object.keys(record);
   const other = set.filter((key) => !SOULED_RECALL_KEYS.has(key));
   if (other.length > 0) {
-    return `gmiRecall.${other.join(', gmiRecall.')}: the soul keeps its own store, so only the budget (--budget), the layout (--gmi-memory-layout) and the retrieval mode (--recall) set a souled agent's recall`;
+    return `gmiRecall.${other.join(', gmiRecall.')}: the soul keeps its own store, so only the budget (--budget), the layout (--gmi-memory-layout), the retrieval mode (--recall) and the reranker (--rerank) set a souled agent's recall`;
   }
   // The CLI takes a budget of 1 or more written in digits; a direct caller's 0, fraction, NaN or text is refused alike,
   // before the library is handed a budget the run would be labelled and keyed by.
@@ -1342,8 +1348,24 @@ export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'soule
   if (retrieval !== undefined && retrieval !== 'dense' && retrieval !== 'hybrid') {
     return `gmiRecall.retrieval must be 'dense' | 'hybrid', as --recall takes it, got ${formatRejectedValue(retrieval)}`;
   }
+  const rerank: unknown = record.rerank;
+  if (rerank !== undefined && rerank !== 'none') {
+    const validLocal =
+      typeof rerank === 'object' &&
+      rerank !== null &&
+      !Array.isArray(rerank) &&
+      (rerank as { kind?: unknown }).kind === 'local' &&
+      typeof (rerank as { model?: unknown }).model === 'string' &&
+      typeof (rerank as { revision?: unknown }).revision === 'string' &&
+      /^(?:[A-Za-z0-9][\w.-]*\/)?[A-Za-z0-9][\w.-]*$/.test((rerank as { model: string }).model) &&
+      !(rerank as { model: string }).model.includes('..') &&
+      /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test((rerank as { revision: string }).revision);
+    if (!validLocal) {
+      return `gmiRecall.rerank must be 'none' or { kind: 'local', model, revision }, as --rerank takes it, got ${formatRejectedValue(rerank)}`;
+    }
+  }
   if (souledModeOf(config) !== 'gmi-memory') {
-    return `--budget, --gmi-memory-layout and --recall set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`;
+    return `--budget, --gmi-memory-layout, --recall and --rerank set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`;
   }
   return null;
 }

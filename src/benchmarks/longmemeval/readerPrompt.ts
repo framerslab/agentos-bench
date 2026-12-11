@@ -20,8 +20,10 @@
  *   v9 — personalization rule for advice questions
  *   v10 — the session date named as the excerpts write it (`[2023/05/21 (Sun) 22:54]` on LongMemEval), not as
  *         `[YYYY-MM-DD]`, a form no excerpt used
+ *   v11 — removes all dataset-derived example phrases and preference-rubric coaching so the reader prompt stays
+ *         strictly dataset-agnostic and uncontaminated across LongMemEval, LOCOMO, and BEAM
  */
-export const READER_PROMPT_VERSION = 'v10';
+export const READER_PROMPT_VERSION = 'v11';
 
 /** The cache-key part of a full-cognitive run without a driver. */
 export const READER_PROMPT_CACHE_TAG = `reader-prompt:${READER_PROMPT_VERSION}`;

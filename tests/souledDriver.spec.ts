@@ -897,7 +897,7 @@ describe('the souled-agent driver', () => {
       TIMEOUT,
     );
 
-    it('refuses the budget, layout and retrieval mode under the keyword modes, and the store and reranker under souled, by name', async () => {
+    it('refuses the budget, layout, retrieval mode and reranker under the keyword modes, and the store under souled, by name', async () => {
       for (const [args, named] of [
         [['--driver', 'souled', '--souled-mode', 'legacy', '--budget', '2000'], '--budget'],
         [['--driver', 'souled', '--souled-mode', 'gmi', '--budget', '2000'], '--budget'],
@@ -907,8 +907,9 @@ describe('the souled-agent driver', () => {
         [['--driver', 'souled', '--souled-mode', 'legacy', '--recall', 'hybrid'], '--recall'],
         [['--driver', 'souled', '--souled-mode', 'gmi', '--recall', 'dense'], '--recall'],
         [['--driver', 'souled', '--recall', 'hybrid'], '--recall'],
+        [['--driver', 'souled', '--souled-mode', 'legacy', '--rerank', 'none'], '--rerank'],
+        [['--driver', 'souled', '--souled-mode', 'gmi', '--rerank', 'none'], '--rerank'],
         [['--driver', 'souled', '--souled-mode', 'gmi-memory', '--gmi-store', 'sqlite'], '--gmi-store'],
-        [['--driver', 'souled', '--souled-mode', 'gmi-memory', '--rerank', 'none'], '--rerank'],
       ] as const) {
         process.exitCode = 0;
         const errors = await quietly(() => cli('--results-dir', path.join(resultsDir, 'refused'), ...args));
@@ -931,7 +932,7 @@ describe('the souled-agent driver', () => {
       expect(stub.embeddingCalls).toBe(0);
     });
 
-    it('refuses, in the runner, a souled gmiRecall holding anything but the budget, layout and retrieval mode, and any under the keyword modes', async () => {
+    it('refuses, in the runner, a souled gmiRecall holding anything but the budget, layout, retrieval mode and reranker, and any under the keyword modes', async () => {
       const judge = new LongMemEvalJudge({ reader: new MockReader('gpt-4o') });
       const runner = new BenchmarkRunner({ dataDir, resultsDir: path.join(resultsDir, 'runner-refused'), judge });
       const attempt = (config: Partial<RunConfig>) =>
@@ -945,7 +946,8 @@ describe('the souled-agent driver', () => {
           ...config,
         } as RunConfig);
       await expect(attempt({ souledMode: 'gmi-memory', gmiRecall: { store: 'sqlite' } })).rejects.toThrow(/gmiRecall\.store/);
-      await expect(attempt({ souledMode: 'gmi-memory', gmiRecall: { rerank: 'none' } })).rejects.toThrow(/gmiRecall\.rerank/);
+      await expect(attempt({ souledMode: 'gmi-memory', gmiRecall: { rerank: 'bogus' as unknown as 'none' } })).rejects.toThrow(/gmiRecall\.rerank/);
+      await expect(attempt({ souledMode: 'legacy', gmiRecall: { rerank: 'none' } })).rejects.toThrow(/only --souled-mode gmi-memory/);
       await expect(attempt({ souledMode: 'legacy', gmiRecall: { budgetTokens: 2000 } })).rejects.toThrow(/only --souled-mode gmi-memory/);
       await expect(attempt({ souledMode: 'gmi', gmiRecall: { budgetTokens: 2000 } })).rejects.toThrow(/only --souled-mode gmi-memory/);
       await expect(attempt({ souledMode: 'legacy', gmiRecall: { layout: 'split' } })).rejects.toThrow(/--gmi-memory-layout/);
@@ -1047,13 +1049,14 @@ describe('the souled-agent driver', () => {
       expect(persisted.config.gmiRecall).toBeUndefined();
     }, TIMEOUT);
 
-    it('hands the soul only the budget, layout and retrieval mode, and labels and keys each combination apart', () => {
+    it('hands the soul only the budget, layout, retrieval mode and reranker, and labels and keys each combination apart', () => {
       expect(
         souledRecallOf({ gmiRecall: { budgetTokens: 2000, layout: 'split', retrieval: 'hybrid', store: 'sqlite', rerank: 'none' } }),
       ).toEqual({
         budgetTokens: 2000,
         layout: 'split',
         retrieval: 'hybrid',
+        rerank: 'none',
       });
       expect(souledRecallOf({})).toEqual({});
 
@@ -1063,6 +1066,37 @@ describe('the souled-agent driver', () => {
       expect(
         driverLabel({ driver: 'souled', souledMode: 'gmi-memory', gmiRecall: { budgetTokens: 2000, layout: 'split', retrieval: 'hybrid' } }),
       ).toBe('souled-gmi-memory-budget-2000-layout-split-recall-hybrid');
+      expect(
+        driverLabel({ driver: 'souled', souledMode: 'gmi-memory', gmiRecall: { budgetTokens: 2000, layout: 'split', retrieval: 'hybrid', rerank: 'none' } }),
+      ).toBe('souled-gmi-memory-budget-2000-layout-split-recall-hybrid-rerank-none');
+
+      // Slash vs underscore model IDs and same-prefix revisions get distinct digest-backed labels.
+      const revA = 'a'.repeat(40);
+      const revB = `${'a'.repeat(8)}${'b'.repeat(32)}`;
+      const slashLabel = driverLabel({
+        driver: 'souled',
+        souledMode: 'gmi-memory',
+        gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: revA } },
+      });
+      const underscoreLabel = driverLabel({
+        driver: 'souled',
+        souledMode: 'gmi-memory',
+        gmiRecall: { rerank: { kind: 'local', model: 'org_model', revision: revA } },
+      });
+      const samePrefixRevLabel = driverLabel({
+        driver: 'souled',
+        souledMode: 'gmi-memory',
+        gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: revB } },
+      });
+      expect(slashLabel).toContain('rerank-local-');
+      expect(slashLabel).not.toBe(underscoreLabel);
+      expect(slashLabel).not.toBe(samePrefixRevLabel);
+
+      // Canonicalizes plain objects with different property insertion orders identically.
+      const reordered = { revision: revA, model: 'org/model', kind: 'local' } as const;
+      expect(JSON.stringify(souledRecallOf({ gmiRecall: { rerank: reordered } }))).toBe(
+        JSON.stringify(souledRecallOf({ gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: revA } } })),
+      );
       expect(driverLabel({ driver: 'souled', souledMode: 'gmi-memory', gmiRecall: { retrieval: 'hybrid' } })).toBe(
         'souled-gmi-memory-recall-hybrid',
       );

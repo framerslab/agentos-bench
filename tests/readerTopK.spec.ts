@@ -23,6 +23,7 @@ import {
 } from '../src/core/BenchmarkRunner.js';
 import type { RunConfig } from '../src/core/IBenchmark.js';
 import { hashKey } from '../src/core/Cache.js';
+import { READER_PROMPT_CACHE_TAG } from '../src/benchmarks/longmemeval/readerPrompt.js';
 import { AGENTOS_VERSION } from '../src/drivers/constants.js';
 import { LONGMEMEVAL_CASE_SCORES_TAG } from '../src/core/BenchmarkRunner.js';
 
@@ -96,8 +97,8 @@ describe('readerTopK propagation + cache-key invariants', () => {
     // prompt's version and the delivered-evidence record's version.
     expect(runKeyParts).toHaveLength(16);
     expect(resultKeyParts).toHaveLength(19);
-    expect(runKeyParts).toEqual(expect.arrayContaining(['reader-prompt:v10', 'evidence-delivery/1']));
-    expect(resultKeyParts).toEqual(expect.arrayContaining(['reader-prompt:v10', 'evidence-delivery/1']));
+    expect(runKeyParts).toEqual(expect.arrayContaining([READER_PROMPT_CACHE_TAG, 'evidence-delivery/1']));
+    expect(resultKeyParts).toEqual(expect.arrayContaining([READER_PROMPT_CACHE_TAG, 'evidence-delivery/1']));
   });
 });
 
