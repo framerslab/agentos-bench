@@ -961,10 +961,6 @@ export function buildCli(): Command {
       parseGmiMemoryLayout
     )
     .option(
-      '--graph-activation',
-      'With --driver gmi, or --driver souled --souled-mode gmi-memory: enable Layer 1 entity-graph Anderson spreading activation (memory.graphActivation: true).'
-    )
-    .option(
       '--graphrag',
       'With --driver gmi, or --driver souled --souled-mode gmi-memory: enable Layer 2 per-scope GraphRAG retrieval (memory.graphRag: true).'
     )
@@ -1373,7 +1369,6 @@ export function buildCli(): Command {
         opts.gmiStore !== undefined ||
         opts.recall !== undefined ||
         opts.gmiMemoryLayout !== undefined ||
-        opts.graphActivation === true ||
         opts.graphrag === true ||
         opts.readerSnapshot !== undefined ||
         opts.agentMemory !== undefined ||
@@ -1385,7 +1380,7 @@ export function buildCli(): Command {
         opts.agentMemoryBudget !== undefined
       ) {
         console.error(
-          '[cli] --budget, --gmi-store, --recall, --gmi-memory-layout, --graph-activation, --graphrag, --reader-snapshot, --agent-memory, --souled-mode, --frozen-from, --turn-dates, --memory-framing, --store-recall-limit and --agent-memory-budget take effect only with --driver gmi, --driver agent or --driver souled.'
+          '[cli] --budget, --gmi-store, --recall, --gmi-memory-layout, --graphrag, --reader-snapshot, --agent-memory, --souled-mode, --frozen-from, --turn-dates, --memory-framing, --store-recall-limit and --agent-memory-budget take effect only with --driver gmi, --driver agent or --driver souled.'
         );
         process.exitCode = 2;
         return;
@@ -1473,7 +1468,7 @@ export function buildCli(): Command {
         observerReflector: Boolean(opts.observerReflector),
         observerReflectorReplace: Boolean(opts.observerReflectorReplace),
         factGraphIngest: Boolean(opts.factGraphIngest),
-        graphActivation: Boolean(opts.graphActivation),
+        graphActivation: Boolean(!opts.driver && opts.graphActivation),
         twoCallReader: Boolean(opts.twoCallReader),
         observationalMemory: Boolean(opts.observationalMemory),
         omBatchTokenTarget: opts.omBatchTokens,
