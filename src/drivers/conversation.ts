@@ -94,6 +94,12 @@ export interface TurnCandidates {
    * which the library's fixed dense limit caps. Null for the store, and when the record gives no ranks.
    */
   dense: number | null;
+  /**
+   * Cognitive memory's ranked candidates that reached prompt assembly (after the retrieval topK cutoff,
+   * excluding near-duplicate drops, memory-question reserves, and unranked graph associations).
+   * Used for check 2 on hybrid arms, where the dense leg over-fetches before fusion and cutoff.
+   */
+  fusedCut?: number | null;
   /** The dense leg's own candidate count (`legs[dense].candidates`); null for the store and when the record has none. */
   denseLeg: number | null;
   /** The budget cognitive memory's record says the block was asked for (`budget.requested`); null for the store. */
@@ -188,11 +194,36 @@ export function candidatesOf(memoryRecall: unknown, storeRecalls: unknown, befor
     const ranked = ranks.length > 0 && ranks.every((r) => r !== null && typeof r === 'object');
     const legs = (memoryRecall as { legs?: unknown }).legs;
     const denseLeg = Array.isArray(legs) ? (legs as Array<{ leg?: unknown; candidates?: unknown }>).find((l) => l?.leg === 'dense')?.candidates : undefined;
+    const isRanked = (c: { ranks?: unknown } | null): boolean =>
+      c?.ranks !== null && typeof c?.ranks === 'object' && Object.keys(c.ranks as object).length > 0;
+    const fusedCut = ranked
+      ? candidates.filter(
+          (
+            c: {
+              ranks?: unknown;
+              reason?: unknown;
+              reserve?: unknown;
+              outcome?: unknown;
+              tokens?: unknown;
+              section?: unknown;
+            } | null,
+          ) =>
+            isRanked(c) &&
+            c?.reason !== 'dedupe' &&
+            c?.reserve !== true &&
+            (c?.outcome === 'included' ||
+              typeof c?.section === 'string' ||
+              (typeof c?.tokens === 'number' && c.tokens > 0)),
+        ).length
+      : candidates.length === 0
+        ? 0
+        : null;
     return {
       source: 'memoryRecall',
       recalled: candidates.length,
       kept: candidates.filter((c: { outcome?: unknown }) => c?.outcome === 'included').length,
       dense: ranked ? ranks.filter((r) => typeof (r as { dense?: unknown }).dense === 'number').length : candidates.length === 0 ? 0 : null,
+      fusedCut,
       denseLeg: typeof denseLeg === 'number' ? denseLeg : null,
       budget: typeof requested === 'number' ? requested : null,
     };
@@ -200,7 +231,7 @@ export function candidatesOf(memoryRecall: unknown, storeRecalls: unknown, befor
   if (Array.isArray(storeRecalls) && storeRecalls.length > before) {
     const last = storeRecalls[storeRecalls.length - 1] as { candidates?: Array<{ kept?: unknown }> };
     const list = Array.isArray(last?.candidates) ? last.candidates : [];
-    return { source: 'storeRecall', recalled: list.length, kept: list.filter((c) => c?.kept === true).length, dense: null, denseLeg: null, budget: null };
+    return { source: 'storeRecall', recalled: list.length, kept: list.filter((c) => c?.kept === true).length, dense: null, fusedCut: null, denseLeg: null, budget: null };
   }
   return null;
 }

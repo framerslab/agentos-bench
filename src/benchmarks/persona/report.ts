@@ -93,7 +93,7 @@ export interface ArmDelivery {
    * What check 2 counted on the session-2 turns: P1's recalled store traces, or P2's and P4's candidates that carry a
    * dense rank; how many turns gave no count (each fails the check), and the most counted.
    */
-  cap?: { counted: 'recalled' | 'dense' | 'kept'; turns: number; missing: number; max: number | null };
+  cap?: { counted: 'recalled' | 'dense' | 'fusedCut'; turns: number; missing: number; max: number | null };
   /** Mean `wireMemory.tokens` of the answering requests on session 2's turns; null when there is none. */
   meanTokens: number | null;
   /** The whole-number sum and count behind `meanTokens`: the size checks compare these, so a 10.0% gap passes exactly. */
@@ -172,6 +172,10 @@ export function dryRunProblem(dry: PersonaRunFile, scored: PersonaRunFile, packS
 export function runFileCapProblem(run: PersonaRunFile): string | null {
   if (!isGmiPersonaArm(run.arm)) return null;
   const records = run.conversations.flatMap((c) => c.tries.flatMap((t) => t.turns.map((turn) => turn.candidates)));
+  if (run.config.flags.gmiRecall?.retrieval === 'hybrid') {
+    const oldHybrid = records.some((c) => c?.source === 'memoryRecall' && !('fusedCut' in c));
+    return oldHybrid ? `its ${run.arm} turns record no fusedCut candidate count (made before hybrid cap telemetry): run the arm again` : null;
+  }
   const old = records.some((c) => c?.source === 'memoryRecall' && !('dense' in c));
   return old ? `its ${run.arm} turns record no dense candidate count (made before the run file recorded one): run the arm again` : null;
 }
@@ -194,11 +198,12 @@ export function armRecordsOf(
   const tokens = turns.map((t) => t.wireMemory.tokens);
   const memoryArm = run.arm !== 'P0';
   const hybridGmi = isGmiPersonaArm(run.arm) && run.config.flags.gmiRecall?.retrieval === 'hybrid';
-  // Check 2 reads P1's recalled traces, hybrid GMI's kept candidates (since hybrid over-fetches dense by 3x before
-  // cutting to topK), and dense P2/P4's dense candidates. A turn with no count fails the check.
-  const counted: 'recalled' | 'dense' | 'kept' = run.arm === 'P1' ? 'recalled' : hybridGmi ? 'kept' : 'dense';
+  // Check 2 reads P1's recalled traces, hybrid GMI's fusedCut (ranked candidates that reached prompt assembly
+  // after the retrieval cutoff, excluding over-fetched candidates, deduped drops, reserves, and unranked graph
+  // associations), and dense P2/P4's dense candidates. A turn with no count fails the check.
+  const counted: 'recalled' | 'dense' | 'fusedCut' = run.arm === 'P1' ? 'recalled' : hybridGmi ? 'fusedCut' : 'dense';
   const counts = turns.map((t) => {
-    const n = counted === 'recalled' ? t.candidates?.recalled : counted === 'kept' ? t.candidates?.kept : t.candidates?.dense;
+    const n = counted === 'recalled' ? t.candidates?.recalled : counted === 'fusedCut' ? t.candidates?.fusedCut : t.candidates?.dense;
     return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : null;
   });
   const present = counts.filter((n): n is number => n !== null);
@@ -208,7 +213,7 @@ export function armRecordsOf(
     : counts.length > 0 &&
       missing === 0 &&
       present.every((n) => n <= expect.limit) &&
-      (run.arm === 'P1' || hybridGmi || Math.max(...present) === expect.limit);
+      (run.arm === 'P1' || Math.max(...present) === expect.limit);
   const expectedBudget = run.arm === 'P1' ? (expect.p1Budget ?? expect.budget) : expect.budget;
   const actualBudget = run.arm === 'P1' ? (run.config.p1Budget ?? run.config.budget) : run.config.budget;
   const delivery: ArmDelivery = {
@@ -458,12 +463,24 @@ function agreementLabel(rubric: string, answer: Record<string, unknown> | null |
   return String(answer.class);
 }
 
+/** Arms belonging to the registered primary evaluation (plus controls, which carry empty `arms`). */
+const CORE_ARMS: ReadonlySet<string> = new Set(['P0', 'P1', 'P2', 'P4', 'P1-repeat']);
+const isCoreAgreementItem = (item: SealedItem): boolean => item.arms.every((arm) => CORE_ARMS.has(arm));
+
 /** Raw agreement and kappa between two seats on one rubric's items both graded; on a pair, on one field. */
-function agreementOf(sealed: SealedFile, rubric: string, a: Seat, b: Seat, pairField?: PairField) {
+function agreementOf(
+  sealed: SealedFile,
+  rubric: string,
+  a: Seat,
+  b: Seat,
+  pairField?: PairField,
+  itemFilter?: (item: SealedItem) => boolean,
+) {
   const left: string[] = [];
   const right: string[] = [];
   for (const [id, item] of Object.entries(sealed.items)) {
     if (item.rubric !== rubric) continue;
+    if (itemFilter && !itemFilter(item)) continue;
     const x = agreementLabel(rubric, a.answers.get(id), pairField);
     const y = agreementLabel(rubric, b.answers.get(id), pairField);
     if (x === null || y === null) continue;
@@ -776,7 +793,9 @@ export function buildReport(input: ReportInput): PersonaReport {
       const rubricFailed = deciding.some((s) => (outcome === 'memory' ? failed(s, 'callbackStem') : failed(s, 'pairwise')));
       if (rubricFailed) labels.push('failed calibration');
       if (outcome === 'memory' && !floorPassed) labels.push('floor gate failed');
-      const agree = second ? agreementOf(sealed, RUBRIC_OF[outcome], primary, second, FIELD_OF[outcome]) : null;
+      const agree = second
+        ? agreementOf(sealed, RUBRIC_OF[outcome], primary, second, FIELD_OF[outcome], inFamily ? isCoreAgreementItem : undefined)
+        : null;
       if (agree && agree.agreement !== null && agree.agreement < RULES.agreementFloor) labels.push('judges disagree');
       if (!second) labels.push('one deciding judge');
       if (!mechanicsPassed) labels.push('mechanics only');
