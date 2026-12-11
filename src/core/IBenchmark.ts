@@ -357,13 +357,23 @@ export interface RunConfig {
    * `memory.recall.retrieval` (`dense` by meaning alone, `hybrid` by meaning,
    * exact words and recency); `rerank` is `memory.recall.rerank`, `none` or a
    * cross-encoder in this process at a pinned commit of its Hugging Face
-   * repository. Set by `--budget`, `--gmi-store`, `--recall` and `--rerank`.
+   * repository (with optional `maxCandidates` and `timeoutMs`). Set by
+   * `--budget`, `--gmi-store`, `--recall`, `--rerank`, `--rerank-max-candidates`
+   * and `--rerank-timeout-ms`.
    */
   gmiRecall?: {
     budgetTokens?: number;
     store?: 'memory' | 'sqlite';
     retrieval?: 'dense' | 'hybrid';
-    rerank?: 'none' | { kind: 'local'; model: string; revision: string };
+    rerank?:
+      | 'none'
+      | {
+          kind: 'local';
+          model: string;
+          revision: string;
+          maxCandidates?: number;
+          timeoutMs?: number;
+        };
     /**
      * `memory.recall.layout`: where the agent's request puts its memory block (`--gmi-memory-layout`). Part of the
      * driver's cache fingerprint with the other recall settings. Unset: not passed, the library's default.

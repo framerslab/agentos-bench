@@ -206,4 +206,32 @@ describe('a driver run in the summary', () => {
     await store.save(buildResult({ ...DRIVER, turnDates: 'off' }, 0, '2026-11-03T10:00:00.000Z'), 'external');
     expect((await store.readSummary()).latest[offKey]!.totalCases).toBe(500);
   });
+
+  it('keeps separate summary rows for equal-size GMI runs with different rerank limits, while keeping default GMI unchanged', async () => {
+    const store = new ResultStore(tmp);
+    const rev = 'a'.repeat(40);
+    const baseGmi: RunConfig = {
+      ...DRIVER,
+      gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: rev } },
+    };
+    const c20: RunConfig = {
+      ...DRIVER,
+      gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: rev, maxCandidates: 20 } },
+    };
+    const c60: RunConfig = {
+      ...DRIVER,
+      gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: rev, maxCandidates: 60 } },
+    };
+    await store.save(buildResult(baseGmi, 0.5, '2026-11-01T10:00:00.000Z'), 'external');
+    await store.save(buildResult(c20, 0.5, '2026-11-02T10:00:00.000Z'), 'external');
+    await store.save(buildResult(c60, 1, '2026-11-03T10:00:00.000Z'), 'external');
+
+    const { latest } = await store.readSummary();
+    const keys = Object.keys(latest).sort();
+    expect(keys).toHaveLength(3);
+    expect(latest['longmemeval-s|gpt-4o|full-cognitive|observe|gmi']!.driver).toBe('gmi');
+    const rerankRows = Object.values(latest).filter((row) => row.driver?.startsWith('gmi-rerank-local-'));
+    expect(rerankRows).toHaveLength(2);
+    expect(rerankRows.map((row) => row.accuracy).sort((a, b) => a - b)).toEqual([0.5, 1]);
+  });
 });

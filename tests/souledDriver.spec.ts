@@ -7,6 +7,7 @@
  * and removes the workspace when it ends.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { existsSync, promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -18,7 +19,7 @@ import { Cache } from '../src/core/Cache.js';
 import { CostTracker } from '../src/core/CostTracker.js';
 import type { BenchCase, BenchContext, RunConfig } from '../src/core/IBenchmark.js';
 import { SetupFaultError } from '../src/core/setupFault.js';
-import { driverLabel } from '../src/drivers/agentMemory.js';
+import { canonicalGmiRerank, driverLabel } from '../src/drivers/agentMemory.js';
 import { resetGmiDriver } from '../src/drivers/gmiDriver.js';
 import { runSouledCase, soulLoadFault, souledRecallOf } from '../src/drivers/souledDriver.js';
 import { LongMemEvalJudge, LongMemEvalS, MockReader } from '../src/index.js';
@@ -909,6 +910,10 @@ describe('the souled-agent driver', () => {
         [['--driver', 'souled', '--recall', 'hybrid'], '--recall'],
         [['--driver', 'souled', '--souled-mode', 'legacy', '--rerank', 'none'], '--rerank'],
         [['--driver', 'souled', '--souled-mode', 'gmi', '--rerank', 'none'], '--rerank'],
+        [['--driver', 'souled', '--souled-mode', 'legacy', '--rerank-max-candidates', '60'], '--rerank-max-candidates'],
+        [['--driver', 'souled', '--souled-mode', 'gmi', '--rerank-timeout-ms', '10000'], '--rerank-timeout-ms'],
+        [['--driver', 'souled', '--souled-mode', 'gmi-memory', '--rerank-max-candidates', '60'], '--rerank-max-candidates'],
+        [['--driver', 'souled', '--souled-mode', 'gmi-memory', '--rerank', 'none', '--rerank-timeout-ms', '10000'], '--rerank-timeout-ms'],
         [['--driver', 'souled', '--souled-mode', 'gmi-memory', '--gmi-store', 'sqlite'], '--gmi-store'],
       ] as const) {
         process.exitCode = 0;
@@ -947,6 +952,23 @@ describe('the souled-agent driver', () => {
         } as RunConfig);
       await expect(attempt({ souledMode: 'gmi-memory', gmiRecall: { store: 'sqlite' } })).rejects.toThrow(/gmiRecall\.store/);
       await expect(attempt({ souledMode: 'gmi-memory', gmiRecall: { rerank: 'bogus' as unknown as 'none' } })).rejects.toThrow(/gmiRecall\.rerank/);
+      const validRev = 'a'.repeat(40);
+      for (const bad of [0, -5, 1.5, 2_147_483_648, '60']) {
+        await expect(
+          attempt({
+            souledMode: 'gmi-memory',
+            gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: validRev, maxCandidates: bad as number } },
+          }),
+          `maxCandidates=${String(bad)}`,
+        ).rejects.toThrow(/gmiRecall\.rerank/);
+        await expect(
+          attempt({
+            souledMode: 'gmi-memory',
+            gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: validRev, timeoutMs: bad as number } },
+          }),
+          `timeoutMs=${String(bad)}`,
+        ).rejects.toThrow(/gmiRecall\.rerank/);
+      }
       await expect(attempt({ souledMode: 'legacy', gmiRecall: { rerank: 'none' } })).rejects.toThrow(/only --souled-mode gmi-memory/);
       await expect(attempt({ souledMode: 'legacy', gmiRecall: { budgetTokens: 2000 } })).rejects.toThrow(/only --souled-mode gmi-memory/);
       await expect(attempt({ souledMode: 'gmi', gmiRecall: { budgetTokens: 2000 } })).rejects.toThrow(/only --souled-mode gmi-memory/);
@@ -1097,6 +1119,58 @@ describe('the souled-agent driver', () => {
       expect(JSON.stringify(souledRecallOf({ gmiRecall: { rerank: reordered } }))).toBe(
         JSON.stringify(souledRecallOf({ gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: revA } } })),
       );
+
+      // canonicalGmiRerank preserves optional maxCandidates/timeoutMs in fixed order and omits them when unset.
+      expect(canonicalGmiRerank('none')).toBe('none');
+      const baseCanonical = canonicalGmiRerank({
+        kind: 'local',
+        model: 'org/model',
+        revision: revA,
+        maxCandidates: undefined,
+        timeoutMs: undefined,
+      });
+      expect(baseCanonical).toEqual({ kind: 'local', model: 'org/model', revision: revA });
+      expect(Object.keys(baseCanonical as object)).toEqual(['kind', 'model', 'revision']);
+      const reorderedWindow = canonicalGmiRerank({
+        timeoutMs: 10000,
+        revision: revA,
+        maxCandidates: 60,
+        model: 'org/model',
+        kind: 'local',
+      });
+      expect(reorderedWindow).toEqual({
+        kind: 'local',
+        model: 'org/model',
+        revision: revA,
+        maxCandidates: 60,
+        timeoutMs: 10000,
+      });
+      expect(Object.keys(reorderedWindow as object)).toEqual(['kind', 'model', 'revision', 'maxCandidates', 'timeoutMs']);
+
+      // Backwards-compatible digest when maxCandidates/timeoutMs are unset; distinct labels when either is set.
+      const expectedLegacyDigest = createHash('sha256').update(`org/model@${revA}`).digest('hex').slice(0, 12);
+      expect(slashLabel).toBe(`souled-gmi-memory-rerank-local-org-model-${expectedLegacyDigest}`);
+      const c20Label = driverLabel({
+        driver: 'souled',
+        souledMode: 'gmi-memory',
+        gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: revA, maxCandidates: 20 } },
+      });
+      const c60Label = driverLabel({
+        driver: 'souled',
+        souledMode: 'gmi-memory',
+        gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: revA, maxCandidates: 60 } },
+      });
+      const t10kLabel = driverLabel({
+        driver: 'souled',
+        souledMode: 'gmi-memory',
+        gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: revA, timeoutMs: 10000 } },
+      });
+      const c60t10kLabel = driverLabel({
+        driver: 'souled',
+        souledMode: 'gmi-memory',
+        gmiRecall: { rerank: { kind: 'local', model: 'org/model', revision: revA, maxCandidates: 60, timeoutMs: 10000 } },
+      });
+      expect(new Set([slashLabel, c20Label, c60Label, t10kLabel, c60t10kLabel]).size).toBe(5);
       expect(driverLabel({ driver: 'souled', souledMode: 'gmi-memory', gmiRecall: { retrieval: 'hybrid' } })).toBe(
         'souled-gmi-memory-recall-hybrid',
       );
@@ -1164,6 +1238,21 @@ describe('the souled-agent driver', () => {
         serialised({ retrieval: 'hybrid', graphActivation: true, graphRag: true }),
       ];
       expect(new Set(graphKeys).size).toBe(graphKeys.length);
+
+      // Rerank candidate window and timeout partition the cache key and canonicalize insertion order.
+      const rerankWindowKeys = [
+        serialised({ rerank: { kind: 'local', model: 'org/model', revision: revA } }),
+        serialised({ rerank: { kind: 'local', model: 'org/model', revision: revA, maxCandidates: 20 } }),
+        serialised({ rerank: { kind: 'local', model: 'org/model', revision: revA, maxCandidates: 60 } }),
+        serialised({ rerank: { kind: 'local', model: 'org/model', revision: revA, timeoutMs: 10000 } }),
+        serialised({ rerank: { kind: 'local', model: 'org/model', revision: revA, maxCandidates: 60, timeoutMs: 10000 } }),
+      ];
+      expect(new Set(rerankWindowKeys).size).toBe(rerankWindowKeys.length);
+      expect(
+        serialised({ rerank: { timeoutMs: 10000, maxCandidates: 60, revision: revA, model: 'org/model', kind: 'local' } }),
+      ).toBe(
+        serialised({ rerank: { kind: 'local', model: 'org/model', revision: revA, maxCandidates: 60, timeoutMs: 10000 } }),
+      );
     });
   });
 });

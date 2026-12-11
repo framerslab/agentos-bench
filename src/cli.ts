@@ -54,7 +54,17 @@ import type { MemoryRetrievalProfile } from '@framers/agentos';
 import { SessionSummarizer } from '@framers/agentos/memory';
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamProblem } from './drivers/upstream.js';
 import { registerPersonaCommands } from './benchmarks/persona/cli.js';
-import { gmiMemoryLayoutProblem, parseGmiMemoryLayout, parseGmiRecallMode, parseGmiRerank, type GmiMemoryLayout, type GmiRerank } from './drivers/recall.js';
+import {
+  gmiMemoryLayoutProblem,
+  gmiRerankOptionsProblem,
+  parseGmiMemoryLayout,
+  parseGmiRecallMode,
+  parseGmiRerank,
+  parsePositiveIntOption,
+  parseStrictPositiveInt,
+  type GmiMemoryLayout,
+  type GmiRerank,
+} from './drivers/recall.js';
 import { readCaseIds } from './core/caseIds.js';
 import { isDatedSnapshot } from './core/snapshots.js';
 import { AGENT_MEMORY_MODES, parseAgentMemory, parseSouledMode, type AgentMemoryMode, type DriverName, type SouledMode } from './drivers/agentMemory.js';
@@ -69,6 +79,8 @@ const SOULED_RECALL_OPTIONS: ReadonlySet<string> = new Set([
   'gmiMemoryLayout',
   'recall',
   'rerank',
+  'rerankMaxCandidates',
+  'rerankTimeoutMs',
   'graphActivation',
   'graphrag',
 ]);
@@ -79,6 +91,8 @@ const RECALL_FLAGS: Readonly<Record<string, string>> = {
   gmiStore: '--gmi-store',
   recall: '--recall',
   rerank: '--rerank',
+  rerankMaxCandidates: '--rerank-max-candidates',
+  rerankTimeoutMs: '--rerank-timeout-ms',
   gmiMemoryLayout: '--gmi-memory-layout',
   graphActivation: '--graph-activation',
   graphrag: '--graphrag',
@@ -109,6 +123,8 @@ const GMI_DRIVER_OPTIONS: ReadonlySet<string> = new Set([
   'recall',
   'gmiMemoryLayout',
   'rerank',
+  'rerankMaxCandidates',
+  'rerankTimeoutMs',
   'graphActivation',
   'graphrag',
   'caseIds',
@@ -639,12 +655,8 @@ function parsePositiveInteger(v: string): number {
  * A flag's value as a whole number of 1 or more, written in digits alone: `6e3`, `2.5` and `08x` are refused rather
  * than read by their numeric prefix, so a run is never labelled and keyed by a value the operator did not type.
  */
-function strictPositiveInteger(flag: string): (v: string) => number {
-  return (v: string): number => {
-    const n = /^[1-9]\d*$/.test(v) ? Number(v) : Number.NaN;
-    if (!Number.isSafeInteger(n)) throw new Error(`${flag} must be a positive integer (>= 1), got '${v}'`);
-    return n;
-  };
+function strictPositiveInteger(flag: string, max?: number): (v: string) => number {
+  return (v: string): number => parseStrictPositiveInt(flag, v, max);
 }
 
 function parseFloatArg(v: string): number {
@@ -860,6 +872,16 @@ export function buildCli(): Command {
     .option(
       '--rerank <provider>',
       'Enable neural reranker. Only "cohere" is wired today. Needs COHERE_API_KEY (or --rerank-api-key). With --driver gmi or --driver souled --souled-mode gmi-memory: memory.recall.rerank, none | local:<model>@<revision> (a cross-encoder in this process; <revision> a whole commit id of the model\'s Hugging Face repository). Unset: the library default.'
+    )
+    .option(
+      '--rerank-max-candidates <n>',
+      'With --driver gmi or --driver souled --souled-mode gmi-memory and --rerank local:<model>@<revision>: memory.recall.rerank.maxCandidates, how many recalled candidates the local cross-encoder scores (positive integer, 1..2147483647). Unset: the library default.',
+      (value: string) => parsePositiveIntOption('--rerank-max-candidates', value)
+    )
+    .option(
+      '--rerank-timeout-ms <ms>',
+      'With --driver gmi or --driver souled --souled-mode gmi-memory and --rerank local:<model>@<revision>: memory.recall.rerank.timeoutMs, timeout in milliseconds for one local rerank call (positive integer, 1..2147483647). Unset: the library default.',
+      (value: string) => parsePositiveIntOption('--rerank-timeout-ms', value)
     )
     .option(
       '--rerank-model <id>',
@@ -1301,7 +1323,17 @@ export function buildCli(): Command {
         if (driver !== 'souled' && opts.souledMode !== undefined) {
           return refuse('--souled-mode picks a souled agent\'s row: it takes effect only with --driver souled');
         }
-        const recallSet = ['budget', 'gmiStore', 'recall', 'rerank', 'gmiMemoryLayout', 'graphActivation', 'graphrag'].filter(
+        const recallSet = [
+          'budget',
+          'gmiStore',
+          'recall',
+          'rerank',
+          'rerankMaxCandidates',
+          'rerankTimeoutMs',
+          'gmiMemoryLayout',
+          'graphActivation',
+          'graphrag',
+        ].filter(
           (name) => opts[name] !== undefined && opts[name] !== false
         );
         if (driver === 'souled') {
@@ -1310,17 +1342,17 @@ export function buildCli(): Command {
           const notSouled = recallSet.filter((name) => !SOULED_RECALL_OPTIONS.has(name));
           if (notSouled.length > 0) {
             return refuse(
-              `${notSouled.map((name) => RECALL_FLAGS[name]).join(', ')}: the soul keeps its own store, so only --budget, --gmi-memory-layout, --recall, --rerank, --graph-activation and --graphrag set a souled agent's recall`
+              `${notSouled.map((name) => RECALL_FLAGS[name]).join(', ')}: the soul keeps its own store, so only --budget, --gmi-memory-layout, --recall, --rerank, --rerank-max-candidates, --rerank-timeout-ms, --graph-activation and --graphrag set a souled agent's recall`
             );
           }
           if (recallSet.length > 0 && opts.souledMode !== 'gmi-memory') {
             return refuse(
-              `${recallSet.map((name) => RECALL_FLAGS[name]).join(', ')}: --budget, --gmi-memory-layout, --recall, --rerank, --graph-activation and --graphrag set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`
+              `${recallSet.map((name) => RECALL_FLAGS[name]).join(', ')}: --budget, --gmi-memory-layout, --recall, --rerank, --rerank-max-candidates, --rerank-timeout-ms, --graph-activation and --graphrag set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`
             );
           }
         } else if (recallSet.length > 0 && !(driver === 'gmi' && agentMemory === 'on')) {
           return refuse(
-            `--budget, --gmi-store, --recall, --rerank, --gmi-memory-layout, --graph-activation and --graphrag set cognitive memory's recall, which only --driver gmi with memory on has`
+            `--budget, --gmi-store, --recall, --rerank, --rerank-max-candidates, --rerank-timeout-ms, --gmi-memory-layout, --graph-activation and --graphrag set cognitive memory's recall, which only --driver gmi with memory on has`
           );
         }
         if ((agentMemory === 'frozen') !== (opts.frozenFrom !== undefined)) {
@@ -1352,6 +1384,29 @@ export function buildCli(): Command {
             return refuse(error instanceof Error ? error.message : String(error));
           }
         }
+        const rerankMaxCandidates = opts.rerankMaxCandidates as number | undefined;
+        const rerankTimeoutMs = opts.rerankTimeoutMs as number | undefined;
+        if (rerankMaxCandidates !== undefined || rerankTimeoutMs !== undefined) {
+          if (gmiRerank === undefined || gmiRerank === 'none') {
+            const flags = [
+              ...(rerankMaxCandidates !== undefined ? ['--rerank-max-candidates'] : []),
+              ...(rerankTimeoutMs !== undefined ? ['--rerank-timeout-ms'] : []),
+            ];
+            return refuse(
+              `${flags.join(' and ')} ${flags.length === 1 ? 'requires' : 'require'} --rerank local:<model>@<revision>`
+            );
+          }
+          gmiRerank = {
+            ...gmiRerank,
+            ...(rerankMaxCandidates !== undefined ? { maxCandidates: rerankMaxCandidates } : {}),
+            ...(rerankTimeoutMs !== undefined ? { timeoutMs: rerankTimeoutMs } : {}),
+          };
+          const rerankOptionsProblem = await gmiRerankOptionsProblem(undefined, {
+            maxCandidates: rerankMaxCandidates !== undefined,
+            timeoutMs: rerankTimeoutMs !== undefined,
+          });
+          if (rerankOptionsProblem) return refuse(rerankOptionsProblem);
+        }
         const embedderProblem = gmiEmbedderProblem(opts.embedderModel as string | undefined);
         if (embedderProblem) return refuse(embedderProblem);
         if (typeof opts.maxUsd === 'number') {
@@ -1368,6 +1423,8 @@ export function buildCli(): Command {
         opts.budget !== undefined ||
         opts.gmiStore !== undefined ||
         opts.recall !== undefined ||
+        opts.rerankMaxCandidates !== undefined ||
+        opts.rerankTimeoutMs !== undefined ||
         opts.gmiMemoryLayout !== undefined ||
         opts.graphrag === true ||
         opts.readerSnapshot !== undefined ||
@@ -1380,7 +1437,7 @@ export function buildCli(): Command {
         opts.agentMemoryBudget !== undefined
       ) {
         console.error(
-          '[cli] --budget, --gmi-store, --recall, --gmi-memory-layout, --graphrag, --reader-snapshot, --agent-memory, --souled-mode, --frozen-from, --turn-dates, --memory-framing, --store-recall-limit and --agent-memory-budget take effect only with --driver gmi, --driver agent or --driver souled.'
+          '[cli] --budget, --gmi-store, --recall, --rerank-max-candidates, --rerank-timeout-ms, --gmi-memory-layout, --graphrag, --reader-snapshot, --agent-memory, --souled-mode, --frozen-from, --turn-dates, --memory-framing, --store-recall-limit and --agent-memory-budget take effect only with --driver gmi, --driver agent or --driver souled.'
         );
         process.exitCode = 2;
         return;
