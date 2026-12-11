@@ -459,15 +459,13 @@ A problem names the script, the turn, the plant, the card and the rule, never a 
 pnpm bench persona emit --pack ./my-pack \
   --run ./runs/persona-run-P0-….json ./runs/persona-run-P1-….json ./runs/persona-run-P2-….json \
   --order-seed 42 --repeat-seed 84 --out ./judging
-pnpm bench persona judge --items ./judging --judge-provider openai --judge-model gpt-4o-2024-08-06 --out ./answers
 pnpm bench persona judge --items ./judging --judge-provider openai --judge-model gpt-6.2-sol --out ./answers
-# Cross-vendor second seat (Anthropic)
 pnpm bench persona judge --items ./judging --judge-provider anthropic --judge-model claude-sonnet-5-5 --out ./answers
 # Pass --p1-budget <tokens> on `persona run --arm P1` and `persona report` to calibrate P1 wire tokens against P2/P4
 pnpm bench persona report --pack ./my-pack --sealed ./judging/sealed.json \
-  --answers ./answers/answers-openai-gpt-4o-2024-08-06-*.json ./answers/answers-openai-gpt-6.2-sol-*.json \
+  --answers ./answers/answers-openai-gpt-6.2-sol-*.json ./answers/answers-anthropic-claude-sonnet-5-5-*.json \
   --run ./runs/persona-run-P0-….json ./runs/persona-run-P1-….json ./runs/persona-run-P2-….json \
-  --dry-run ./dry/*.json --out ./report
+  --p1-budget 1550 --dry-run ./dry/*.json --out ./report
 ```
 
 The pack folder also holds the rubric texts and the masking list; the bench holds neither:
