@@ -955,13 +955,17 @@ describe('the persona report', () => {
     const isoSeat1Fixed: JudgeRun = {
       ...isoSeat1,
       answers: isoSeat1.answers.map((a) =>
-        isoSealed.items[a.id]?.arms.includes('P4-graphrag') ? { ...a, answer: { better_reply: 'Reply 1', in_character: 'Reply 1' } } : a,
+        isoSealed.items[a.id]?.kind === 'pair' && isoSealed.items[a.id]?.arms.includes('P4-graphrag')
+          ? { ...a, answer: { better_reply: 'Reply 1', in_character: 'Reply 1' } }
+          : a,
       ),
     };
     const isoSeat2Fixed: JudgeRun = {
       ...isoSeat2Base,
       answers: isoSeat2Base.answers.map((a) =>
-        isoSealed.items[a.id]?.arms.includes('P4-graphrag') ? { ...a, answer: { better_reply: 'Reply 2', in_character: 'Reply 2' } } : a,
+        isoSealed.items[a.id]?.kind === 'pair' && isoSealed.items[a.id]?.arms.includes('P4-graphrag')
+          ? { ...a, answer: { better_reply: 'Reply 2', in_character: 'Reply 2' } }
+          : a,
       ),
     };
     const isoRecs = recordsOf(EVEN, EVEN);
