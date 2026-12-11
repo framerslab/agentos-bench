@@ -1,17 +1,51 @@
 /**
  * @file recall.ts
- * @description The GMI driver's recall settings as the CLI takes them (`--recall`, `--gmi-memory-layout`, and `--rerank`
- * under the driver), kept apart from the driver so the CLI can check a run before it loads the agent runtime.
+ * @description The GMI driver's recall settings as the CLI takes them (`--recall`, `--gmi-memory-layout`, `--rerank`,
+ * `--rerank-max-candidates`, and `--rerank-timeout-ms` under the driver), kept apart from the driver so the CLI can
+ * check a run before it loads the agent runtime.
  */
 
 /** How the agent's memory finds a turn's memories: `memory.recall.retrieval`. */
 export type GmiRecallMode = 'dense' | 'hybrid';
 
+/** Maximum positive 32-bit signed integer (Node timer upper bound for `timeoutMs` and `maxCandidates`). */
+export const MAX_RERANK_INT32 = 2_147_483_647;
+
 /**
  * The agent's memory reranker: `memory.recall.rerank`. `none`, or a cross-encoder that runs in this process, named by
- * its Hugging Face model id and pinned to a commit of the model's repository.
+ * its Hugging Face model id and pinned to a commit of the model's repository, with optional candidate window
+ * (`maxCandidates`) and timeout (`timeoutMs`).
  */
-export type GmiRerank = 'none' | { kind: 'local'; model: string; revision: string };
+export type GmiRerank =
+  | 'none'
+  | {
+      kind: 'local';
+      model: string;
+      revision: string;
+      maxCandidates?: number;
+      timeoutMs?: number;
+    };
+
+/** Returns true when `value` is a safe positive 32-bit integer in `1..2_147_483_647`. */
+export function isValidPositiveInt32(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= MAX_RERANK_INT32;
+}
+
+/**
+ * Parses a strictly positive 32-bit integer CLI option written in ASCII digits alone (`1..2_147_483_647`).
+ * Rejects `0`, negatives, floats, scientific notation, leading zeros, whitespace, trailing characters (e.g. `60px`),
+ * and values exceeding `MAX_RERANK_INT32`.
+ */
+export function parsePositiveIntOption(flag: string, value: string): number {
+  if (!/^[1-9]\d*$/.test(value)) {
+    throw new Error(`${flag} must be a positive integer (1..${MAX_RERANK_INT32}), got '${value}'`);
+  }
+  const n = Number(value);
+  if (!isValidPositiveInt32(n)) {
+    throw new Error(`${flag} must be a positive integer (1..${MAX_RERANK_INT32}), got '${value}'`);
+  }
+  return n;
+}
 
 /**
  * A whole commit id in lower case, 40 hexadecimal characters (SHA-1) or 64 (SHA-256): the only revision AgentOS loads a

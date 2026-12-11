@@ -16,7 +16,7 @@ import { readCaseIds } from '../src/core/caseIds.js';
 import { CostTracker } from '../src/core/CostTracker.js';
 import type { BenchCase, BenchContext, RunConfig } from '../src/core/IBenchmark.js';
 import { driverLabel } from '../src/drivers/agentMemory.js';
-import { gmiMemoryOption, gmiRecallCapture, gmiUpstreamProblem, parseGmiRerank, resetGmiDriver, runDriverCase } from '../src/drivers/gmiDriver.js';
+import { gmiMemoryOption, gmiRecallCapture, gmiUpstreamProblem, parseGmiRerank, parsePositiveIntOption, resetGmiDriver, runDriverCase } from '../src/drivers/gmiDriver.js';
 import { LongMemEvalJudge, LongMemEvalS, MockReader } from '../src/index.js';
 import { startOpenAiStub, type OpenAiStub } from './helpers/openaiStub.js';
 
@@ -533,6 +533,33 @@ describe('run --driver gmi', () => {
     expect(() => parseGmiRerank(value)).toThrow('--rerank');
   });
 
+  it.each([
+    ['1', 1],
+    ['60', 60],
+    ['10000', 10000],
+    ['2147483647', 2_147_483_647],
+  ])('parses strict positive integer option %s', (value, expected) => {
+    expect(parsePositiveIntOption('--rerank-max-candidates', value)).toBe(expected);
+  });
+
+  it.each([
+    '0',
+    '-5',
+    '1.5',
+    '60px',
+    '6e1',
+    '01',
+    '',
+    ' 60',
+    '60 ',
+    '2147483648',
+    '9007199254740993',
+    'NaN',
+    'Infinity',
+  ])('refuses invalid positive integer option %j', (value) => {
+    expect(() => parsePositiveIntOption('--rerank-max-candidates', value)).toThrow('--rerank-max-candidates');
+  });
+
   it('the recall mode and the reranker reach the memory option', () => {
     const rerank = { kind: 'local' as const, model: LOCAL_MODEL, revision: LOCAL_REVISION };
     const capture = gmiRecallCapture();
@@ -541,6 +568,29 @@ describe('run --driver gmi', () => {
       retrieval: 'hybrid',
       rerank,
     });
+    const rerankWithWindow = {
+      kind: 'local' as const,
+      model: LOCAL_MODEL,
+      revision: LOCAL_REVISION,
+      maxCandidates: 60,
+      timeoutMs: 10000,
+    };
+    expect(gmiMemoryOption({ gmiRecall: { retrieval: 'hybrid', rerank: rerankWithWindow }, embedderModel: undefined }).recall).toEqual({
+      capture,
+      retrieval: 'hybrid',
+      rerank: rerankWithWindow,
+    });
+    const rerankCandidatesOnly = gmiMemoryOption({
+      gmiRecall: { rerank: { kind: 'local', model: LOCAL_MODEL, revision: LOCAL_REVISION, maxCandidates: 60 } },
+      embedderModel: undefined,
+    }).recall?.rerank;
+    expect(rerankCandidatesOnly).toEqual({
+      kind: 'local',
+      model: LOCAL_MODEL,
+      revision: LOCAL_REVISION,
+      maxCandidates: 60,
+    });
+    expect(Object.keys(rerankCandidatesOnly as object)).toEqual(['kind', 'model', 'revision', 'maxCandidates']);
     expect(gmiMemoryOption({ gmiRecall: { retrieval: 'dense', rerank: 'none' }, embedderModel: undefined }).recall).toEqual({
       capture,
       retrieval: 'dense',
@@ -548,6 +598,61 @@ describe('run --driver gmi', () => {
     });
     // Unset, neither is passed: the library's default applies.
     expect(gmiMemoryOption({ gmiRecall: {}, embedderModel: undefined }).recall).toEqual({ capture });
+  });
+
+  it('merges --rerank-max-candidates and --rerank-timeout-ms onto RunConfig.gmiRecall.rerank for gmi and souled gmi-memory', async () => {
+    const captured: RunConfig[] = [];
+    const stubResult = {
+      accuracy: 1,
+      passedCases: 0,
+      totalCases: 0,
+      avgLatencyMs: 0,
+      p50LatencyMs: 0,
+      p95LatencyMs: 0,
+      totalUsd: 0,
+      costPerCorrect: 0,
+      byType: {},
+    };
+    const spy = vi.spyOn(BenchmarkRunner.prototype, 'run').mockImplementation(async (_benchmark, cfg) => {
+      captured.push(cfg);
+      return stubResult as never;
+    });
+    const rerankArg = `local:${LOCAL_MODEL}@${LOCAL_REVISION}`;
+    try {
+      await run('--rerank', rerankArg, '--rerank-max-candidates', '60', '--rerank-timeout-ms', '10000');
+      await buildCli().parseAsync([
+        'node', 'agentos-bench', 'run', 'longmemeval-s', '--driver', 'souled', '--souled-mode', 'gmi-memory',
+        '--reader', 'gpt-4o-mini', '--embedder-model', 'text-embedding-3-small', '--concurrency', '1',
+        '--data-dir', dataDir, '--results-dir', resultsDir, '--dry-run',
+        '--rerank', rerankArg, '--rerank-max-candidates', '60', '--rerank-timeout-ms', '10000',
+      ]);
+      await run('--rerank', rerankArg, '--rerank-max-candidates', '60');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(captured).toHaveLength(3);
+    expect(captured[0]!.gmiRecall?.rerank).toEqual({
+      kind: 'local',
+      model: LOCAL_MODEL,
+      revision: LOCAL_REVISION,
+      maxCandidates: 60,
+      timeoutMs: 10000,
+    });
+    expect(captured[1]!.gmiRecall?.rerank).toEqual({
+      kind: 'local',
+      model: LOCAL_MODEL,
+      revision: LOCAL_REVISION,
+      maxCandidates: 60,
+      timeoutMs: 10000,
+    });
+    expect(captured[2]!.gmiRecall?.rerank).toEqual({
+      kind: 'local',
+      model: LOCAL_MODEL,
+      revision: LOCAL_REVISION,
+      maxCandidates: 60,
+    });
+    expect('timeoutMs' in (captured[2]!.gmiRecall?.rerank as object)).toBe(false);
+    expect(process.exitCode).toBe(0);
   });
 
   it("asks for the shown memories' text on a release that returns it, and the capture alone before it", () => {
@@ -568,6 +673,12 @@ describe('run --driver gmi', () => {
     // The driver's --rerank opens none of the bench's own rerank options.
     [['--rerank', 'none', '--rerank-candidate-multiplier', '5'], '--rerank-candidate-multiplier'],
     [['--rerank', 'none', '--rerank-model', 'rerank-v3.5'], '--rerank-model'],
+    // --rerank-max-candidates and --rerank-timeout-ms require --rerank local:<model>@<revision>.
+    [['--rerank-max-candidates', '60'], '--rerank-max-candidates'],
+    [['--rerank-timeout-ms', '10000'], '--rerank-timeout-ms'],
+    [['--rerank', 'none', '--rerank-max-candidates', '60'], '--rerank-max-candidates'],
+    [['--rerank', 'none', '--rerank-timeout-ms', '10000'], '--rerank-timeout-ms'],
+    [['--agent-memory', 'default', '--rerank', `local:${LOCAL_MODEL}@${LOCAL_REVISION}`, '--rerank-max-candidates', '60'], '--rerank-max-candidates'],
     [['--hybrid-retrieval'], '--hybrid-retrieval'],
     [['--policy-router'], '--policy-router'],
     [['--hyde'], '--hyde'],
@@ -603,12 +714,30 @@ describe('run --driver gmi', () => {
     [['--budget', '0'], 'positive integer'],
     [['--recall', 'sparse'], "--recall must be 'dense' | 'hybrid'"],
     [['--turn-dates', 'sometimes'], "--turn-dates must be 'all' | 'filed' | 'off'"],
+    [['--rerank', `local:${LOCAL_MODEL}@${LOCAL_REVISION}`, '--rerank-max-candidates', '0'], '--rerank-max-candidates'],
+    [['--rerank', `local:${LOCAL_MODEL}@${LOCAL_REVISION}`, '--rerank-max-candidates=-5'], '--rerank-max-candidates'],
+    [['--rerank', `local:${LOCAL_MODEL}@${LOCAL_REVISION}`, '--rerank-max-candidates', '1.5'], '--rerank-max-candidates'],
+    [['--rerank', `local:${LOCAL_MODEL}@${LOCAL_REVISION}`, '--rerank-max-candidates', '60px'], '--rerank-max-candidates'],
+    [['--rerank', `local:${LOCAL_MODEL}@${LOCAL_REVISION}`, '--rerank-max-candidates', '2147483648'], '--rerank-max-candidates'],
+    [['--rerank', `local:${LOCAL_MODEL}@${LOCAL_REVISION}`, '--rerank-timeout-ms', '0'], '--rerank-timeout-ms'],
+    [['--rerank', `local:${LOCAL_MODEL}@${LOCAL_REVISION}`, '--rerank-timeout-ms=-5'], '--rerank-timeout-ms'],
+    [['--rerank', `local:${LOCAL_MODEL}@${LOCAL_REVISION}`, '--rerank-timeout-ms', '1.5'], '--rerank-timeout-ms'],
+    [['--rerank', `local:${LOCAL_MODEL}@${LOCAL_REVISION}`, '--rerank-timeout-ms', '60px'], '--rerank-timeout-ms'],
+    [['--rerank', `local:${LOCAL_MODEL}@${LOCAL_REVISION}`, '--rerank-timeout-ms', '2147483648'], '--rerank-timeout-ms'],
   ])('refuses the value in %j', async (extra, named) => {
     await expect(run(...extra)).rejects.toThrow(named);
     expect(stub.chat).toEqual([]);
   });
 
-  it.each([[['--budget', '800']], [['--gmi-store', 'sqlite']], [['--recall', 'hybrid']], [['--turn-dates', 'off']]])('refuses %j without the driver', async (extra) => {
+  it.each([
+    [['--budget', '800']],
+    [['--gmi-store', 'sqlite']],
+    [['--recall', 'hybrid']],
+    [['--rerank-max-candidates', '60']],
+    [['--rerank-timeout-ms', '10000']],
+    [['--rerank', 'cohere', '--rerank-max-candidates', '60']],
+    [['--turn-dates', 'off']],
+  ])('refuses %j without the driver', async (extra) => {
     const errors = await captureErrors(() =>
       buildCli().parseAsync([
         'node', 'agentos-bench', 'run', 'longmemeval-s', '--data-dir', dataDir, '--results-dir', resultsDir,

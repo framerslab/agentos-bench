@@ -14,7 +14,7 @@ import type { BenchCase, BenchContext, CaseRun, RunConfig } from '../core/IBench
 import { checkReturnedSnapshot, pinnedSnapshot } from '../core/snapshots.js';
 import { SetupFaultError } from '../core/setupFault.js';
 import { AGENTOS_VERSION, COGNITIVE_MAX_STEPS, GMI_DRIVER_INSTRUCTIONS, GMI_DRIVER_VERSION } from './constants.js';
-import { agentMemoryOf } from './agentMemory.js';
+import { agentMemoryOf, canonicalGmiRerank } from './agentMemory.js';
 import { emptyFiling, fileHaystack, type FiledTurn, type FilingCounts, type FilingSession, type SentSide } from './filing.js';
 import { answeringExchange, answeringRequestText, gmiRecallStages } from './evidence.js';
 import { cognitiveWirePieces } from './cognitiveSeat.js';
@@ -25,7 +25,7 @@ import { startReplayProxy, type ReplayProxy, type ReplayScript } from './replayP
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamMismatch, gmiUpstreamProblem } from './upstream.js';
 
 export { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamProblem };
-export { parseGmiRecallMode, parseGmiRerank, type GmiRecallMode, type GmiRerank } from './recall.js';
+export { parseGmiRecallMode, parseGmiRerank, parsePositiveIntOption, type GmiRecallMode, type GmiRerank } from './recall.js';
 
 type AgentOptions = Parameters<typeof agent>[0];
 type MemoryOption = Exclude<NonNullable<AgentOptions['memory']>, boolean> & {
@@ -98,7 +98,7 @@ export function gmiMemoryOption(
       capture: gmiRecallCapture(),
       ...(recall.budgetTokens !== undefined ? { budget: { totalTokens: recall.budgetTokens } } : {}),
       ...(recall.retrieval !== undefined ? { retrieval: recall.retrieval } : {}),
-      ...(recall.rerank !== undefined ? { rerank: recall.rerank } : {}),
+      ...(recall.rerank !== undefined ? { rerank: canonicalGmiRerank(recall.rerank) } : {}),
       ...(recall.layout !== undefined ? { layout: recall.layout } : {}),
     },
     ...(recall.graphActivation === true ? { graphActivation: true } : {}),

@@ -35,7 +35,7 @@ import { AGENT_MEMORY_MODES, SOULED_MODES, agentMemoryOf, namedStoreRecallLimit,
 import { TURN_DATES_MODES, turnDatesAgentosProblem, turnDatesOf } from '../drivers/turnDates.js';
 import { MEMORY_FRAMINGS, memoryFramingOf } from '../drivers/memoryFraming.js';
 import { WIRE_MEMORY_VERSION } from '../drivers/wireMemory.js';
-import { GMI_MEMORY_LAYOUTS, gmiMemoryLayoutProblem } from '../drivers/recall.js';
+import { GMI_MEMORY_LAYOUTS, gmiMemoryLayoutProblem, isValidPositiveInt32 } from '../drivers/recall.js';
 import { SetupFaultError, setupFaultOf } from './setupFault.js';
 import { JUDGE_SNAPSHOT_CHECKED_TAG, isDatedSnapshot } from './snapshots.js';
 import { gmiNamedUpstreamProblem, gmiRunRefusal, gmiUpstreamEndpoint } from '../drivers/upstream.js';
@@ -1320,8 +1320,22 @@ function readSouledRecallSnapshot(raw: unknown): {
   // or differently ordered plain objects never diverge between validation, cache keys, and execution.
   const rawRerank = record.rerank;
   if (typeof rawRerank === 'object' && rawRerank !== null && !Array.isArray(rawRerank)) {
-    const r = rawRerank as { kind?: unknown; model?: unknown; revision?: unknown };
-    record.rerank = { kind: r.kind, model: r.model, revision: r.revision };
+    const r = rawRerank as {
+      kind?: unknown;
+      model?: unknown;
+      revision?: unknown;
+      maxCandidates?: unknown;
+      timeoutMs?: unknown;
+    };
+    const maxCandidates = r.maxCandidates;
+    const timeoutMs = r.timeoutMs;
+    record.rerank = {
+      kind: r.kind,
+      model: r.model,
+      revision: r.revision,
+      ...(maxCandidates !== undefined ? { maxCandidates } : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    };
   }
   return { record: Object.keys(record).length > 0 ? record : undefined, error: null };
 }
@@ -1339,7 +1353,7 @@ export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'soule
   const set = Object.keys(record);
   const other = set.filter((key) => !SOULED_RECALL_KEYS.has(key));
   if (other.length > 0) {
-    return `gmiRecall.${other.join(', gmiRecall.')}: the soul keeps its own store, so only the budget (--budget), the layout (--gmi-memory-layout), the retrieval mode (--recall), the reranker (--rerank), --graph-activation and --graphrag set a souled agent's recall`;
+    return `gmiRecall.${other.join(', gmiRecall.')}: the soul keeps its own store, so only the budget (--budget), the layout (--gmi-memory-layout), the retrieval mode (--recall), the reranker (--rerank, --rerank-max-candidates, --rerank-timeout-ms), --graph-activation and --graphrag set a souled agent's recall`;
   }
   // The CLI takes a budget of 1 or more written in digits; a direct caller's 0, fraction, NaN or text is refused alike,
   // before the library is handed a budget the run would be labelled and keyed by.
@@ -1357,18 +1371,27 @@ export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'soule
   }
   const rerank: unknown = record.rerank;
   if (rerank !== undefined && rerank !== 'none') {
+    const r = rerank as {
+      kind?: unknown;
+      model?: unknown;
+      revision?: unknown;
+      maxCandidates?: unknown;
+      timeoutMs?: unknown;
+    };
     const validLocal =
       typeof rerank === 'object' &&
       rerank !== null &&
       !Array.isArray(rerank) &&
-      (rerank as { kind?: unknown }).kind === 'local' &&
-      typeof (rerank as { model?: unknown }).model === 'string' &&
-      typeof (rerank as { revision?: unknown }).revision === 'string' &&
-      /^(?:[A-Za-z0-9][\w.-]*\/)?[A-Za-z0-9][\w.-]*$/.test((rerank as { model: string }).model) &&
-      !(rerank as { model: string }).model.includes('..') &&
-      /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test((rerank as { revision: string }).revision);
+      r.kind === 'local' &&
+      typeof r.model === 'string' &&
+      typeof r.revision === 'string' &&
+      /^(?:[A-Za-z0-9][\w.-]*\/)?[A-Za-z0-9][\w.-]*$/.test(r.model) &&
+      !r.model.includes('..') &&
+      /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(r.revision) &&
+      (r.maxCandidates === undefined || isValidPositiveInt32(r.maxCandidates)) &&
+      (r.timeoutMs === undefined || isValidPositiveInt32(r.timeoutMs));
     if (!validLocal) {
-      return `gmiRecall.rerank must be 'none' or { kind: 'local', model, revision }, as --rerank takes it, got ${formatRejectedValue(rerank)}`;
+      return `gmiRecall.rerank must be 'none' or { kind: 'local', model, revision, maxCandidates?, timeoutMs? }, as --rerank takes it, got ${formatRejectedValue(rerank)}`;
     }
   }
   const graphActivation: unknown = record.graphActivation;
@@ -1380,7 +1403,7 @@ export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'soule
     return `gmiRecall.graphRag must be a boolean, got ${formatRejectedValue(graphRag)}`;
   }
   if (souledModeOf(config) !== 'gmi-memory') {
-    return `--budget, --gmi-memory-layout, --recall, --rerank, --graph-activation and --graphrag set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`;
+    return `--budget, --gmi-memory-layout, --recall, --rerank, --rerank-max-candidates, --rerank-timeout-ms, --graph-activation and --graphrag set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`;
   }
   return null;
 }

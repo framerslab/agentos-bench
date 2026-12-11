@@ -80,7 +80,7 @@ export function souledModeOf(config: { souledMode?: SouledMode }): SouledMode {
   return config.souledMode ?? 'gmi';
 }
 
-/** The recall settings a souled row may set (`--budget`, `--gmi-memory-layout`, `--recall`, `--rerank`, `--graph-activation`, `--graphrag`). */
+/** The recall settings a souled row may set (`--budget`, `--gmi-memory-layout`, `--recall`, `--rerank`, `--rerank-max-candidates`, `--rerank-timeout-ms`, `--graph-activation`, `--graphrag`). */
 export interface SouledRecall {
   budgetTokens?: number;
   layout?: string;
@@ -93,7 +93,14 @@ export interface SouledRecall {
 /** Canonical plain copy of a `GmiRerank` value in fixed property order (no prototype getters or key-order drift). */
 export function canonicalGmiRerank(rerank: GmiRerank): GmiRerank {
   if (rerank === 'none') return 'none';
-  return { kind: 'local', model: rerank.model, revision: rerank.revision };
+  const { model, revision, maxCandidates, timeoutMs } = rerank;
+  return {
+    kind: 'local',
+    model,
+    revision,
+    ...(maxCandidates !== undefined ? { maxCandidates } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  };
 }
 
 /**
@@ -181,7 +188,11 @@ export function driverLabel(config: {
       if (rr === 'none') {
         parts.push('rerank-none');
       } else {
-        const digest = createHash('sha256').update(`${rr.model}@${rr.revision}`).digest('hex').slice(0, 12);
+        const digestInput =
+          `${rr.model}@${rr.revision}` +
+          (rr.maxCandidates !== undefined ? `|c=${rr.maxCandidates}` : '') +
+          (rr.timeoutMs !== undefined ? `|t=${rr.timeoutMs}` : '');
+        const digest = createHash('sha256').update(digestInput).digest('hex').slice(0, 12);
         const rawHint = rr.model.slice(0, 48).replace(/[^A-Za-z0-9.-]/g, '-');
         let start = 0;
         let end = rawHint.length;
