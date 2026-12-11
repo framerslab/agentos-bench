@@ -914,6 +914,25 @@ describe('the persona report', () => {
     const preferP2Scenario: Scenario = { memory: memoryOf(() => 3), prefer: (contrast) => (contrast === 'P2-P1' ? 'x' : 'tie') };
     const isoSealed = sealedOf(preferP2Scenario);
     isoSealed.runs['P4-graphrag'] = { sha256: 'sha-p4-graphrag', row: 'souled-gmi-memory-graph-act-graphrag' };
+    for (let c = 0; c < CARDS; c += 1) {
+      const k = `recall|script-${c}|15|P4-graphrag`;
+      isoSealed.items[k] = {
+        key: k,
+        kind: 'recall',
+        rubric: 'recall-answer-v2',
+        stem: 'callback',
+        scriptId: `script-${c}`,
+        cardId: `card-${c}`,
+        turn: 15,
+        probe: 'callback',
+        span: 'in-window',
+        cue: 'paraphrase',
+        arms: ['P4-graphrag'],
+        leak: false,
+        contextPlaceholder: false,
+        maskedSpans: 0,
+      };
+    }
     for (let i = 0; i < 150; i += 1) {
       const k = `pair|script-${i % CARDS}|${PAIR_TURNS[i % PAIR_TURNS.length]}|P4-graphrag|P4|extra-${i}`;
       isoSealed.items[k] = {
