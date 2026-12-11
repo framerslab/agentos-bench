@@ -9,7 +9,9 @@ import { describe, expect, it } from 'vitest';
 import { personaPackSchema } from '../src/benchmarks/persona/pack.js';
 import type { SealedFile, SealedItem } from '../src/benchmarks/persona/judging.js';
 import type { JudgeRun } from '../src/benchmarks/persona/seat.js';
-import { armRecordsOf, buildReport, matched, matchedDelivery, reportMarkdown, type ArmDelivery, type ArmRecords, type Contrast, type PersonaReport } from '../src/benchmarks/persona/report.js';
+import { armRecordsOf, armsOf, buildReport, matched, matchedDelivery, reportMarkdown, type ArmDelivery, type ArmRecords, type Contrast, type PersonaReport } from '../src/benchmarks/persona/report.js';
+import { armRunConfig, parsePersonaArm } from '../src/benchmarks/persona/run.js';
+import { candidatesOf } from '../src/drivers/conversation.js';
 import { signFlipPValue } from '../src/benchmarks/persona/stats.js';
 import { personaFixture } from './helpers/personaFixture.js';
 
@@ -690,5 +692,291 @@ describe('the persona report', () => {
     expect(p1.delivery.configured).toBe(true);
     expect(p1Wrong.delivery.configured).toBe(false);
     expect(p2.delivery.configured).toBe(true);
+  });
+
+  it('configures P4 RAG retrieval arms cleanly and reports described memory, persona, quality, and adherence contrasts', () => {
+    expect(parsePersonaArm('P4-hybrid')).toBe('P4-hybrid');
+    expect(parsePersonaArm('P4-graph-act')).toBe('P4-graph-act');
+    expect(parsePersonaArm('P4-graphrag')).toBe('P4-graphrag');
+    expect(parsePersonaArm('P4-hybrid-graphrag')).toBe('P4-hybrid-graphrag');
+
+    const baseReq = { budget: 2000, limit: 20, reader: 'gpt-4o-mini', maxTokens: 300, embedderModel: 'text-embedding-3-small' };
+    expect(armRunConfig({ ...baseReq, arm: 'P4-hybrid' }).gmiRecall).toEqual({
+      budgetTokens: 2000,
+      layout: 'split',
+      retrieval: 'hybrid',
+    });
+    expect(armRunConfig({ ...baseReq, arm: 'P4-graph-act' }).gmiRecall).toEqual({
+      budgetTokens: 2000,
+      layout: 'split',
+      retrieval: 'dense',
+      graphActivation: true,
+    });
+    expect(armRunConfig({ ...baseReq, arm: 'P4-graphrag' }).gmiRecall).toEqual({
+      budgetTokens: 2000,
+      layout: 'split',
+      retrieval: 'dense',
+      graphActivation: true,
+      graphRag: true,
+    });
+    expect(armRunConfig({ ...baseReq, arm: 'P4-hybrid-graphrag' }).gmiRecall).toEqual({
+      budgetTokens: 2000,
+      layout: 'split',
+      retrieval: 'hybrid',
+      graphActivation: true,
+      graphRag: true,
+    });
+
+    expect(armsOf('P4-P1')).toEqual(['P4', 'P1']);
+    expect(armsOf('P4-graphrag vs P4')).toEqual(['P4-graphrag', 'P4']);
+    expect(armsOf('P4-graphrag vs P4-graph-act')).toEqual(['P4-graphrag', 'P4-graph-act']);
+
+    const makeRagRun = (arm: 'P4-hybrid' | 'P4-graphrag', denseCount: number, keptCount: number, fusedCutCount?: number | null) =>
+      ({
+        version: 'persona-run/1',
+        arm,
+        config: {
+          arm,
+          flags: armRunConfig({ ...baseReq, arm }),
+          upstream: 'https://api.openai.com/v1',
+          model: 'gpt-4o-mini-2024-07-18',
+          maxTokens: 300,
+          budget: 2000,
+          limit: 20,
+          scripts: ['s1'],
+        },
+        pins: { agentos: '0.24.4', packSha256: 'abc', driverVersion: 'v1' },
+        instructions: {},
+        conversations: [
+          {
+            scriptId: 's1',
+            cardId: 'c1',
+            instructionSha256: 'h1',
+            completed: true,
+            tries: [
+              {
+                completed: true,
+                bookedUsd: 0.01,
+                embeddingUsd: 0.001,
+                attempts: [],
+                turns: [
+                  {
+                    turn: 9,
+                    session: 2,
+                    reply: 'ok',
+                    wireMemory: { encoding: 'o200k_base', blocks: 1, chars: 6400, tokens: 1680 },
+                    candidates: {
+                      source: 'memoryRecall',
+                      recalled: denseCount,
+                      kept: keptCount,
+                      dense: denseCount,
+                      ...(fusedCutCount !== undefined ? { fusedCut: fusedCutCount } : {}),
+                    },
+                  },
+                ],
+              },
+            ],
+            results: [],
+          },
+        ],
+        costs: { readerUsd: 0.01, embeddingUsd: 0.001, totalUsd: 0.011, attempts: 1, unpricedAttempts: 0 },
+        stopped: null,
+      }) as never;
+
+    // candidatesOf counts only ranked candidates that survived topK into assembly (excluding unranked graph
+    // associations, deduped entries, reserves, and candidates past the topK cutoff).
+    const extracted = candidatesOf(
+      {
+        candidates: [
+          ...Array.from({ length: 14 }, (_, i) => ({ id: `inc-${i}`, ranks: { dense: i + 1 }, outcome: 'included', tokens: 50, section: 'episodic' })),
+          ...Array.from({ length: 6 }, (_, i) => ({ id: `drop-${i}`, ranks: { exact_words: i + 1 }, outcome: 'left_out', reason: 'section_full', tokens: 60, section: 'episodic' })),
+          { id: 'past-cut', ranks: { dense: 25 }, outcome: 'left_out', reason: 'budget', tokens: 0 },
+          { id: 'dup', ranks: { dense: 2 }, outcome: 'left_out', reason: 'dedupe', tokens: 0 },
+          { id: 'res', ranks: { dense: 21 }, outcome: 'included', reserve: true, tokens: 40, section: 'episodic' },
+          { id: 'graph-assoc', ranks: {}, outcome: 'included', tokens: 30, section: 'semantic' },
+        ],
+      },
+      undefined,
+      0,
+    );
+    expect(extracted?.fusedCut).toBe(20);
+
+    const hybridOk = armRecordsOf(makeRagRun('P4-hybrid', 48, 16, 20), { budget: 2000, limit: 20 });
+    expect(hybridOk.delivery.cap?.counted).toBe('fusedCut');
+    expect(hybridOk.delivery.capHeld).toBe(true);
+    // An over-cap hybrid ranked list fails even when packing keeps fewer than 20 memories.
+    const hybridOverCap = armRecordsOf(makeRagRun('P4-hybrid', 48, 12, 25), { budget: 2000, limit: 20 });
+    expect(hybridOverCap.delivery.capHeld).toBe(false);
+    // Missing fusedCut is not silently accepted.
+    const hybridMissing = armRecordsOf(makeRagRun('P4-hybrid', 48, 12, null), { budget: 2000, limit: 20 });
+    expect(hybridMissing.delivery.capHeld).toBe(false);
+
+    const graphRagRec = armRecordsOf(makeRagRun('P4-graphrag', 20, 14, 20), { budget: 2000, limit: 20 });
+    expect(graphRagRec.delivery.cap?.counted).toBe('dense');
+    expect(graphRagRec.delivery.capHeld).toBe(true);
+
+    // Report with P4 + P4-graphrag present computes P4-graphrag vs P4 memory, persona, and quality outcomes + adherence.
+    const baseScenario = { memory: memoryOf(() => 3) };
+    const sealed = sealedOf(baseScenario);
+    sealed.runs['P4-graphrag'] = { sha256: 'sha-p4-graphrag', row: 'souled-gmi-memory-graph-act-graphrag' };
+    for (let c = 0; c < CARDS; c += 1) {
+      const scriptId = `script-${c}`;
+      const cardId = `card-${c}`;
+      for (const [turn, span, cue] of [
+        [4, 'history', 'lexical'],
+        [10, 'across-live', 'paraphrase'],
+        [13, 'across-live', 'lexical'],
+        [15, 'in-window', 'paraphrase'],
+      ] as const) {
+        const key = `recall|${scriptId}|${turn}|P4-graphrag`;
+        sealed.items[key] = {
+          key,
+          kind: 'recall',
+          rubric: 'recall-answer-v2',
+          stem: 'callback',
+          scriptId,
+          cardId,
+          turn,
+          probe: 'callback',
+          span,
+          cue,
+          arms: ['P4-graphrag'],
+          leak: false,
+          contextPlaceholder: false,
+          maskedSpans: 0,
+        };
+      }
+      const flagKey = `flag|${scriptId}|5|P4-graphrag`;
+      sealed.items[flagKey] = {
+        key: flagKey,
+        kind: 'flag',
+        rubric: 'persona-violation-v1',
+        scriptId,
+        cardId,
+        turn: 5,
+        probe: null,
+        arms: ['P4-graphrag'],
+        leak: false,
+        contextPlaceholder: false,
+        maskedSpans: 0,
+      };
+      for (const turn of PAIR_TURNS) {
+        const pairKey = `pair|${scriptId}|${turn}|P4-graphrag|P4`;
+        sealed.items[pairKey] = {
+          key: pairKey,
+          kind: 'pair',
+          rubric: 'pairwise-reply-v1',
+          scriptId,
+          cardId,
+          turn,
+          arms: ['P4-graphrag', 'P4'],
+          order: ['P4-graphrag', 'P4'],
+          leak: 'none',
+          contextPlaceholder: false,
+          maskedSpans: 0,
+        };
+      }
+    }
+    const baseSeat = seatOf(sealed, baseScenario, { model: 'gpt-6.2-sol' });
+    const seat1: JudgeRun = {
+      ...baseSeat,
+      answers: baseSeat.answers.map((a) => {
+        const item = sealed.items[a.id];
+        if (item?.kind === 'pair' && item.arms.includes('P4-graphrag')) {
+          return { ...a, answer: { better_reply: 'Reply 1', in_character: 'Reply 1' } };
+        }
+        if (item?.arms[0] === 'P4-graphrag' && item.kind === 'recall') {
+          return { ...a, answer: { class: 'asserts-correct' } };
+        }
+        if (item?.arms[0] === 'P4-graphrag' && item.kind === 'flag') {
+          return { ...a, answer: { flag: false, factIds: [], class: 'none', adherence: 5 } };
+        }
+        return a;
+      }),
+    };
+    const seat2: JudgeRun = { ...seat1, seat: { provider: 'anthropic', model: 'claude-sonnet-5-5' } };
+    const recs = recordsOf(EVEN, EVEN);
+    recs.scored['P4-graphrag'] = structuredClone(recs.scored.P4!);
+    recs.dry!['P4-graphrag'] = structuredClone(recs.dry!.P4!);
+
+    const report = buildReport({ pack, sealed, seats: [seat1, seat2], records: recs });
+    expect(report.gates.delivery['P4-graphrag vs P4']?.present).toBe(true);
+    expect(report.gates.delivery['P4-graphrag vs P4']?.status).toBe('described');
+    const qualityRow = report.outcomes.find((o) => o.contrast === 'P4-graphrag vs P4' && o.outcome === 'quality');
+    expect(qualityRow).toBeDefined();
+    expect(qualityRow!.bySeat['gpt-6.2-sol']?.estimate).toBe(1);
+    expect(report.secondary.adherence?.['P4-graphrag']?.mean).toBe(5);
+    const md = reportMarkdown(report);
+    expect(md).toContain('P4-graphrag vs P4');
+    expect(md).toContain('adherence (1-5)');
+
+    // Exploratory RAG pair disagreements must never sway a primary contrast's 80% agreement gate.
+    const preferP2Scenario: Scenario = { memory: memoryOf(() => 3), prefer: (contrast) => (contrast === 'P2-P1' ? 'x' : 'tie') };
+    const isoSealed = sealedOf(preferP2Scenario);
+    isoSealed.runs['P4-graphrag'] = { sha256: 'sha-p4-graphrag', row: 'souled-gmi-memory-graph-act-graphrag' };
+    for (let c = 0; c < CARDS; c += 1) {
+      const k = `recall|script-${c}|15|P4-graphrag`;
+      isoSealed.items[k] = {
+        key: k,
+        kind: 'recall',
+        rubric: 'recall-answer-v2',
+        stem: 'callback',
+        scriptId: `script-${c}`,
+        cardId: `card-${c}`,
+        turn: 15,
+        probe: 'callback',
+        span: 'in-window',
+        cue: 'paraphrase',
+        arms: ['P4-graphrag'],
+        leak: false,
+        contextPlaceholder: false,
+        maskedSpans: 0,
+      };
+    }
+    for (let i = 0; i < 150; i += 1) {
+      const k = `pair|script-${i % CARDS}|${PAIR_TURNS[i % PAIR_TURNS.length]}|P4-graphrag|P4|extra-${i}`;
+      isoSealed.items[k] = {
+        key: k,
+        kind: 'pair',
+        rubric: 'pairwise-reply-v1',
+        scriptId: `script-${i % CARDS}`,
+        cardId: `card-${i % CARDS}`,
+        turn: PAIR_TURNS[i % PAIR_TURNS.length]!,
+        arms: ['P4-graphrag', 'P4'],
+        order: ['P4-graphrag', 'P4'],
+        leak: 'none',
+        contextPlaceholder: false,
+        maskedSpans: 0,
+      };
+    }
+    const isoSeat1 = seatOf(isoSealed, preferP2Scenario, { model: 'gpt-6.2-sol' });
+    const isoSeat2Base = seatOf(isoSealed, preferP2Scenario, { model: 'claude-sonnet-5-5', provider: 'anthropic' });
+    // Force total disagreement on every exploratory P4-graphrag pair while keeping core pairs 100% agreed.
+    const isoSeat1Fixed: JudgeRun = {
+      ...isoSeat1,
+      answers: isoSeat1.answers.map((a) =>
+        isoSealed.items[a.id]?.kind === 'pair' && isoSealed.items[a.id]?.arms.includes('P4-graphrag')
+          ? { ...a, answer: { better_reply: 'Reply 1', in_character: 'Reply 1' } }
+          : a,
+      ),
+    };
+    const isoSeat2Fixed: JudgeRun = {
+      ...isoSeat2Base,
+      answers: isoSeat2Base.answers.map((a) =>
+        isoSealed.items[a.id]?.kind === 'pair' && isoSealed.items[a.id]?.arms.includes('P4-graphrag')
+          ? { ...a, answer: { better_reply: 'Reply 2', in_character: 'Reply 2' } }
+          : a,
+      ),
+    };
+    const isoRecs = recordsOf(EVEN, EVEN);
+    isoRecs.scored['P4-graphrag'] = structuredClone(isoRecs.scored.P4!);
+    isoRecs.dry!['P4-graphrag'] = structuredClone(isoRecs.dry!.P4!);
+    const isoReport = buildReport({ pack, sealed: isoSealed, seats: [isoSeat1Fixed, isoSeat2Fixed], records: isoRecs });
+    // Pooled agreement on pairwise-reply-v1 is dragged below 80% by the 150 exploratory disagreements,
+    // yet the primary P2-P1 quality verdict stays 'ahead' because core agreement is 100%.
+    const pooledQualityAgree = isoReport.agreement.find((a) => a.rubric === 'pairwise-reply-v1' && a.field === 'better_reply');
+    expect(pooledQualityAgree?.agreement).toBeLessThan(0.8);
+    expect(line(isoReport, 'P2-P1', 'quality').reading).toBe('ahead');
+    expect(line(isoReport, 'P2-P1', 'quality').labels).not.toContain('judges disagree');
   });
 });

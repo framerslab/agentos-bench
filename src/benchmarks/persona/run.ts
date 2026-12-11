@@ -37,8 +37,35 @@ import type { CallbackProbe, PersonaCard, PersonaPack, PersonaScript } from './p
 export const PERSONA_RUN_VERSION = 'persona-run/1';
 
 /** The arms `persona run` takes. */
-export type PersonaArm = 'P0' | 'P1' | 'P2' | 'P4';
-export const PERSONA_ARMS: readonly PersonaArm[] = ['P0', 'P1', 'P2', 'P4'];
+export type PersonaArm =
+  | 'P0'
+  | 'P1'
+  | 'P2'
+  | 'P4'
+  | 'P4-hybrid'
+  | 'P4-graph-act'
+  | 'P4-graphrag'
+  | 'P4-hybrid-graphrag';
+export const PERSONA_ARMS: readonly PersonaArm[] = [
+  'P0',
+  'P1',
+  'P2',
+  'P4',
+  'P4-hybrid',
+  'P4-graph-act',
+  'P4-graphrag',
+  'P4-hybrid-graphrag',
+];
+
+/** Whether `arm` runs cognitive memory through a GMI or souled driver. */
+export function isGmiPersonaArm(arm: PersonaArm): boolean {
+  return arm === 'P2' || arm === 'P4' || arm.startsWith('P4-');
+}
+
+/** Whether `arm` runs through `souledAgent({ runtime: 'gmi', memory })`. */
+export function isSouledPersonaArm(arm: PersonaArm): boolean {
+  return arm === 'P4' || arm.startsWith('P4-');
+}
 
 /**
  * How many candidates cognitive memory's dense recall ranks a turn: `RECALL_CONSTANTS.topK` in
@@ -104,6 +131,29 @@ export function armRunConfig(request: PersonaRunRequest): RunConfig {
       return { ...base, driver: 'gmi', agentMemory: 'on', gmiRecall: { budgetTokens: request.budget, layout: 'split' } } as RunConfig;
     case 'P4':
       return { ...base, driver: 'souled', souledMode: 'gmi-memory', gmiRecall: { budgetTokens: request.budget, layout: 'split' } } as RunConfig;
+    case 'P4-hybrid':
+      return { ...base, driver: 'souled', souledMode: 'gmi-memory', gmiRecall: { budgetTokens: request.budget, layout: 'split', retrieval: 'hybrid' } } as RunConfig;
+    case 'P4-graph-act':
+      return {
+        ...base,
+        driver: 'souled',
+        souledMode: 'gmi-memory',
+        gmiRecall: { budgetTokens: request.budget, layout: 'split', retrieval: 'dense', graphActivation: true },
+      } as RunConfig;
+    case 'P4-graphrag':
+      return {
+        ...base,
+        driver: 'souled',
+        souledMode: 'gmi-memory',
+        gmiRecall: { budgetTokens: request.budget, layout: 'split', retrieval: 'dense', graphActivation: true, graphRag: true },
+      } as RunConfig;
+    case 'P4-hybrid-graphrag':
+      return {
+        ...base,
+        driver: 'souled',
+        souledMode: 'gmi-memory',
+        gmiRecall: { budgetTokens: request.budget, layout: 'split', retrieval: 'hybrid', graphActivation: true, graphRag: true },
+      } as RunConfig;
   }
 }
 
@@ -124,11 +174,11 @@ export async function armProblem(request: PersonaRunRequest): Promise<string | n
   if (request.spendStop !== undefined) {
     const model = request.readerSnapshot ?? request.reader;
     if (!hasModelPrice(model)) return `--spend-stop: there is no price for ${model}, so its spend could not reach the stop`;
-    if ((request.arm === 'P2' || request.arm === 'P4') && request.embedderModel && !hasModelPrice(request.embedderModel.replace(/^openai:/, ''))) {
+    if (isGmiPersonaArm(request.arm) && request.embedderModel && !hasModelPrice(request.embedderModel.replace(/^openai:/, ''))) {
       return `--spend-stop: there is no price for ${request.embedderModel}, so its spend could not reach the stop`;
     }
   }
-  if (request.arm === 'P2' || request.arm === 'P4') {
+  if (isGmiPersonaArm(request.arm)) {
     if (request.limit !== DENSE_CANDIDATE_LIMIT) {
       return `--limit ${request.limit}: --arm ${request.arm} recalls cognitive memory's fixed ${DENSE_CANDIDATE_LIMIT} dense candidates, which no setting changes; run it with --limit ${DENSE_CANDIDATE_LIMIT}`;
     }
@@ -136,9 +186,9 @@ export async function armProblem(request: PersonaRunRequest): Promise<string | n
     if (layout) return `--arm ${request.arm}: ${layout}`;
     if (!request.embedderModel) return `--arm ${request.arm} embeds what it files: name --embedder-model`;
   }
-  if (request.arm === 'P4') {
+  if (isSouledPersonaArm(request.arm)) {
     const release = souledAgentosProblem();
-    if (release) return `--arm P4: ${release}`;
+    if (release) return `--arm ${request.arm}: ${release}`;
   }
   return null;
 }

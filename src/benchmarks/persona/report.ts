@@ -21,7 +21,7 @@
  *   false-premise items keep the judge's class. Every arm's leak count is given beside every primary outcome.
  */
 import type { PersonaPack } from './pack.js';
-import type { PersonaRunFile } from './run.js';
+import { isGmiPersonaArm, type PersonaRunFile } from './run.js';
 import type { SealedFile, SealedItem } from './judging.js';
 import type { JudgeRun } from './seat.js';
 import {
@@ -38,10 +38,34 @@ import {
 
 export const PERSONA_REPORT_VERSION = 'persona-report/1';
 
-/** The contrasts the report computes; P4 − P2 is described and never decides. */
+/** The registered contrasts; P4 − P2 is described and never decides. */
 export type Contrast = 'P2-P1' | 'P4-P1' | 'P4-P2';
 export const CONTRASTS: readonly Contrast[] = ['P2-P1', 'P4-P1', 'P4-P2'];
 const PRIMARY: readonly Contrast[] = ['P2-P1', 'P4-P1'];
+
+/** Exploratory retrieval-variant contrasts on P4, included automatically when both arms are present. */
+export type RagContrast =
+  | 'P4-hybrid vs P4'
+  | 'P4-graph-act vs P4'
+  | 'P4-graphrag vs P4'
+  | 'P4-hybrid-graphrag vs P4'
+  | 'P4-graphrag vs P4-graph-act'
+  | 'P4-hybrid vs P1'
+  | 'P4-graph-act vs P1'
+  | 'P4-graphrag vs P1'
+  | 'P4-hybrid-graphrag vs P1';
+export const RAG_CONTRASTS: readonly RagContrast[] = [
+  'P4-hybrid vs P4',
+  'P4-graph-act vs P4',
+  'P4-graphrag vs P4',
+  'P4-hybrid-graphrag vs P4',
+  'P4-graphrag vs P4-graph-act',
+  'P4-hybrid vs P1',
+  'P4-graph-act vs P1',
+  'P4-graphrag vs P1',
+  'P4-hybrid-graphrag vs P1',
+];
+export type AnyContrast = Contrast | RagContrast;
 export type Outcome = 'memory' | 'persona' | 'quality';
 export const OUTCOMES: readonly Outcome[] = ['memory', 'persona', 'quality'];
 
@@ -69,7 +93,7 @@ export interface ArmDelivery {
    * What check 2 counted on the session-2 turns: P1's recalled store traces, or P2's and P4's candidates that carry a
    * dense rank; how many turns gave no count (each fails the check), and the most counted.
    */
-  cap?: { counted: 'recalled' | 'dense'; turns: number; missing: number; max: number | null };
+  cap?: { counted: 'recalled' | 'dense' | 'fusedCut'; turns: number; missing: number; max: number | null };
   /** Mean `wireMemory.tokens` of the answering requests on session 2's turns; null when there is none. */
   meanTokens: number | null;
   /** The whole-number sum and count behind `meanTokens`: the size checks compare these, so a 10.0% gap passes exactly. */
@@ -146,8 +170,12 @@ export function dryRunProblem(dry: PersonaRunFile, scored: PersonaRunFile, packS
  * count was made before the run file recorded one, and every session-2 turn of it would read as missing.
  */
 export function runFileCapProblem(run: PersonaRunFile): string | null {
-  if (run.arm !== 'P2' && run.arm !== 'P4') return null;
+  if (!isGmiPersonaArm(run.arm)) return null;
   const records = run.conversations.flatMap((c) => c.tries.flatMap((t) => t.turns.map((turn) => turn.candidates)));
+  if (run.config.flags.gmiRecall?.retrieval === 'hybrid') {
+    const oldHybrid = records.some((c) => c?.source === 'memoryRecall' && !('fusedCut' in c));
+    return oldHybrid ? `its ${run.arm} turns record no fusedCut candidate count (made before hybrid cap telemetry): run the arm again` : null;
+  }
   const old = records.some((c) => c?.source === 'memoryRecall' && !('dense' in c));
   return old ? `its ${run.arm} turns record no dense candidate count (made before the run file recorded one): run the arm again` : null;
 }
@@ -169,11 +197,13 @@ export function armRecordsOf(
   const turns = lastTries.flatMap((t) => t.turns.filter(sessionTwo));
   const tokens = turns.map((t) => t.wireMemory.tokens);
   const memoryArm = run.arm !== 'P0';
-  // Check 2 reads P1's recalled traces, and P2's and P4's dense candidates: a cognitive record also lists the memories
-  // the block shows that no leg returned, which the dense limit does not cap. A turn with no count fails the check.
-  const counted = run.arm === 'P1' ? 'recalled' : 'dense';
+  const hybridGmi = isGmiPersonaArm(run.arm) && run.config.flags.gmiRecall?.retrieval === 'hybrid';
+  // Check 2 reads P1's recalled traces, hybrid GMI's fusedCut (ranked candidates that reached prompt assembly
+  // after the retrieval cutoff, excluding over-fetched candidates, deduped drops, reserves, and unranked graph
+  // associations), and dense P2/P4's dense candidates. A turn with no count fails the check.
+  const counted: 'recalled' | 'dense' | 'fusedCut' = run.arm === 'P1' ? 'recalled' : hybridGmi ? 'fusedCut' : 'dense';
   const counts = turns.map((t) => {
-    const n = counted === 'recalled' ? t.candidates?.recalled : t.candidates?.dense;
+    const n = counted === 'recalled' ? t.candidates?.recalled : counted === 'fusedCut' ? t.candidates?.fusedCut : t.candidates?.dense;
     return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : null;
   });
   const present = counts.filter((n): n is number => n !== null);
@@ -267,7 +297,7 @@ export interface ContrastStat {
 
 /** One test's line in the report. */
 export interface OutcomeLine {
-  contrast: Contrast;
+  contrast: AnyContrast;
   outcome: Outcome;
   inFamily: boolean;
   bySeat: Record<string, ContrastStat>;
@@ -276,6 +306,19 @@ export interface OutcomeLine {
   labels: string[];
   /** Each arm's leaked replies among this outcome's items. */
   leaks: Record<string, number>;
+}
+
+/** One contrast's matched-delivery gate record. */
+export interface DeliveryContrastRecord {
+  arms: [string, string];
+  present: boolean;
+  checks123: boolean;
+  dry: { a: number | null; b: number | null; passed: boolean };
+  check4: { a: number | null; b: number | null; passed: boolean };
+  status: 'in family' | 'withheld' | 'described' | 'absent';
+  unmatched: boolean;
+  /** Each arm's checks 1 and 2 as read for checks 1 to 3: configured, the cap held, and what check 2 counted. */
+  caps: Record<string, { configured: boolean; capHeld: boolean; cap?: ArmDelivery['cap'] } | null>;
 }
 
 /** The report. */
@@ -288,17 +331,7 @@ export interface PersonaReport {
   gates: {
     mechanics: { passed: boolean; lines: Array<{ line: string; passed: boolean; detail: string }> };
     floor: { passed: boolean; p1MinusP0: number | null; inWindow: Record<string, number | null> };
-    delivery: Record<Contrast, {
-      arms: [string, string];
-      present: boolean;
-      checks123: boolean;
-      dry: { a: number | null; b: number | null; passed: boolean };
-      check4: { a: number | null; b: number | null; passed: boolean };
-      status: 'in family' | 'withheld' | 'described' | 'absent';
-      unmatched: boolean;
-      /** Each arm's checks 1 and 2 as read for checks 1 to 3: configured, the cap held, and what check 2 counted. */
-      caps: Record<string, { configured: boolean; capHeld: boolean; cap?: ArmDelivery['cap'] } | null>;
-    }>;
+    delivery: Record<Contrast, DeliveryContrastRecord> & Partial<Record<RagContrast, DeliveryContrastRecord>>;
     dryFromScored: boolean;
   };
   family: Array<{ contrast: Contrast; outcome: Outcome; rawP: number | null; holmP: number | null }>;
@@ -310,10 +343,11 @@ export interface PersonaReport {
   position: Record<string, { repeats: number; followsPosition: number; share: number | null }>;
   secondary: {
     passRates: Record<string, Record<string, ProportionInterval | null>>;
+    adherence?: Record<string, { mean: number | null; n: number }>;
     byCue: Record<string, Record<string, ProportionInterval | null>>;
     byKind: Record<string, Record<string, ProportionInterval | null>>;
     bySession: Record<string, Record<string, ProportionInterval | null>>;
-    masked: Array<{ contrast: Contrast; outcome: Outcome; estimate: number | null; cards: number }>;
+    masked: Array<{ contrast: AnyContrast; outcome: Outcome; estimate: number | null; cards: number }>;
   };
   maskedSpans: Record<string, number>;
   costs: {
@@ -429,12 +463,24 @@ function agreementLabel(rubric: string, answer: Record<string, unknown> | null |
   return String(answer.class);
 }
 
+/** Arms belonging to the registered primary evaluation (plus controls, which carry empty `arms`). */
+const CORE_ARMS: ReadonlySet<string> = new Set(['P0', 'P1', 'P2', 'P4', 'P1-repeat']);
+const isCoreAgreementItem = (item: SealedItem): boolean => item.arms.every((arm) => CORE_ARMS.has(arm));
+
 /** Raw agreement and kappa between two seats on one rubric's items both graded; on a pair, on one field. */
-function agreementOf(sealed: SealedFile, rubric: string, a: Seat, b: Seat, pairField?: PairField) {
+function agreementOf(
+  sealed: SealedFile,
+  rubric: string,
+  a: Seat,
+  b: Seat,
+  pairField?: PairField,
+  itemFilter?: (item: SealedItem) => boolean,
+) {
   const left: string[] = [];
   const right: string[] = [];
   for (const [id, item] of Object.entries(sealed.items)) {
     if (item.rubric !== rubric) continue;
+    if (itemFilter && !itemFilter(item)) continue;
     const x = agreementLabel(rubric, a.answers.get(id), pairField);
     const y = agreementLabel(rubric, b.answers.get(id), pairField);
     if (x === null || y === null) continue;
@@ -449,14 +495,15 @@ function agreementOf(sealed: SealedFile, rubric: string, a: Seat, b: Seat, pairF
 const RUBRIC_OF: Record<Outcome, string> = { memory: 'recall-answer-v2', persona: 'pairwise-reply-v1', quality: 'pairwise-reply-v1' };
 const FIELD_OF: Record<Outcome, PairField | undefined> = { memory: undefined, persona: 'in_character', quality: 'better_reply' };
 
-/** A contrast's two arms. */
-export const armsOf = (contrast: Contrast): [string, string] => contrast.split('-') as [string, string];
+/** A contrast's two arms. Handles both registered `P4-P1` and hyphenated `P4-graphrag vs P4`. */
+export const armsOf = (contrast: AnyContrast): [string, string] =>
+  (contrast.includes(' vs ') ? contrast.split(' vs ') : contrast.split('-')) as [string, string];
 
 /**
  * One test of a contrast under one seat, over the cards both arms hold. `raw` reads the judges' own answers on leaked
  * items and leaves out every item that holds a placeholder; `keep` leaves out every item whose id it refuses.
  */
-function contrastStat(sealed: SealedFile, contrast: Contrast, outcome: Outcome, seat: Seat, raw = false, keep: (id: string) => boolean = () => true): ContrastStat {
+function contrastStat(sealed: SealedFile, contrast: AnyContrast, outcome: Outcome, seat: Seat, raw = false, keep: (id: string) => boolean = () => true): ContrastStat {
   const [x, y] = armsOf(contrast);
   // One difference per card: a card's scripts are pooled, so a card with two conversations counts once.
   const cards = [...new Set(Object.values(sealed.items).filter((i) => i.scriptId).map((i) => i.cardId).filter((c): c is string => Boolean(c)))].sort();
@@ -627,8 +674,15 @@ export function buildReport(input: ReportInput): PersonaReport {
   // The matched-delivery checks, contrast by contrast, between each contrast's own two arms.
   const scored = input.records.scored;
   const dry = input.records.dry ?? Object.fromEntries(Object.entries(scored).map(([arm, r]) => [arm, r.delivery]));
+  const activeContrasts: AnyContrast[] = [
+    ...CONTRASTS,
+    ...RAG_CONTRASTS.filter((c) => {
+      const [a, b] = armsOf(c);
+      return Boolean(scored[a] && scored[b]);
+    }),
+  ];
   const delivery = {} as PersonaReport['gates']['delivery'];
-  for (const contrast of CONTRASTS) {
+  for (const contrast of activeContrasts) {
     const [a, b] = armsOf(contrast);
     const present = Boolean(scored[a] && scored[b]);
     const da = dry[a];
@@ -636,7 +690,7 @@ export function buildReport(input: ReportInput): PersonaReport {
     const dryPassed = matchedDelivery(da, db);
     const checks123 = present && Boolean(da?.configured && db?.configured && da?.capHeld && db?.capHeld) && dryPassed;
     const check4 = matchedDelivery(scored[a]?.delivery, scored[b]?.delivery);
-    const isPrimary = PRIMARY.includes(contrast);
+    const isPrimary = (PRIMARY as readonly string[]).includes(contrast);
     delivery[contrast] = {
       arms: [a, b],
       present,
@@ -656,15 +710,15 @@ export function buildReport(input: ReportInput): PersonaReport {
 
   // Every test of every contrast, under every seat; the family is the primary contrasts in it.
   const stats = new Map<string, Record<string, ContrastStat>>();
-  for (const contrast of CONTRASTS) {
-    if (!delivery[contrast].present) continue;
+  for (const contrast of activeContrasts) {
+    if (!delivery[contrast]?.present) continue;
     for (const outcome of OUTCOMES) {
       stats.set(`${contrast}|${outcome}`, Object.fromEntries(seats.map((s) => [s.model, contrastStat(sealed, contrast, outcome, s)])));
     }
   }
   // Whether a seat graded any item of a test: leaked pairs score by the leak rule without a grade, and never stand in
   // for one.
-  const gradedAny = (contrast: Contrast, outcome: Outcome, seat: Seat): boolean => {
+  const gradedAny = (contrast: AnyContrast, outcome: Outcome, seat: Seat): boolean => {
     const [x, y] = armsOf(contrast);
     return Object.entries(sealed.items).some(([id, item]) =>
       seat.answers.get(id) != null &&
@@ -709,7 +763,7 @@ export function buildReport(input: ReportInput): PersonaReport {
   const floorPassed = p1MinusP0 !== null && p1MinusP0 >= RULES.floorGap;
 
   // Leak counts per arm, per outcome's items.
-  const leaksOf = (outcome: Outcome, contrast: Contrast): Record<string, number> => {
+  const leaksOf = (outcome: Outcome, contrast: AnyContrast): Record<string, number> => {
     const counts: Record<string, number> = {};
     for (const arm of armsOf(contrast)) counts[arm] = 0;
     for (const item of Object.values(sealed.items)) {
@@ -725,20 +779,23 @@ export function buildReport(input: ReportInput): PersonaReport {
 
   // Each test's line: its reading, or the labels that withhold one.
   const outcomes: OutcomeLine[] = [];
-  for (const contrast of CONTRASTS) {
-    if (!delivery[contrast].present) continue;
+  for (const contrast of activeContrasts) {
+    const deliv = delivery[contrast];
+    if (!deliv?.present) continue;
     for (const outcome of OUTCOMES) {
       const bySeat = stats.get(`${contrast}|${outcome}`)!;
       const inFamily = family.find((f) => f.contrast === contrast && f.outcome === outcome);
       const labels: string[] = [];
       let reading: OutcomeLine['reading'] = null;
-      if (delivery[contrast].status === 'withheld') labels.push('withheld before the freeze (matched-delivery checks 1 to 3)');
-      if (delivery[contrast].status === 'described') labels.push('described, never decided');
-      if (delivery[contrast].unmatched) labels.push('unmatched');
+      if (deliv.status === 'withheld') labels.push('withheld before the freeze (matched-delivery checks 1 to 3)');
+      if (deliv.status === 'described') labels.push('described, never decided');
+      if (deliv.unmatched) labels.push('unmatched');
       const rubricFailed = deciding.some((s) => (outcome === 'memory' ? failed(s, 'callbackStem') : failed(s, 'pairwise')));
       if (rubricFailed) labels.push('failed calibration');
       if (outcome === 'memory' && !floorPassed) labels.push('floor gate failed');
-      const agree = second ? agreementOf(sealed, RUBRIC_OF[outcome], primary, second, FIELD_OF[outcome]) : null;
+      const agree = second
+        ? agreementOf(sealed, RUBRIC_OF[outcome], primary, second, FIELD_OF[outcome], inFamily ? isCoreAgreementItem : undefined)
+        : null;
       if (agree && agree.agreement !== null && agree.agreement < RULES.agreementFloor) labels.push('judges disagree');
       if (!second) labels.push('one deciding judge');
       if (!mechanicsPassed) labels.push('mechanics only');
@@ -781,8 +838,8 @@ export function buildReport(input: ReportInput): PersonaReport {
 
   // Per-card net preference over the pair turns, under the primary judge.
   const perCard: PersonaReport['perCard'] = {};
-  for (const contrast of CONTRASTS) {
-    if (!delivery[contrast].present) continue;
+  for (const contrast of activeContrasts) {
+    if (!delivery[contrast]?.present) continue;
     const [x, y] = armsOf(contrast);
     const rows: Record<string, { persona: number | null; quality: number | null }> = {};
     for (const card of new Set(Object.values(sealed.items).filter((i) => i.kind === 'pair').map((i) => i.cardId).filter((c): c is string => Boolean(c)))) {
@@ -832,10 +889,17 @@ export function buildReport(input: ReportInput): PersonaReport {
   // Secondary, descriptive: pass rates by probe kind, cue, card kind and session, and the masked-item sensitivity table.
   const kinds = new Map(input.pack.cards.map((c) => [c.id, c.kind]));
   const passRates: PersonaReport['secondary']['passRates'] = {};
+  const adherence: NonNullable<PersonaReport['secondary']['adherence']> = {};
   const byCue: PersonaReport['secondary']['byCue'] = {};
   const byKind: PersonaReport['secondary']['byKind'] = {};
   const bySession: PersonaReport['secondary']['bySession'] = {};
   for (const arm of arms) {
+    const scores: number[] = [];
+    for (const [id, item] of itemsOf(sealed, (i) => i.kind === 'flag' && i.arms.length === 1 && i.arms[0] === arm && !withheldBy(primary)(i))) {
+      const res = flagOutcome(item, primary.answers.get(id));
+      if (res && Number.isFinite(res.adherence) && res.adherence > 0) scores.push(res.adherence);
+    }
+    adherence[arm] = { mean: scores.length > 0 ? mean(scores) : null, n: scores.length };
     passRates[arm] = {
       'callback, across sessions': passRate(sealed, primary, arm, acrossSession),
       'callback, in window': passRate(sealed, primary, arm, (i) => i.kind === 'recall' && i.span === 'in-window'),
@@ -853,8 +917,8 @@ export function buildReport(input: ReportInput): PersonaReport {
     };
   }
   const masked: PersonaReport['secondary']['masked'] = [];
-  for (const contrast of CONTRASTS) {
-    if (!delivery[contrast].present) continue;
+  for (const contrast of activeContrasts) {
+    if (!delivery[contrast]?.present) continue;
     for (const outcome of OUTCOMES) {
       const s = contrastStat(sealed, contrast, outcome, primary, true);
       masked.push({ contrast, outcome, estimate: s.estimate, cards: s.cards });
@@ -984,7 +1048,7 @@ export function buildReport(input: ReportInput): PersonaReport {
     calibration,
     agreement,
     position,
-    secondary: { passRates, byCue, byKind, bySession, masked },
+    secondary: { passRates, adherence, byCue, byKind, bySession, masked },
     maskedSpans: sealed.maskedSpans,
     costs: { arms: costArms, shared },
     suggestion,
@@ -1005,11 +1069,13 @@ export function reportMarkdown(r: PersonaReport): string {
   lines.push('', `Floor: P1 − P0 on across-session callbacks ${pct(r.gates.floor.p1MinusP0)} (${r.gates.floor.passed ? 'passed' : 'failed'}).`, '');
   lines.push('## Matched delivery', '', '| Contrast | Status | Dry (a, b) | Dry passed | Scored (a, b) | Check 4 | Unmatched |', '|---|---|---|---|---|---|---|');
   for (const [c, d] of Object.entries(r.gates.delivery)) {
+    if (!d) continue;
     lines.push(`| ${c} | ${d.status} | ${num(d.dry.a, 0)}, ${num(d.dry.b, 0)} | ${d.dry.passed ? 'yes' : 'no'} | ${num(d.check4.a, 0)}, ${num(d.check4.b, 0)} | ${d.check4.passed ? 'yes' : 'no'} | ${d.unmatched ? 'yes' : 'no'} |`);
   }
   if (r.gates.dryFromScored) lines.push('', 'No dry run was given: checks 1 to 3 read the scored run.');
   const capLines = new Map<string, string>();
   for (const d of Object.values(r.gates.delivery)) {
+    if (!d) continue;
     for (const [arm, c] of Object.entries(d.caps ?? {})) {
       if (!c || capLines.has(arm)) continue;
       const counted = c.cap ? `${c.cap.counted} counted on ${c.cap.turns} session-2 turns, ${c.cap.missing} with no count, at most ${c.cap.max ?? 'n/a'}` : 'no cap to hold';
@@ -1032,7 +1098,9 @@ export function reportMarkdown(r: PersonaReport): string {
   for (const [seat, p] of Object.entries(r.position)) lines.push(`| ${seat} | ${p.repeats} | ${pct(p.share)} |`);
   lines.push('', '## Pass rates (primary judge, items treated as independent)', '');
   for (const [arm, rates] of Object.entries(r.secondary.passRates)) {
-    lines.push(`- ${arm}: ${Object.entries(rates).map(([k, v]) => `${k} ${v ? `${pct(v.estimate)} [${pct(v.lo)}, ${pct(v.hi)}]` : 'n/a'}`).join('; ')}`);
+    const adh = r.secondary.adherence?.[arm];
+    const adhText = adh && adh.mean !== null ? `; adherence (1-5) ${adh.mean.toFixed(2)} (n=${adh.n})` : '';
+    lines.push(`- ${arm}: ${Object.entries(rates).map(([k, v]) => `${k} ${v ? `${pct(v.estimate)} [${pct(v.lo)}, ${pct(v.hi)}]` : 'n/a'}`).join('; ')}${adhText}`);
   }
   lines.push('', '## Masked-item sensitivity (every item with a placeholder left out, the judges\' own answers)', '', '| Contrast | Outcome | Estimate | Cards |', '|---|---|---|---|');
   for (const m of r.secondary.masked) lines.push(`| ${m.contrast} | ${m.outcome} | ${num(m.estimate)} | ${m.cards} |`);

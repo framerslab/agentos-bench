@@ -194,9 +194,9 @@ export function registerPersonaCommands(program: Command): void {
 
   persona
     .command('run')
-    .description('Run a pack\'s conversations on one arm (P0 no memory, P1 store memory, P2 GMI cognitive memory, P4 souled agent) and write the run file (persona-run/1).')
+    .description('Run a pack\'s conversations on one arm (P0 no memory, P1 store memory, P2 GMI cognitive memory, P4 souled agent, or P4 retrieval variants P4-hybrid, P4-graph-act, P4-graphrag, P4-hybrid-graphrag) and write the run file (persona-run/1).')
     .requiredOption('--pack <dir>', `The folder that holds ${PACK_FILE}`)
-    .requiredOption('--arm <arm>', 'P0 | P1 | P2 | P4', parsePersonaArm)
+    .requiredOption('--arm <arm>', 'P0 | P1 | P2 | P4 | P4-hybrid | P4-graph-act | P4-graphrag | P4-hybrid-graphrag', parsePersonaArm)
     .option('--scripts <ids>', 'Comma-separated script ids, run in the pack\'s order. Unset: every script.')
     .requiredOption('--budget <tokens>', 'The memory block\'s budget: P1\'s store budget, P2\'s and P4\'s recall budget (>= 1, in digits).', positiveInteger('--budget'))
     .option('--p1-budget <tokens>', 'Optional calibrated store budget for --arm P1 to match delivered wire tokens against P2/P4 (>= 1, in digits).', positiveInteger('--p1-budget'))

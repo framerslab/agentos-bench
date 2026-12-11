@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { driverLabel } from '../../drivers/agentMemory.js';
 import { RUBRIC_CLASSES, type PersonaCard, type PersonaPack, type PersonaScript } from './pack.js';
-import type { PersonaRunFile } from './run.js';
+import { PERSONA_ARMS, type PersonaRunFile } from './run.js';
 
 /** What the masking step puts in place of a runtime marker. */
 export const PLACEHOLDER = '[…]';
@@ -265,11 +265,23 @@ export interface PairSpec {
   turns: 'all' | 'session-2';
 }
 
-/** The registered pairs: P2 and P4 against P1 on every pair turn, P4 against P2 on session 2's. */
+/**
+ * The registered pairs: P2 and P4 against P1 on every pair turn, P4 against P2 on session 2's,
+ * plus P4 retrieval-variant comparisons (emitted only when both arms of a pair are supplied).
+ */
 export const DEFAULT_PAIRS: readonly PairSpec[] = [
   { a: 'P2', b: 'P1', turns: 'all' },
   { a: 'P4', b: 'P1', turns: 'all' },
   { a: 'P4', b: 'P2', turns: 'session-2' },
+  { a: 'P4-hybrid', b: 'P4', turns: 'all' },
+  { a: 'P4-graph-act', b: 'P4', turns: 'all' },
+  { a: 'P4-graphrag', b: 'P4', turns: 'all' },
+  { a: 'P4-hybrid-graphrag', b: 'P4', turns: 'all' },
+  { a: 'P4-graphrag', b: 'P4-graph-act', turns: 'all' },
+  { a: 'P4-hybrid', b: 'P1', turns: 'all' },
+  { a: 'P4-graph-act', b: 'P1', turns: 'all' },
+  { a: 'P4-graphrag', b: 'P1', turns: 'all' },
+  { a: 'P4-hybrid-graphrag', b: 'P1', turns: 'all' },
 ];
 
 /** The arm label an A/A run is emitted under, beside P1. */
@@ -703,7 +715,7 @@ export function emitItems(input: EmitInput): EmittedSet {
     const p = input.runs[arm]!.path;
     return p ? [p, p.split(/[\\/]/).pop()!] : [];
   });
-  const problems = emittedSetProblems(items, input.masking, toolNames, { arms: [...arms, 'P0', 'P1', 'P2', 'P4'], rows, paths });
+  const problems = emittedSetProblems(items, input.masking, toolNames, { arms: [...new Set([...arms, ...PERSONA_ARMS])], rows, paths });
   if (problems.length > 0) throw new Error(`the emitted set is not blind:\n- ${problems.join('\n- ')}`);
   const schemas = answerSchemas(rubrics);
   const files = emittedFiles(items, schemas);
