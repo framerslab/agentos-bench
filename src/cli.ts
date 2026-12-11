@@ -64,7 +64,14 @@ import { parseMemoryFraming, type MemoryFraming } from './drivers/memoryFraming.
 import { agentMemoryControlProblem } from './core/BenchmarkRunner.js';
 
 /** The recall options a souled agent's cognitive memory takes (`--souled-mode gmi-memory`), by attribute name. */
-const SOULED_RECALL_OPTIONS: ReadonlySet<string> = new Set(['budget', 'gmiMemoryLayout', 'recall', 'rerank']);
+const SOULED_RECALL_OPTIONS: ReadonlySet<string> = new Set([
+  'budget',
+  'gmiMemoryLayout',
+  'recall',
+  'rerank',
+  'graphActivation',
+  'graphrag',
+]);
 
 /** Each cognitive-memory recall option's flag, by attribute name, for the refusals that name them. */
 const RECALL_FLAGS: Readonly<Record<string, string>> = {
@@ -73,6 +80,8 @@ const RECALL_FLAGS: Readonly<Record<string, string>> = {
   recall: '--recall',
   rerank: '--rerank',
   gmiMemoryLayout: '--gmi-memory-layout',
+  graphActivation: '--graph-activation',
+  graphrag: '--graphrag',
 };
 
 /**
@@ -100,6 +109,8 @@ const GMI_DRIVER_OPTIONS: ReadonlySet<string> = new Set([
   'recall',
   'gmiMemoryLayout',
   'rerank',
+  'graphActivation',
+  'graphrag',
   'caseIds',
   'reader',
   'embedderModel',
@@ -950,6 +961,14 @@ export function buildCli(): Command {
       parseGmiMemoryLayout
     )
     .option(
+      '--graph-activation',
+      'With --driver gmi, or --driver souled --souled-mode gmi-memory: enable Layer 1 entity-graph Anderson spreading activation (memory.graphActivation: true).'
+    )
+    .option(
+      '--graphrag',
+      'With --driver gmi, or --driver souled --souled-mode gmi-memory: enable Layer 2 per-scope GraphRAG retrieval (memory.graphRag: true).'
+    )
+    .option(
       '--case-ids <file>',
       'Run only the cases this JSON file lists: an array of ids, or an object with a "tuning" array. An id the dataset lacks fails the run.'
     )
@@ -1286,24 +1305,26 @@ export function buildCli(): Command {
         if (driver !== 'souled' && opts.souledMode !== undefined) {
           return refuse('--souled-mode picks a souled agent\'s row: it takes effect only with --driver souled');
         }
-        const recallSet = ['budget', 'gmiStore', 'recall', 'rerank', 'gmiMemoryLayout'].filter((name) => opts[name] !== undefined);
+        const recallSet = ['budget', 'gmiStore', 'recall', 'rerank', 'gmiMemoryLayout', 'graphActivation', 'graphrag'].filter(
+          (name) => opts[name] !== undefined && opts[name] !== false
+        );
         if (driver === 'souled') {
-          // A souled agent's cognitive memory runs over the soul's own store: its budget, layout, retrieval mode, and
-          // reranker are settings of that memory, under --souled-mode gmi-memory alone; the store is not.
+          // A souled agent's cognitive memory runs over the soul's own store: its budget, layout, retrieval mode,
+          // reranker, and graph flags are settings of that memory, under --souled-mode gmi-memory alone; the store is not.
           const notSouled = recallSet.filter((name) => !SOULED_RECALL_OPTIONS.has(name));
           if (notSouled.length > 0) {
             return refuse(
-              `${notSouled.map((name) => RECALL_FLAGS[name]).join(', ')}: the soul keeps its own store, so only --budget, --gmi-memory-layout, --recall and --rerank set a souled agent's recall`
+              `${notSouled.map((name) => RECALL_FLAGS[name]).join(', ')}: the soul keeps its own store, so only --budget, --gmi-memory-layout, --recall, --rerank, --graph-activation and --graphrag set a souled agent's recall`
             );
           }
           if (recallSet.length > 0 && opts.souledMode !== 'gmi-memory') {
             return refuse(
-              `${recallSet.map((name) => RECALL_FLAGS[name]).join(', ')}: --budget, --gmi-memory-layout, --recall and --rerank set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`
+              `${recallSet.map((name) => RECALL_FLAGS[name]).join(', ')}: --budget, --gmi-memory-layout, --recall, --rerank, --graph-activation and --graphrag set cognitive memory's recall over the soul's store, which only --souled-mode gmi-memory runs`
             );
           }
         } else if (recallSet.length > 0 && !(driver === 'gmi' && agentMemory === 'on')) {
           return refuse(
-            `--budget, --gmi-store, --recall, --rerank and --gmi-memory-layout set cognitive memory's recall, which only --driver gmi with memory on has`
+            `--budget, --gmi-store, --recall, --rerank, --gmi-memory-layout, --graph-activation and --graphrag set cognitive memory's recall, which only --driver gmi with memory on has`
           );
         }
         if ((agentMemory === 'frozen') !== (opts.frozenFrom !== undefined)) {
@@ -1352,6 +1373,8 @@ export function buildCli(): Command {
         opts.gmiStore !== undefined ||
         opts.recall !== undefined ||
         opts.gmiMemoryLayout !== undefined ||
+        opts.graphActivation === true ||
+        opts.graphrag === true ||
         opts.readerSnapshot !== undefined ||
         opts.agentMemory !== undefined ||
         opts.souledMode !== undefined ||
@@ -1362,7 +1385,7 @@ export function buildCli(): Command {
         opts.agentMemoryBudget !== undefined
       ) {
         console.error(
-          '[cli] --budget, --gmi-store, --recall, --gmi-memory-layout, --reader-snapshot, --agent-memory, --souled-mode, --frozen-from, --turn-dates, --memory-framing, --store-recall-limit and --agent-memory-budget take effect only with --driver gmi, --driver agent or --driver souled.'
+          '[cli] --budget, --gmi-store, --recall, --gmi-memory-layout, --graph-activation, --graphrag, --reader-snapshot, --agent-memory, --souled-mode, --frozen-from, --turn-dates, --memory-framing, --store-recall-limit and --agent-memory-budget take effect only with --driver gmi, --driver agent or --driver souled.'
         );
         process.exitCode = 2;
         return;
@@ -1536,15 +1559,25 @@ export function buildCli(): Command {
                 ...(opts.recall ? { retrieval: opts.recall as 'dense' | 'hybrid' } : {}),
                 ...(gmiRerank !== undefined ? { rerank: gmiRerank } : {}),
                 ...(opts.gmiMemoryLayout ? { layout: opts.gmiMemoryLayout as GmiMemoryLayout } : {}),
+                ...(opts.graphActivation === true ? { graphActivation: true } : {}),
+                ...(opts.graphrag === true ? { graphRag: true } : {}),
               }
-            : // A souled gmi-memory row's budget, layout, retrieval mode, and reranker (refused above under any other
+            : // A souled gmi-memory row's budget, layout, retrieval mode, reranker, and graph flags (refused above under any other
               // souled mode); a souled row that sets none keeps no recall settings, as it always has.
-              opts.driver === 'souled' && (typeof opts.budget === 'number' || opts.gmiMemoryLayout || opts.recall || gmiRerank !== undefined)
+              opts.driver === 'souled' &&
+                (typeof opts.budget === 'number' ||
+                  opts.gmiMemoryLayout ||
+                  opts.recall ||
+                  gmiRerank !== undefined ||
+                  opts.graphActivation === true ||
+                  opts.graphrag === true)
               ? {
                   ...(typeof opts.budget === 'number' ? { budgetTokens: opts.budget } : {}),
                   ...(opts.gmiMemoryLayout ? { layout: opts.gmiMemoryLayout as GmiMemoryLayout } : {}),
                   ...(opts.recall ? { retrieval: opts.recall as 'dense' | 'hybrid' } : {}),
                   ...(gmiRerank !== undefined ? { rerank: gmiRerank } : {}),
+                  ...(opts.graphActivation === true ? { graphActivation: true } : {}),
+                  ...(opts.graphrag === true ? { graphRag: true } : {}),
                 }
               : undefined,
         gmiUpstream: opts.driver ? gmiUpstreamEndpoint() : undefined,

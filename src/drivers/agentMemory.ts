@@ -80,12 +80,14 @@ export function souledModeOf(config: { souledMode?: SouledMode }): SouledMode {
   return config.souledMode ?? 'gmi';
 }
 
-/** The recall settings a souled row may set (`--budget`, `--gmi-memory-layout`, `--recall`, `--rerank`). */
+/** The recall settings a souled row may set (`--budget`, `--gmi-memory-layout`, `--recall`, `--rerank`, `--graph-activation`, `--graphrag`). */
 export interface SouledRecall {
   budgetTokens?: number;
   layout?: string;
   retrieval?: GmiRecallMode;
   rerank?: GmiRerank;
+  graphActivation?: boolean;
+  graphRag?: boolean;
 }
 
 /** Canonical plain copy of a `GmiRerank` value in fixed property order (no prototype getters or key-order drift). */
@@ -96,19 +98,22 @@ export function canonicalGmiRerank(rerank: GmiRerank): GmiRerank {
 
 /**
  * The recall settings a `gmi-memory` row hands the soul's cognitive memory: the budget (`--budget`), the layout
- * (`--gmi-memory-layout`), the retrieval mode (`--recall`), and the reranker (`--rerank`), each only when the run sets
- * it, in that order, and nothing else of the run's `gmiRecall`.
+ * (`--gmi-memory-layout`), the retrieval mode (`--recall`), the reranker (`--rerank`), and the graph flags
+ * (`--graph-activation`, `--graphrag`), each only when the run sets it, in that order, and nothing else of the run's
+ * `gmiRecall`.
  */
 export function souledRecallOf<R extends SouledRecall>(
   config: { gmiRecall?: R },
-): Pick<R, 'budgetTokens' | 'layout' | 'retrieval' | 'rerank'> {
+): Pick<R, 'budgetTokens' | 'layout' | 'retrieval' | 'rerank' | 'graphActivation' | 'graphRag'> {
   const recall: SouledRecall = config.gmiRecall ?? {};
   return {
     ...(recall.budgetTokens !== undefined ? { budgetTokens: recall.budgetTokens } : {}),
     ...(recall.layout !== undefined ? { layout: recall.layout } : {}),
     ...(recall.retrieval !== undefined ? { retrieval: recall.retrieval } : {}),
     ...(recall.rerank !== undefined ? { rerank: canonicalGmiRerank(recall.rerank) } : {}),
-  } as unknown as Pick<R, 'budgetTokens' | 'layout' | 'retrieval' | 'rerank'>;
+    ...(recall.graphActivation === true ? { graphActivation: true } : {}),
+    ...(recall.graphRag === true ? { graphRag: true } : {}),
+  } as unknown as Pick<R, 'budgetTokens' | 'layout' | 'retrieval' | 'rerank' | 'graphActivation' | 'graphRag'>;
 }
 
 /** `--agent-memory <mode>`. */
@@ -146,7 +151,14 @@ export function driverLabel(config: {
   memoryFraming?: MemoryFraming;
   storeRecallLimit?: number;
   agentMemoryBudget?: number;
-  gmiRecall?: { budgetTokens?: number; layout?: string; retrieval?: GmiRecallMode; rerank?: GmiRerank };
+  gmiRecall?: {
+    budgetTokens?: number;
+    layout?: string;
+    retrieval?: GmiRecallMode;
+    rerank?: GmiRerank;
+    graphActivation?: boolean;
+    graphRag?: boolean;
+  };
 }): string | undefined {
   if (!config.driver) return undefined;
   const mode = agentMemoryOf(config);
@@ -179,6 +191,10 @@ export function driverLabel(config: {
         parts.push(hint ? `rerank-local-${hint}-${digest}` : `rerank-local-${digest}`);
       }
     }
+  }
+  if (config.driver === 'souled' || config.driver === 'gmi') {
+    if (config.gmiRecall?.graphActivation === true) parts.push('graph-act');
+    if (config.gmiRecall?.graphRag === true) parts.push('graphrag');
   }
   const recallLimit = namedStoreRecallLimit(config);
   if (recallLimit !== undefined) parts.push(`recall-limit-${recallLimit}`);

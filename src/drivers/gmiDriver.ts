@@ -28,7 +28,10 @@ export { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstrea
 export { parseGmiRecallMode, parseGmiRerank, type GmiRecallMode, type GmiRerank } from './recall.js';
 
 type AgentOptions = Parameters<typeof agent>[0];
-type MemoryOption = Exclude<NonNullable<AgentOptions['memory']>, boolean>;
+type MemoryOption = Exclude<NonNullable<AgentOptions['memory']>, boolean> & {
+  graphActivation?: boolean;
+  graphRag?: boolean;
+};
 
 /**
  * One replay proxy per upstream and key. A proxy forwards to the upstream and key it started with, so a case takes the
@@ -98,6 +101,8 @@ export function gmiMemoryOption(
       ...(recall.rerank !== undefined ? { rerank: recall.rerank } : {}),
       ...(recall.layout !== undefined ? { layout: recall.layout } : {}),
     },
+    ...(recall.graphActivation === true ? { graphActivation: true } : {}),
+    ...(recall.graphRag === true ? { graphRag: true } : {}),
     ...(storePath ? { store: { path: storePath } } : {}),
   };
 }

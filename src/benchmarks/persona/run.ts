@@ -59,6 +59,8 @@ export interface PersonaRunRequest {
   /** The scripts to run, by id, in the pack's order; every script of the pack when unset. */
   scripts?: readonly string[];
   budget: number;
+  /** Optional calibrated P1 store budget (used only for `--arm P1` to match delivered wire tokens against P2/P4). */
+  p1Budget?: number;
   limit: number;
   /** The subject model (`--reader`) and the dated snapshot every request names (`--reader-snapshot`). */
   reader: string;
@@ -91,7 +93,13 @@ export function armRunConfig(request: PersonaRunRequest): RunConfig {
     case 'P0':
       return { ...base, driver: 'agent', agentMemory: 'default' } as RunConfig;
     case 'P1':
-      return { ...base, driver: 'agent', agentMemory: 'on', agentMemoryBudget: request.budget, storeRecallLimit: request.limit } as RunConfig;
+      return {
+        ...base,
+        driver: 'agent',
+        agentMemory: 'on',
+        agentMemoryBudget: request.p1Budget ?? request.budget,
+        storeRecallLimit: request.limit,
+      } as RunConfig;
     case 'P2':
       return { ...base, driver: 'gmi', agentMemory: 'on', gmiRecall: { budgetTokens: request.budget, layout: 'split' } } as RunConfig;
     case 'P4':
@@ -102,6 +110,10 @@ export function armRunConfig(request: PersonaRunRequest): RunConfig {
 /** Why the arm cannot run as asked on the installed library, or null. Asked before anything is sent. */
 export async function armProblem(request: PersonaRunRequest): Promise<string | null> {
   if (!Number.isSafeInteger(request.budget) || request.budget < 1) return `--budget must be a positive integer, got ${request.budget}`;
+  if (request.p1Budget !== undefined) {
+    if (request.arm !== 'P1') return `--p1-budget applies only to --arm P1, got --arm ${request.arm}`;
+    if (!Number.isSafeInteger(request.p1Budget) || request.p1Budget < 1) return `--p1-budget must be a positive integer, got ${request.p1Budget}`;
+  }
   if (!Number.isSafeInteger(request.limit) || request.limit < 1) return `--limit must be a positive integer, got ${request.limit}`;
   if (!Number.isSafeInteger(request.maxTokens) || request.maxTokens < 1) return `--max-tokens must be a positive integer, got ${request.maxTokens}`;
   // A pin must name one snapshot: an alias echoed back would pass the check while two runs used different models.
@@ -247,6 +259,8 @@ export interface PersonaRunFile {
     model: string;
     maxTokens: number;
     budget: number;
+    /** Calibrated P1 store budget when `--p1-budget` was set; absent otherwise. */
+    p1Budget?: number;
     limit: number;
     scripts: string[];
   };
@@ -280,6 +294,7 @@ export function personaRunHeader(pack: PersonaPack, packSha: string, request: Pe
       model: request.readerSnapshot ?? request.reader,
       maxTokens: request.maxTokens,
       budget: request.budget,
+      ...(request.p1Budget !== undefined ? { p1Budget: request.p1Budget } : {}),
       limit: request.limit,
       scripts: pack.scripts.filter((s) => !wanted || wanted.has(s.id)).map((s) => s.id),
     },
@@ -432,6 +447,7 @@ export function personaRunFileName(file: Pick<PersonaRunFile, 'arm' | 'config' |
     arm: file.arm,
     scripts: file.config.scripts,
     budget: file.config.budget,
+    ...(file.config.p1Budget !== undefined ? { p1Budget: file.config.p1Budget } : {}),
     limit: file.config.limit,
     model: file.config.model,
     maxTokens: file.config.maxTokens,
