@@ -16,7 +16,7 @@ import { readCaseIds } from '../src/core/caseIds.js';
 import { CostTracker } from '../src/core/CostTracker.js';
 import type { BenchCase, BenchContext, RunConfig } from '../src/core/IBenchmark.js';
 import { driverLabel } from '../src/drivers/agentMemory.js';
-import { gmiMemoryOption, gmiRecallCapture, gmiUpstreamProblem, parseGmiRerank, parsePositiveIntOption, resetGmiDriver, runDriverCase } from '../src/drivers/gmiDriver.js';
+import { gmiMemoryOption, gmiRecallCapture, gmiRerankOptionsProblem, gmiUpstreamProblem, parseGmiRerank, parsePositiveIntOption, resetGmiDriver, runDriverCase } from '../src/drivers/gmiDriver.js';
 import { LongMemEvalJudge, LongMemEvalS, MockReader } from '../src/index.js';
 import { startOpenAiStub, type OpenAiStub } from './helpers/openaiStub.js';
 
@@ -655,6 +655,75 @@ describe('run --driver gmi', () => {
     expect(process.exitCode).toBe(0);
   });
 
+  it('refuses invalid programmatic gmiRecall.rerank limits for --driver gmi before starting cases', async () => {
+    const judge = new LongMemEvalJudge({ reader: new MockReader('gpt-4o') });
+    const runner = new BenchmarkRunner({ dataDir, resultsDir: path.join(resultsDir, 'gmi-runner-refused'), judge });
+    const attempt = (gmiRecall: RunConfig['gmiRecall']) =>
+      runner.run(new LongMemEvalS({ reader: new MockReader('gpt-4o-mini'), variant: 's' }), {
+        reader: 'gpt-4o-mini',
+        memoryMode: 'full-cognitive',
+        replayMode: 'observe',
+        concurrency: 1,
+        driver: 'gmi',
+        embedderModel: 'text-embedding-3-small',
+        gmiRecall,
+      });
+    for (const bad of [0, -5, 1.5, 2_147_483_648, '60']) {
+      await expect(
+        attempt({ rerank: { kind: 'local', model: LOCAL_MODEL, revision: LOCAL_REVISION, maxCandidates: bad as number } }),
+        `maxCandidates=${String(bad)}`,
+      ).rejects.toThrow(/gmiRecall\.rerank\.maxCandidates must be a positive integer \(1\.\.2147483647\)/);
+      await expect(
+        attempt({ rerank: { kind: 'local', model: LOCAL_MODEL, revision: LOCAL_REVISION, timeoutMs: bad as number } }),
+        `timeoutMs=${String(bad)}`,
+      ).rejects.toThrow(/gmiRecall\.rerank\.timeoutMs must be a positive integer \(1\.\.2147483647\)/);
+    }
+    expect(stub.chat).toEqual([]);
+    expect(existsSync(path.join(resultsDir, 'gmi-runner-refused', 'runs'))).toBe(false);
+  });
+
+  it('probes the installed @framers/agentos for rerank maxCandidates/timeoutMs support', async () => {
+    // Nothing requested: returns null without invoking the builder.
+    const untouched = vi.fn();
+    expect(await gmiRerankOptionsProblem(untouched, {})).toBeNull();
+    expect(untouched).not.toHaveBeenCalled();
+
+    // Real installed @framers/agentos validates both options synchronously.
+    expect(await gmiRerankOptionsProblem(undefined, { maxCandidates: true, timeoutMs: true })).toBeNull();
+
+    // Mock builder rejecting both options by field name passes.
+    const supported = vi.fn((opts: unknown) => {
+      const rr = (opts as { memory?: { recall?: { rerank?: Record<string, unknown> } } }).memory?.recall?.rerank;
+      if (rr && 'maxCandidates' in rr) throw Object.assign(new Error('invalid'), { option: 'rerank.maxCandidates' });
+      if (rr && 'timeoutMs' in rr) throw Object.assign(new Error('invalid'), { option: 'rerank.timeoutMs' });
+      return {};
+    });
+    expect(await gmiRerankOptionsProblem(supported, { maxCandidates: true, timeoutMs: true })).toBeNull();
+    expect(supported).toHaveBeenCalledTimes(2);
+
+    // Release that skips field validation and refuses only 'rerank' is rejected cleanly.
+    const skippedField = vi.fn(() => {
+      throw Object.assign(new Error('unsupported runtime'), { option: 'rerank' });
+    });
+    const skippedMsg = await gmiRerankOptionsProblem(skippedField, { maxCandidates: true, installed: '0.19.0' });
+    expect(skippedMsg).toContain('memory.recall.rerank.maxCandidates');
+    expect(skippedMsg).toContain('--rerank-max-candidates');
+
+    // Release that builds an agent without rejecting 0 closes it and refuses.
+    const close = vi.fn();
+    const buildsAgent = vi.fn(() => ({ close }));
+    const builtMsg = await gmiRerankOptionsProblem(buildsAgent, { timeoutMs: true, installed: '0.19.0' });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(builtMsg).toContain('memory.recall.rerank.timeoutMs');
+    expect(builtMsg).toContain('--rerank-timeout-ms');
+
+    // Unexpected failure reports the error message.
+    const broken = vi.fn(() => {
+      throw new Error('boom');
+    });
+    expect(await gmiRerankOptionsProblem(broken, { maxCandidates: true, installed: '0.21.9' })).toContain('boom');
+  });
+
   it("asks for the shown memories' text on a release that returns it, and the capture alone before it", () => {
     // The delivered-evidence record names a shown memory by the side it was filed as (drivers/evidence.ts).
     expect(gmiRecallCapture('0.21.7')).toBe('metadata+text');
@@ -1240,10 +1309,52 @@ describe('the driver in the case-run cache key', () => {
       parts({ ...base, driver: 'gmi', gmiRecall: { rerank: 'none' } } as RunConfig),
       parts({ ...base, driver: 'gmi', gmiRecall: { rerank: local(LOCAL_REVISION) } } as RunConfig),
       parts({ ...base, driver: 'gmi', gmiRecall: { rerank: local('b'.repeat(40)) } } as RunConfig),
+      parts({ ...base, driver: 'gmi', gmiRecall: { rerank: { ...local(LOCAL_REVISION), maxCandidates: 20 } } } as RunConfig),
+      parts({ ...base, driver: 'gmi', gmiRecall: { rerank: { ...local(LOCAL_REVISION), maxCandidates: 60 } } } as RunConfig),
+      parts({ ...base, driver: 'gmi', gmiRecall: { rerank: { ...local(LOCAL_REVISION), timeoutMs: 10000 } } } as RunConfig),
     ];
     for (const which of ['runKeyParts', 'resultKeyParts'] as const) {
       expect(new Set(keys.map((k) => JSON.stringify(k[which]))).size).toBe(keys.length);
     }
+
+    // Reordered plain objects and prototype getter-backed limits canonicalize identically on --driver gmi.
+    const canonical = parts({
+      ...base,
+      driver: 'gmi',
+      gmiRecall: { rerank: { kind: 'local', model: LOCAL_MODEL, revision: LOCAL_REVISION, maxCandidates: 60, timeoutMs: 10000 } },
+    } as RunConfig);
+    const reordered = parts({
+      ...base,
+      driver: 'gmi',
+      gmiRecall: { rerank: { timeoutMs: 10000, revision: LOCAL_REVISION, maxCandidates: 60, model: LOCAL_MODEL, kind: 'local' } },
+    } as RunConfig);
+    expect(reordered).toEqual(canonical);
+
+    class GetterRerank {
+      readonly kind = 'local' as const;
+      readonly model = LOCAL_MODEL;
+      readonly revision = LOCAL_REVISION;
+      constructor(private readonly cap: number, private readonly ms: number) {}
+      get maxCandidates(): number {
+        return this.cap;
+      }
+      get timeoutMs(): number {
+        return this.ms;
+      }
+    }
+    const getter60 = parts({
+      ...base,
+      driver: 'gmi',
+      gmiRecall: { rerank: new GetterRerank(60, 10000) },
+    } as RunConfig);
+    const getter20 = parts({
+      ...base,
+      driver: 'gmi',
+      gmiRecall: { rerank: new GetterRerank(20, 10000) },
+    } as RunConfig);
+    expect(getter60).toEqual(canonical);
+    expect(getter20.runKeyParts).not.toEqual(getter60.runKeyParts);
+    expect(getter20.resultKeyParts).not.toEqual(getter60.resultKeyParts);
   });
 
   // A turn's time changes what the agent's memory block says, so an answer given under one mode never serves another,
@@ -1275,6 +1386,30 @@ describe('the driver in the case-run cache key', () => {
       'agent-on-turn-dates-off',
     );
     expect(driverLabel({ driver: 'agent', agentMemory: 'on' })).toBe('agent-on');
+
+    // Existing --driver gmi labels stay unchanged without maxCandidates/timeoutMs, and separate cleanly when either is set.
+    expect(
+      driverLabel({ driver: 'gmi', gmiRecall: { rerank: { kind: 'local', model: LOCAL_MODEL, revision: LOCAL_REVISION } } }),
+    ).toBe('gmi');
+    expect(driverLabel({ driver: 'gmi', gmiRecall: { rerank: 'none' } })).toBe('gmi');
+    const gmiC20 = driverLabel({
+      driver: 'gmi',
+      gmiRecall: { rerank: { kind: 'local', model: LOCAL_MODEL, revision: LOCAL_REVISION, maxCandidates: 20 } },
+    });
+    const gmiC60 = driverLabel({
+      driver: 'gmi',
+      gmiRecall: { rerank: { kind: 'local', model: LOCAL_MODEL, revision: LOCAL_REVISION, maxCandidates: 60 } },
+    });
+    const gmiT10k = driverLabel({
+      driver: 'gmi',
+      gmiRecall: { rerank: { kind: 'local', model: LOCAL_MODEL, revision: LOCAL_REVISION, timeoutMs: 10000 } },
+    });
+    const gmiBoth = driverLabel({
+      driver: 'gmi',
+      gmiRecall: { rerank: { kind: 'local', model: LOCAL_MODEL, revision: LOCAL_REVISION, maxCandidates: 60, timeoutMs: 10000 } },
+    });
+    expect(gmiC20).toMatch(/^gmi-rerank-local-/);
+    expect(new Set(['gmi', gmiC20, gmiC60, gmiT10k, gmiBoth]).size).toBe(5);
   });
 
   // The agent answers every driver case, so an answer cached under one release of the library never serves another.

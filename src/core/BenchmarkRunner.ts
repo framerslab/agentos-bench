@@ -31,11 +31,11 @@ import { Cache } from './Cache.js';
 import { CostTracker } from './CostTracker.js';
 import { DEFAULT_SMALL_MODEL, DEFAULT_STRONG_MODEL, UNTAGGED_CACHE_MODEL } from './defaultModels.js';
 import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION, SOULED_DRIVER_VERSION } from '../drivers/constants.js';
-import { AGENT_MEMORY_MODES, SOULED_MODES, agentMemoryOf, namedStoreRecallLimit, souledAgentosProblem, souledModeOf, souledRecallOf } from '../drivers/agentMemory.js';
+import { AGENT_MEMORY_MODES, SOULED_MODES, agentMemoryOf, canonicalGmiRerank, namedStoreRecallLimit, souledAgentosProblem, souledModeOf, souledRecallOf } from '../drivers/agentMemory.js';
 import { TURN_DATES_MODES, turnDatesAgentosProblem, turnDatesOf } from '../drivers/turnDates.js';
 import { MEMORY_FRAMINGS, memoryFramingOf } from '../drivers/memoryFraming.js';
 import { WIRE_MEMORY_VERSION } from '../drivers/wireMemory.js';
-import { GMI_MEMORY_LAYOUTS, gmiMemoryLayoutProblem, isValidPositiveInt32 } from '../drivers/recall.js';
+import { GMI_MEMORY_LAYOUTS, MAX_RERANK_INT32, gmiMemoryLayoutProblem, gmiRerankOptionsProblem, isValidPositiveInt32, type GmiRerank } from '../drivers/recall.js';
 import { SetupFaultError, setupFaultOf } from './setupFault.js';
 import { JUDGE_SNAPSHOT_CHECKED_TAG, isDatedSnapshot } from './snapshots.js';
 import { gmiNamedUpstreamProblem, gmiRunRefusal, gmiUpstreamEndpoint } from '../drivers/upstream.js';
@@ -472,8 +472,33 @@ export function computeCaseRunKeyParts(
       resultKeyParts.push('cognitive-seat:1');
     }
     // A souled row's recall is keyed as the driver reads it (budget, layout, then retrieval, each only when set), so a
-    // caller that orders or leaves them out otherwise shares the keys of the CLI's run; a --driver gmi row keeps its keys.
-    const recall = config.driver === 'souled' ? souledRecallOf(config) : (config.gmiRecall ?? {});
+    // caller that orders or leaves them out otherwise shares the keys of the CLI's run; a --driver gmi row keeps its
+    // keys while normalizing `rerank` into canonical property order (reading each key once) so key-order drift or
+    // getters cannot skew keys.
+    let recall: Record<string, unknown>;
+    if (config.driver === 'souled') {
+      recall = souledRecallOf(config) as Record<string, unknown>;
+    } else if (config.gmiRecall !== undefined) {
+      const source = config.gmiRecall as Record<string, unknown>;
+      const out: Record<string, unknown> = {};
+      let sawRerank = false;
+      for (const k of Object.keys(source)) {
+        const val = source[k];
+        if (k === 'rerank') {
+          sawRerank = true;
+          if (val !== undefined) out.rerank = canonicalGmiRerank(val as GmiRerank);
+        } else if (val !== undefined) {
+          out[k] = val;
+        }
+      }
+      if (!sawRerank) {
+        const inheritedRerank = source.rerank;
+        if (inheritedRerank !== undefined) out.rerank = canonicalGmiRerank(inheritedRerank as GmiRerank);
+      }
+      recall = out;
+    } else {
+      recall = {};
+    }
     const driverTag = `driver:${config.driver}:${version}:agentos@${AGENTOS_VERSION}:${config.gmiUpstream ?? ''}:${JSON.stringify(recall)}`;
     runKeyParts.push(driverTag);
     resultKeyParts.push(driverTag);
@@ -1285,6 +1310,65 @@ function withMaterializedGmiRecall(config: RunConfig, recall: RunConfig['gmiReca
 }
 
 /**
+ * Copies a nested `rerank` object once into a plain fixed-order object (`kind`, `model`, `revision`, and optional
+ * `maxCandidates`/`timeoutMs` omitted when `undefined`) so getter-backed instances or differently ordered plain
+ * objects never diverge between validation, cache keys, execution, and persistence.
+ */
+function snapshotRerankValue(rawRerank: unknown): unknown {
+  if (typeof rawRerank !== 'object' || rawRerank === null || Array.isArray(rawRerank)) {
+    return rawRerank;
+  }
+  const r = rawRerank as {
+    kind?: unknown;
+    model?: unknown;
+    revision?: unknown;
+    maxCandidates?: unknown;
+    timeoutMs?: unknown;
+  };
+  const maxCandidates = r.maxCandidates;
+  const timeoutMs = r.timeoutMs;
+  return {
+    kind: r.kind,
+    model: r.model,
+    revision: r.revision,
+    ...(maxCandidates !== undefined ? { maxCandidates } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  };
+}
+
+/** Validates a snapshotted `gmiRecall.rerank` value (shared by `--driver gmi` and `--driver souled`). */
+function gmiRerankValueProblem(rerank: unknown): string | null {
+  if (rerank === undefined || rerank === 'none') return null;
+  if (typeof rerank !== 'object' || rerank === null || Array.isArray(rerank)) {
+    return `gmiRecall.rerank must be 'none' or { kind: 'local', model, revision, maxCandidates?, timeoutMs? }, as --rerank takes it, got ${formatRejectedValue(rerank)}`;
+  }
+  const r = rerank as {
+    kind?: unknown;
+    model?: unknown;
+    revision?: unknown;
+    maxCandidates?: unknown;
+    timeoutMs?: unknown;
+  };
+  const validBase =
+    r.kind === 'local' &&
+    typeof r.model === 'string' &&
+    typeof r.revision === 'string' &&
+    /^(?:[A-Za-z0-9][\w.-]*\/)?[A-Za-z0-9][\w.-]*$/.test(r.model) &&
+    !r.model.includes('..') &&
+    /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(r.revision);
+  if (!validBase) {
+    return `gmiRecall.rerank must be 'none' or { kind: 'local', model, revision, maxCandidates?, timeoutMs? }, as --rerank takes it, got ${formatRejectedValue(rerank)}`;
+  }
+  if (r.maxCandidates !== undefined && !isValidPositiveInt32(r.maxCandidates)) {
+    return `gmiRecall.rerank.maxCandidates must be a positive integer (1..${MAX_RERANK_INT32}), got ${formatRejectedValue(r.maxCandidates)}`;
+  }
+  if (r.timeoutMs !== undefined && !isValidPositiveInt32(r.timeoutMs)) {
+    return `gmiRecall.rerank.timeoutMs must be a positive integer (1..${MAX_RERANK_INT32}), got ${formatRejectedValue(r.timeoutMs)}`;
+  }
+  return null;
+}
+
+/**
  * Reads a souled run's `gmiRecall` once into a null-prototype plain record, refusing non-object values (`null`,
  * primitives, arrays) and preserving own `__proto__` / enumerable symbol keys so allowlist validation rejects them.
  * Each own enumerable key and each known recall key is read at most once so a stateful getter cannot diverge between
@@ -1318,24 +1402,8 @@ function readSouledRecallSnapshot(raw: unknown): {
   }
   // Canonicalize nested `rerank` object once in fixed field order so getter-backed instances
   // or differently ordered plain objects never diverge between validation, cache keys, and execution.
-  const rawRerank = record.rerank;
-  if (typeof rawRerank === 'object' && rawRerank !== null && !Array.isArray(rawRerank)) {
-    const r = rawRerank as {
-      kind?: unknown;
-      model?: unknown;
-      revision?: unknown;
-      maxCandidates?: unknown;
-      timeoutMs?: unknown;
-    };
-    const maxCandidates = r.maxCandidates;
-    const timeoutMs = r.timeoutMs;
-    record.rerank = {
-      kind: r.kind,
-      model: r.model,
-      revision: r.revision,
-      ...(maxCandidates !== undefined ? { maxCandidates } : {}),
-      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-    };
+  if (record.rerank !== undefined) {
+    record.rerank = snapshotRerankValue(record.rerank);
   }
   return { record: Object.keys(record).length > 0 ? record : undefined, error: null };
 }
@@ -1369,31 +1437,8 @@ export function souledRecallProblem(config: Pick<RunConfig, 'gmiRecall' | 'soule
   if (retrieval !== undefined && retrieval !== 'dense' && retrieval !== 'hybrid') {
     return `gmiRecall.retrieval must be 'dense' | 'hybrid', as --recall takes it, got ${formatRejectedValue(retrieval)}`;
   }
-  const rerank: unknown = record.rerank;
-  if (rerank !== undefined && rerank !== 'none') {
-    const r = rerank as {
-      kind?: unknown;
-      model?: unknown;
-      revision?: unknown;
-      maxCandidates?: unknown;
-      timeoutMs?: unknown;
-    };
-    const validLocal =
-      typeof rerank === 'object' &&
-      rerank !== null &&
-      !Array.isArray(rerank) &&
-      r.kind === 'local' &&
-      typeof r.model === 'string' &&
-      typeof r.revision === 'string' &&
-      /^(?:[A-Za-z0-9][\w.-]*\/)?[A-Za-z0-9][\w.-]*$/.test(r.model) &&
-      !r.model.includes('..') &&
-      /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(r.revision) &&
-      (r.maxCandidates === undefined || isValidPositiveInt32(r.maxCandidates)) &&
-      (r.timeoutMs === undefined || isValidPositiveInt32(r.timeoutMs));
-    if (!validLocal) {
-      return `gmiRecall.rerank must be 'none' or { kind: 'local', model, revision, maxCandidates?, timeoutMs? }, as --rerank takes it, got ${formatRejectedValue(rerank)}`;
-    }
-  }
+  const rerankProblem = gmiRerankValueProblem(record.rerank);
+  if (rerankProblem) return rerankProblem;
   const graphActivation: unknown = record.graphActivation;
   if (graphActivation !== undefined && typeof graphActivation !== 'boolean') {
     return `gmiRecall.graphActivation must be a boolean, got ${formatRejectedValue(graphActivation)}`;
@@ -1428,6 +1473,30 @@ export class BenchmarkRunner {
         config,
         snapshot.record !== undefined ? (snapshot.record as RunConfig['gmiRecall']) : undefined,
       );
+    } else if (config.driver === 'gmi') {
+      const rawRecall = config.gmiRecall;
+      if (rawRecall !== undefined) {
+        if (rawRecall === null || typeof rawRecall !== 'object' || Array.isArray(rawRecall)) {
+          throw new Error(`--driver gmi: gmiRecall must be an object, got ${formatRejectedValue(rawRecall)}`);
+        }
+        const source = rawRecall as Record<string, unknown>;
+        const snapped: Record<string, unknown> = {};
+        let hasRerank = false;
+        for (const key of Object.keys(source)) {
+          const val = source[key];
+          if (key === 'rerank') {
+            hasRerank = true;
+            if (val !== undefined) snapped.rerank = snapshotRerankValue(val);
+          } else if (val !== undefined) {
+            snapped[key] = val;
+          }
+        }
+        if (!hasRerank) {
+          const inheritedRerank = source.rerank;
+          if (inheritedRerank !== undefined) snapped.rerank = snapshotRerankValue(inheritedRerank);
+        }
+        workingConfig = withMaterializedGmiRecall(config, snapped as RunConfig['gmiRecall']);
+      }
     }
     // A named endpoint with credentials, a query or a fragment is refused
     // before anything is created: the run would record and key it in a form
@@ -1440,6 +1509,27 @@ export class BenchmarkRunner {
       }
       const problem = souledRecallProblem(workingConfig);
       if (problem) throw new Error(`--driver souled: ${problem}`);
+    } else if (workingConfig.driver === 'gmi' && workingConfig.gmiRecall?.rerank !== undefined) {
+      const rerankProblem = gmiRerankValueProblem(workingConfig.gmiRecall.rerank);
+      if (rerankProblem) throw new Error(`--driver gmi: ${rerankProblem}`);
+    }
+    // Verify the installed @framers/agentos recognizes and honors maxCandidates/timeoutMs before starting cases.
+    if (
+      (workingConfig.driver === 'gmi' && agentMemoryOf(workingConfig) === 'on') ||
+      (workingConfig.driver === 'souled' && souledModeOf(workingConfig) === 'gmi-memory')
+    ) {
+      const activeRerank = workingConfig.gmiRecall?.rerank;
+      if (
+        activeRerank !== undefined &&
+        activeRerank !== 'none' &&
+        (activeRerank.maxCandidates !== undefined || activeRerank.timeoutMs !== undefined)
+      ) {
+        const rerankOptionsProblem = await gmiRerankOptionsProblem(undefined, {
+          maxCandidates: activeRerank.maxCandidates !== undefined,
+          timeoutMs: activeRerank.timeoutMs !== undefined,
+        });
+        if (rerankOptionsProblem) throw new Error(`--driver ${workingConfig.driver}: ${rerankOptionsProblem}`);
+      }
     }
     // A layout places cognitive memory's block, which only --driver gmi with memory on sends: anywhere else it would
     // name and key a row it changed nothing in. A layout the installed release does not take would be dropped without

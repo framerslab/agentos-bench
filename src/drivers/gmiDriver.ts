@@ -25,7 +25,15 @@ import { startReplayProxy, type ReplayProxy, type ReplayScript } from './replayP
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamMismatch, gmiUpstreamProblem } from './upstream.js';
 
 export { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamProblem };
-export { parseGmiRecallMode, parseGmiRerank, parsePositiveIntOption, type GmiRecallMode, type GmiRerank } from './recall.js';
+export {
+  gmiRerankOptionsProblem,
+  parseGmiRecallMode,
+  parseGmiRerank,
+  parsePositiveIntOption,
+  parseStrictPositiveInt,
+  type GmiRecallMode,
+  type GmiRerank,
+} from './recall.js';
 
 type AgentOptions = Parameters<typeof agent>[0];
 type MemoryOption = Exclude<NonNullable<AgentOptions['memory']>, boolean> & {

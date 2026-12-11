@@ -136,9 +136,27 @@ export function agentMemoryOf(config: { driver?: DriverName; agentMemory?: Agent
   return config.agentMemory ?? (config.driver === 'gmi' ? 'on' : 'default');
 }
 
+/** Stable filename/row-label segment for a local reranker (including optional candidate window and timeout). */
+function localRerankLabelPart(rr: Exclude<GmiRerank, 'none'>): string {
+  const digestInput =
+    `${rr.model}@${rr.revision}` +
+    (rr.maxCandidates !== undefined ? `|c=${rr.maxCandidates}` : '') +
+    (rr.timeoutMs !== undefined ? `|t=${rr.timeoutMs}` : '');
+  const digest = createHash('sha256').update(digestInput).digest('hex').slice(0, 12);
+  const rawHint = rr.model.slice(0, 48).replace(/[^A-Za-z0-9.-]/g, '-');
+  let start = 0;
+  let end = rawHint.length;
+  while (start < end && rawHint[start] === '-') start += 1;
+  while (end > start && rawHint[end - 1] === '-') end -= 1;
+  const hint = rawHint.slice(start, end).slice(0, 24);
+  return hint ? `rerank-local-${hint}-${digest}` : `rerank-local-${digest}`;
+}
+
 /**
  * The label a driver run is recorded under: in its run file's name, its summary row's key and the row's `driver`.
- * `gmi` for `--driver gmi` with memory on (the label such runs have always had); `souled-<mode>` for `--driver souled`
+ * `gmi` for `--driver gmi` with memory on (the label such runs have always had; appending a reranker digest suffix
+ * only when `--rerank-max-candidates` or `--rerank-timeout-ms` is set so sweeps over rerank limits never overwrite
+ * each other in the rolling summary); `souled-<mode>` for `--driver souled`
  * (`souled-legacy`, `souled-gmi`, `souled-gmi-memory`); otherwise the driver and its memory mode (`agent-default`,
  * `agent-on`, `agent-frozen`, `agent-gold`, `gmi-default`). The agent driver's controls a run
  * sets follow, in this order: `--store-recall-limit` (`-recall-limit-<n>`), `--agent-memory-budget`
@@ -178,29 +196,20 @@ export function driverLabel(config: {
   ];
   if (config.gmiResendMemory) parts.push('resend-memory');
   // A souled row's recall settings: two runs of one mode at different budgets, layouts, retrieval modes, or rerankers
-  // never share a file or a row. `--driver gmi` rows keep the labels they always had.
+  // never share a file or a row. `--driver gmi` rows keep the labels they always had unless rerank window/timeout
+  // limits are configured, in which case a deterministic reranker suffix separates sweep rows in the summary.
   if (config.driver === 'souled') {
     if (config.gmiRecall?.budgetTokens !== undefined) parts.push(`budget-${config.gmiRecall.budgetTokens}`);
     if (config.gmiRecall?.layout !== undefined) parts.push(`layout-${config.gmiRecall.layout}`);
     if (config.gmiRecall?.retrieval !== undefined) parts.push(`recall-${config.gmiRecall.retrieval}`);
     if (config.gmiRecall?.rerank !== undefined) {
       const rr = canonicalGmiRerank(config.gmiRecall.rerank);
-      if (rr === 'none') {
-        parts.push('rerank-none');
-      } else {
-        const digestInput =
-          `${rr.model}@${rr.revision}` +
-          (rr.maxCandidates !== undefined ? `|c=${rr.maxCandidates}` : '') +
-          (rr.timeoutMs !== undefined ? `|t=${rr.timeoutMs}` : '');
-        const digest = createHash('sha256').update(digestInput).digest('hex').slice(0, 12);
-        const rawHint = rr.model.slice(0, 48).replace(/[^A-Za-z0-9.-]/g, '-');
-        let start = 0;
-        let end = rawHint.length;
-        while (start < end && rawHint[start] === '-') start += 1;
-        while (end > start && rawHint[end - 1] === '-') end -= 1;
-        const hint = rawHint.slice(start, end).slice(0, 24);
-        parts.push(hint ? `rerank-local-${hint}-${digest}` : `rerank-local-${digest}`);
-      }
+      parts.push(rr === 'none' ? 'rerank-none' : localRerankLabelPart(rr));
+    }
+  } else if (config.driver === 'gmi' && mode === 'on' && config.gmiRecall?.rerank !== undefined) {
+    const rr = canonicalGmiRerank(config.gmiRecall.rerank);
+    if (rr !== 'none' && (rr.maxCandidates !== undefined || rr.timeoutMs !== undefined)) {
+      parts.push(localRerankLabelPart(rr));
     }
   }
   if ((config.driver === 'souled' && souledModeOf(config) === 'gmi-memory') || (config.driver === 'gmi' && mode === 'on')) {

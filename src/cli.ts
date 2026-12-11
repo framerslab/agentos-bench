@@ -54,7 +54,17 @@ import type { MemoryRetrievalProfile } from '@framers/agentos';
 import { SessionSummarizer } from '@framers/agentos/memory';
 import { gmiEmbedderProblem, gmiUpstreamBaseUrl, gmiUpstreamEndpoint, gmiUpstreamProblem } from './drivers/upstream.js';
 import { registerPersonaCommands } from './benchmarks/persona/cli.js';
-import { gmiMemoryLayoutProblem, parseGmiMemoryLayout, parseGmiRecallMode, parseGmiRerank, parsePositiveIntOption, type GmiMemoryLayout, type GmiRerank } from './drivers/recall.js';
+import {
+  gmiMemoryLayoutProblem,
+  gmiRerankOptionsProblem,
+  parseGmiMemoryLayout,
+  parseGmiRecallMode,
+  parseGmiRerank,
+  parsePositiveIntOption,
+  parseStrictPositiveInt,
+  type GmiMemoryLayout,
+  type GmiRerank,
+} from './drivers/recall.js';
 import { readCaseIds } from './core/caseIds.js';
 import { isDatedSnapshot } from './core/snapshots.js';
 import { AGENT_MEMORY_MODES, parseAgentMemory, parseSouledMode, type AgentMemoryMode, type DriverName, type SouledMode } from './drivers/agentMemory.js';
@@ -645,12 +655,8 @@ function parsePositiveInteger(v: string): number {
  * A flag's value as a whole number of 1 or more, written in digits alone: `6e3`, `2.5` and `08x` are refused rather
  * than read by their numeric prefix, so a run is never labelled and keyed by a value the operator did not type.
  */
-function strictPositiveInteger(flag: string): (v: string) => number {
-  return (v: string): number => {
-    const n = /^[1-9]\d*$/.test(v) ? Number(v) : Number.NaN;
-    if (!Number.isSafeInteger(n)) throw new Error(`${flag} must be a positive integer (>= 1), got '${v}'`);
-    return n;
-  };
+function strictPositiveInteger(flag: string, max?: number): (v: string) => number {
+  return (v: string): number => parseStrictPositiveInt(flag, v, max);
 }
 
 function parseFloatArg(v: string): number {
@@ -1395,6 +1401,11 @@ export function buildCli(): Command {
             ...(rerankMaxCandidates !== undefined ? { maxCandidates: rerankMaxCandidates } : {}),
             ...(rerankTimeoutMs !== undefined ? { timeoutMs: rerankTimeoutMs } : {}),
           };
+          const rerankOptionsProblem = await gmiRerankOptionsProblem(undefined, {
+            maxCandidates: rerankMaxCandidates !== undefined,
+            timeoutMs: rerankTimeoutMs !== undefined,
+          });
+          if (rerankOptionsProblem) return refuse(rerankOptionsProblem);
         }
         const embedderProblem = gmiEmbedderProblem(opts.embedderModel as string | undefined);
         if (embedderProblem) return refuse(embedderProblem);
