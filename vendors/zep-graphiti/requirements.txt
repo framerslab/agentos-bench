@@ -1,0 +1,4 @@
+# Isolated Python dependencies for the Zep / Graphiti LongMemEval-S adapter.
+# If using FalkorDB instead of Neo4j, install: pip install "graphiti-core[falkordb]"
+graphiti-core>=0.17.0
+openai>=1.60.0

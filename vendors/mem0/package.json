@@ -1,0 +1,17 @@
+{
+  "name": "agentos-bench-vendor-mem0",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Fair, reproducible LongMemEval-S vendor reproduction adapter for Mem0 (mem0ai).",
+  "type": "module",
+  "scripts": {
+    "run": "node ./run-mem0.mjs"
+  },
+  "dependencies": {
+    "mem0ai": "^2.1.0",
+    "openai": "^4.77.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

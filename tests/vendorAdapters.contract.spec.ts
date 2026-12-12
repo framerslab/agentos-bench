@@ -1,0 +1,764 @@
+/**
+ * @file vendorAdapters.contract.spec.ts
+ * @description Offline contract tests for the Mem0, Mastra, and Zep/Graphiti
+ * LongMemEval-S vendor reproduction adapters.
+ *
+ * Verifies adapter manifests, dependency isolation from root `package.json`,
+ * README documentation & maintainer PR invitation, shared CLI flags, pricing
+ * parity with `CostTracker`, verbatim LongMemEval judge rubric parity, and
+ * `BenchResult` / `compareRuns` run-JSON compatibility — without making any
+ * live network calls.
+ */
+
+import { execFileSync } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { MODEL_PRICES } from '../src/core/CostTracker.js';
+import { compareRuns } from '../src/core/compareRuns.js';
+import type { BenchResult } from '../src/core/IBenchmark.js';
+import {
+  buildJudgePrompt as rootBuildJudgePrompt,
+  parseJudgeReply as rootParseJudgeReply,
+  RUBRIC_VERSION as ROOT_RUBRIC_VERSION,
+  type LongMemEvalQuestionType,
+} from '../src/judges/rubrics/longmemeval.js';
+import { READER_PROMPT_VERSION } from '../src/benchmarks/longmemeval/readerPrompt.js';
+import {
+  asBenchResult,
+  parseIdsContent,
+  REQUIRED_VENDOR_CLI_FLAGS,
+  validateVendorRunOutput,
+  VENDOR_ADAPTERS,
+  VENDOR_DEFAULT_MODELS,
+} from '../src/vendors/vendorContract.js';
+// @ts-expect-error — plain ESM module outside tsconfig rootDir
+import * as harness from '../vendors/_shared/harness.mjs';
+// @ts-expect-error — plain ESM module outside tsconfig rootDir
+import * as mem0Adapter from '../vendors/mem0/run-mem0.mjs';
+// @ts-expect-error — plain ESM module outside tsconfig rootDir
+import * as mastraAdapter from '../vendors/mastra/run-mastra.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+async function readRepoFile(relPath: string): Promise<string> {
+  return fs.readFile(path.join(REPO_ROOT, relPath), 'utf8');
+}
+
+describe('Vendor reproduction adapters — manifests, isolation, and READMEs', () => {
+  it('keeps root package.json completely free of vendor SDK dependencies', async () => {
+    const rootPkg = JSON.parse(await readRepoFile('package.json')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
+    };
+    const allRootDeps = new Set([
+      ...Object.keys(rootPkg.dependencies ?? {}),
+      ...Object.keys(rootPkg.devDependencies ?? {}),
+      ...Object.keys(rootPkg.optionalDependencies ?? {}),
+    ]);
+
+    for (const forbidden of ['mem0ai', '@mastra/core', '@mastra/memory', '@mastra/libsql', 'graphiti-core']) {
+      expect(allRootDeps.has(forbidden)).toBe(false);
+    }
+  });
+
+  it('ships isolated manifests, entrypoints, and READMEs for Mem0, Mastra, and Zep/Graphiti', async () => {
+    expect(VENDOR_ADAPTERS.map((a) => a.id)).toEqual(['mem0', 'mastra', 'zep-graphiti']);
+
+    for (const adapter of VENDOR_ADAPTERS) {
+      const manifestRaw = await readRepoFile(adapter.manifest);
+      const entryRaw = await readRepoFile(adapter.entrypoint);
+      const readmeRaw = await readRepoFile(adapter.readme);
+
+      if (adapter.runtime === 'node') {
+        const pkg = JSON.parse(manifestRaw) as {
+          private?: boolean;
+          type?: string;
+          dependencies?: Record<string, string>;
+        };
+        expect(pkg.private).toBe(true);
+        expect(pkg.type).toBe('module');
+        for (const dep of adapter.requiredPackages) {
+          expect(pkg.dependencies?.[dep]).toBeTruthy();
+        }
+      } else {
+        for (const dep of adapter.requiredPackages) {
+          expect(manifestRaw).toContain(dep);
+        }
+      }
+
+      // Every entrypoint must support every shared CLI flag and default model
+      for (const flag of REQUIRED_VENDOR_CLI_FLAGS) {
+        expect(entryRaw).toContain(flag);
+      }
+      if (adapter.runtime === 'node') {
+        expect(entryRaw).toContain('DEFAULT_READER_MODEL');
+        expect(entryRaw).toContain('DEFAULT_EMBEDDER_MODEL');
+        expect(entryRaw).toContain('DEFAULT_JUDGE_MODEL');
+        expect(harness.DEFAULT_READER_MODEL).toBe(VENDOR_DEFAULT_MODELS.reader);
+        expect(harness.DEFAULT_EMBEDDER_MODEL).toBe(VENDOR_DEFAULT_MODELS.embedder);
+        expect(harness.DEFAULT_JUDGE_MODEL).toBe(VENDOR_DEFAULT_MODELS.judge);
+      } else {
+        expect(entryRaw).toContain(VENDOR_DEFAULT_MODELS.reader);
+        expect(entryRaw).toContain(VENDOR_DEFAULT_MODELS.embedder);
+        expect(entryRaw).toContain(VENDOR_DEFAULT_MODELS.judge);
+      }
+
+      // No hardcoded OpenAI or vendor secrets
+      expect(entryRaw).not.toMatch(/sk-[A-Za-z0-9_-]{20,}/);
+      expect(entryRaw).not.toMatch(/m0-[A-Za-z0-9_-]{20,}/);
+
+      // Required env var error handling present
+      for (const envVar of adapter.requiredEnvVars) {
+        expect(entryRaw).toContain(envVar);
+        expect(readmeRaw).toContain(envVar);
+      }
+
+      // README documents all CLI flags and explicitly invites upstream maintainer PRs
+      for (const flag of REQUIRED_VENDOR_CLI_FLAGS) {
+        expect(readmeRaw).toContain(flag);
+      }
+      expect(readmeRaw.toLowerCase()).toMatch(/maintainer.*pull request|pull request.*maintainer|upstream maintainers/);
+    }
+  });
+
+  it('documents all three new adapters in vendors/README.md and root README.md', async () => {
+    const vendorsReadme = await readRepoFile('vendors/README.md');
+    const rootReadme = await readRepoFile('README.md');
+
+    for (const dir of ['vendors/mem0/', 'vendors/mastra/', 'vendors/zep-graphiti/']) {
+      expect(rootReadme).toContain(dir);
+    }
+    for (const label of ['mem0', 'mastra', 'zep-graphiti']) {
+      expect(vendorsReadme).toContain(label);
+    }
+    expect(vendorsReadme).toContain('claude-sonnet-5-5');
+    expect(vendorsReadme.toLowerCase()).toContain('pull request');
+  });
+
+  it('keeps Python Graphiti adapter aligned with per-case isolation and env backends', async () => {
+    const py = await readRepoFile('vendors/zep-graphiti/run_graphiti.py');
+    expect(py).toContain('NEO4J_URI');
+    expect(py).toContain('NEO4J_USER');
+    expect(py).toContain('NEO4J_PASSWORD');
+    expect(py).toContain('FALKORDB_HOST');
+    expect(py).toContain('group_id=');
+    expect(py).toContain('add_episode');
+    expect(py).toContain('build_v11_reader_prompt');
+    expect(py).toContain('get_anscheck_prompt');
+    expect(py).toContain('bootstrap_ci');
+    // Every key in CostTracker MODEL_PRICES is mirrored in run_graphiti.py
+    for (const model of Object.keys(MODEL_PRICES)) {
+      expect(py).toContain(`"${model}"`);
+    }
+  });
+});
+
+describe('Shared vendor harness — pricing, prompts, rubrics, and CLI contract', () => {
+  it('mirrors every model price in CostTracker.MODEL_PRICES exactly', () => {
+    for (const [model, price] of Object.entries(MODEL_PRICES)) {
+      expect(harness.MODEL_PRICES[model]).toEqual(price);
+    }
+    expect(harness.computeUsd('gpt-6.2-sol', 1000, 500)).toBeCloseTo(0.002 + 0.005, 10);
+    expect(harness.computeUsd('gpt-4o-2024-08-06', 1000, 1000)).toBeCloseTo(0.0125, 10);
+    expect(harness.computeUsd('text-embedding-3-small', 10_000, 0)).toBeCloseTo(0.0002, 10);
+  });
+
+  it('parses shared CLI flags with expected defaults and rejects bad inputs', () => {
+    const parsed = harness.parseVendorArgs([
+      '--dataset',
+      '/tmp/lme.json',
+      '--ids-file',
+      '/tmp/ids.txt',
+      '--limit',
+      '10',
+      '--skip-judge',
+      '--output',
+      '/tmp/out.json',
+    ]);
+    expect(parsed.dataset).toBe('/tmp/lme.json');
+    expect(parsed.idsFile).toBe('/tmp/ids.txt');
+    expect(parsed.limit).toBe(10);
+    expect(parsed.reader).toBe('gpt-6.2-sol');
+    expect(parsed.embedder).toBe('text-embedding-3-small');
+    expect(parsed.judgeModel).toBe('gpt-6.2-sol');
+    expect(parsed.skipJudge).toBe(true);
+    expect(parsed.output).toBe('/tmp/out.json');
+
+    expect(() => harness.parseVendorArgs(['--unknown-flag'])).toThrow(/Unknown CLI flag/);
+    expect(() => harness.parseVendorArgs(['--limit', '0'])).toThrow(/positive integer/);
+    expect(() => harness.parseVendorArgs(['--limit', '1.5'])).toThrow(/positive integer/);
+    expect(() => harness.parseVendorArgs(['--top-k', '2junk'])).toThrow(/positive integer/);
+    expect(() => harness.parseVendorArgs(['--bootstrap-resamples', '-1'])).toThrow(/non-negative integer/);
+    expect(() => harness.parseVendorArgs(['--reader', '--skip-judge'])).toThrow(/requires a value/);
+
+    const zeroBootstrap = harness.parseVendorArgs([
+      '--dataset',
+      './--input',
+      '--bootstrap-resamples',
+      '0',
+    ]);
+    expect(zeroBootstrap.dataset).toBe('./--input');
+    expect(zeroBootstrap.bootstrapResamples).toBe(0);
+  });
+
+  it('parses ISO session dates with time and offset alongside legacy LongMemEval dates', () => {
+    expect(harness.parseSessionDate('2023-05-21T22:54:00-04:00').toISOString()).toBe(
+      '2023-05-22T02:54:00.000Z',
+    );
+    expect(harness.parseSessionDate('2023/05/21 (Sun) 22:54').toISOString()).toBe(
+      '2023-05-21T22:54:00.000Z',
+    );
+    expect(harness.parseSessionDate('2023-05-21T14:30:00Z').toISOString()).toBe(
+      '2023-05-21T14:30:00.000Z',
+    );
+  });
+
+  it('parses --ids-file in JSON array, { tuning }, and newline-separated formats', () => {
+    expect(parseIdsContent('["q2", "q1", "q2"]')).toEqual(['q2', 'q1']);
+    expect(parseIdsContent('{"tuning": ["a", "b"]}')).toEqual(['a', 'b']);
+    expect(parseIdsContent('# comment\n\nq3\nq1\nq3\n')).toEqual(['q3', 'q1']);
+    expect(harness.parseIdsFileContent('["q2", "q1", "q2"]')).toEqual(['q2', 'q1']);
+    expect(harness.parseIdsFileContent('{"tuning": ["a", "b"]}')).toEqual(['a', 'b']);
+    expect(harness.parseIdsFileContent('# header\nq3\nq1\n')).toEqual(['q3', 'q1']);
+
+    // Failing inputs: empty file and empty array must throw
+    expect(() => parseIdsContent('   ')).toThrow(/empty/i);
+    expect(() => parseIdsContent('[]')).toThrow(/non-empty/i);
+    expect(() => harness.parseIdsFileContent('# only comment')).toThrow(/no case IDs/i);
+  });
+
+  it('loads LongMemEval datasets in both haystack_sessions and flat sessions shapes and filters by --ids-file', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-bench-vendor-test-'));
+    try {
+      const datasetPath = path.join(tmpDir, 'mini_lme.json');
+      const idsPath = path.join(tmpDir, 'ids.txt');
+      await fs.writeFile(
+        datasetPath,
+        JSON.stringify([
+          {
+            question_id: 'q1',
+            question_type: 'temporal-reasoning',
+            question: 'How many days ago did I run?',
+            answer: 14,
+            question_date: '2023/06/01 (Thu) 10:00',
+            haystack_session_ids: ['s1'],
+            haystack_dates: ['2023/05/18 (Thu) 09:00'],
+            haystack_sessions: [[{ role: 'user', content: 'I ran 5k today.' }]],
+          },
+          {
+            question_id: 'q2_abs',
+            question_type: 'single-session-user',
+            question: 'What is my dog name?',
+            answer: 'Not mentioned in conversation.',
+            question_date: '2023/06/02 (Fri) 11:00',
+            sessions: [
+              {
+                session_id: 's2',
+                sessions_date: '2023/05/19 (Fri) 08:00',
+                session: [{ role: 'user', content: 'I own a cat named Miso.' }],
+              },
+            ],
+          },
+        ]),
+      );
+      await fs.writeFile(idsPath, 'q2_abs\nq1\n');
+
+      const filtered = await harness.loadLongMemEvalCases(datasetPath, { idsFile: idsPath });
+      expect(filtered.map((c: { id: string }) => c.id)).toEqual(['q2_abs', 'q1']);
+      expect(filtered[0].abstention).toBe(true);
+      expect(filtered[0].haystack[0].sessionId).toBe('s2');
+      expect(filtered[1].expected).toBe('14');
+      expect(filtered[1].abstention).toBe(false);
+
+      const limited = await harness.loadLongMemEvalCases(datasetPath, { idsFile: idsPath, limit: 1 });
+      expect(limited).toHaveLength(1);
+      expect(limited[0].id).toBe('q2_abs');
+
+      // Missing ID must fail loudly rather than shrinking silently
+      const badIdsPath = path.join(tmpDir, 'bad_ids.json');
+      await fs.writeFile(badIdsPath, '["q1", "does-not-exist"]');
+      await expect(
+        harness.loadLongMemEvalCases(datasetPath, { idsFile: badIdsPath }),
+      ).rejects.toThrow(/not found in dataset/);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('matches LongMemEval upstream judge rubrics byte-for-byte across all question types', () => {
+    expect(harness.RUBRIC_VERSION).toBe(ROOT_RUBRIC_VERSION);
+    expect(harness.READER_PROMPT_VERSION).toBe(READER_PROMPT_VERSION);
+
+    const types: LongMemEvalQuestionType[] = [
+      'single-session-user',
+      'single-session-assistant',
+      'multi-session',
+      'temporal-reasoning',
+      'knowledge-update',
+      'single-session-preference',
+      'abstention',
+    ];
+
+    for (const t of types) {
+      const expected = rootBuildJudgePrompt(t, 'Q?', 'Gold', 'Model');
+      const actual = harness.buildJudgePrompt(t, 'Q?', 'Gold', 'Model', t === 'abstention');
+      expect(actual).toBe(expected);
+    }
+
+    for (const [reply, expectedCorrect] of [
+      ['Yes', true],
+      ['Yes.', true],
+      ['yes.', true],
+      ['**Yes.**', true],
+      ['No, missing detail', false],
+      ['No, not yes.', false],
+      ['yesterday', false],
+      ['no', false],
+    ] as const) {
+      expect(rootParseJudgeReply(reply)).toEqual({
+        score: expectedCorrect ? 1 : 0,
+        correct: expectedCorrect,
+      });
+      expect(harness.parseJudgeReply(reply)).toEqual(rootParseJudgeReply(reply));
+    }
+  });
+
+  it('builds GPT-6 / GPT-5 vs GPT-4 chat completion parameters matching createReader.ts', () => {
+    const sol = harness.buildChatCompletionParams({
+      model: 'gpt-6.2-sol',
+      system: 'sys',
+      user: 'hi',
+      maxTokens: 256,
+    });
+    expect(sol.max_completion_tokens).toBe(2048);
+    expect(sol.reasoning_effort).toBe('low');
+    expect(sol.max_tokens).toBeUndefined();
+    expect(sol.temperature).toBeUndefined();
+
+    const luna = harness.buildChatCompletionParams({
+      model: 'gpt-6-luna',
+      user: 'hi',
+      maxTokens: 16,
+    });
+    expect(luna.max_completion_tokens).toBe(16);
+    expect(luna.reasoning_effort).toBe('none');
+
+    const gpt4o = harness.buildChatCompletionParams({
+      model: 'gpt-4o',
+      user: 'hi',
+      maxTokens: 256,
+      temperature: 0,
+    });
+    expect(gpt4o.max_tokens).toBe(256);
+    expect(gpt4o.temperature).toBe(0);
+    expect(gpt4o.reasoning_effort).toBeUndefined();
+  });
+
+  it('captures Mem0 OSS OpenAI extraction and embedding usage even when globalThis.fetch is bypassed', async () => {
+    const tap = harness.installOpenAIFetchUsageTap();
+    try {
+      tap.startCase();
+      // Simulate Mem0 OSS holding OpenAI 4.x clients that use node-fetch (bypassing globalThis.fetch).
+      const fakeOssMemory = {
+        llm: {
+          openai: {
+            chat: {
+              completions: {
+                async create() {
+                  return {
+                    model: 'gpt-4o-mini',
+                    choices: [{ message: { content: '{}' } }],
+                    usage: { prompt_tokens: 1000, completion_tokens: 200 },
+                  };
+                },
+              },
+            },
+          },
+        },
+        embedder: {
+          openai: {
+            embeddings: {
+              async create() {
+                return {
+                  model: 'text-embedding-3-small',
+                  data: [{ embedding: [0.1] }],
+                  usage: { prompt_tokens: 5000, total_tokens: 5000 },
+                };
+              },
+            },
+          },
+        },
+      };
+
+      const instrumented = tap.instrumentObjectOpenAIClients(fakeOssMemory, {
+        defaultChatModel: 'gpt-4o-mini',
+        defaultEmbedderModel: 'text-embedding-3-small',
+      });
+      expect(instrumented).toBe(2);
+
+      await fakeOssMemory.llm.openai.chat.completions.create();
+      await fakeOssMemory.embedder.openai.embeddings.create();
+
+      // Simulate a direct reader call wrapped with tap.pause(); reader must not be added to SDK bucket.
+      const fakeReader = {
+        chat: {
+          completions: {
+            async create() {
+              return {
+                model: 'gpt-6.2-sol',
+                choices: [{ message: { content: 'Answer: test' } }],
+                usage: { prompt_tokens: 400, completion_tokens: 50 },
+              };
+            },
+          },
+        },
+      };
+      tap.pause();
+      const readerRes = await harness.invokeOpenAI(fakeReader, {
+        model: 'gpt-6.2-sol',
+        system: 'sys',
+        user: 'q',
+      });
+      tap.resume();
+
+      const snap = tap.snapshot();
+      expect(snap.chatTokensIn).toBe(1000);
+      expect(snap.chatTokensOut).toBe(200);
+      expect(snap.embeddingTokensIn).toBe(5000);
+      expect(snap.calls).toBe(2);
+      expect(snap.usd).toBeCloseTo(
+        harness.computeUsd('gpt-4o-mini', 1000, 200) +
+          harness.computeUsd('text-embedding-3-small', 5000, 0),
+        10,
+      );
+      // Reader usage is accounted once separately via readerRes.
+      expect(readerRes.tokensIn).toBe(400);
+      expect(readerRes.tokensOut).toBe(50);
+    } finally {
+      tap.uninstall();
+    }
+  });
+
+  it('preserves Mem0 OSS in-memory dbPath, system/tool turns, bracketed labels, and Mastra mode/node contracts', async () => {
+    const ossCfg = mem0Adapter.buildOssMemoryConfig({
+      openaiKey: 'test-key',
+      embedder: 'text-embedding-3-small',
+      extractorModel: 'gpt-4o-mini',
+      caseSlug: 'c1',
+    });
+    expect(ossCfg.vectorStore.config.dbPath).toBe(':memory:');
+
+    const session = {
+      sessionId: 's1',
+      date: '2023/05/01',
+      turns: [
+        { role: 'system', content: 'Location is Berlin' },
+        { role: 'tool', content: 'calendar_lookup: Flight at 09:00' },
+        { role: 'user', content: 'When is my flight?' },
+      ],
+    };
+    const mem0Msgs = mem0Adapter.formatSessionMessages(session);
+    expect(mem0Msgs).toHaveLength(3);
+    expect(mem0Msgs[0].content).toContain('[system]: Location is Berlin');
+    expect(mem0Msgs[1].content).toContain('[tool]: calendar_lookup: Flight at 09:00');
+
+    const normalizedMem0 = mem0Adapter.normalizeMem0Results([
+      {
+        memory: '[Project Atlas] review moved to Monday',
+        score: 0.9,
+        metadata: { sessionDate: '2023/05/01' },
+      },
+      {
+        memory: '[2023/05/01] Already dated fact',
+        score: 0.8,
+        metadata: { sessionDate: '2023/05/01' },
+      },
+      {
+        memory: 'Fact with only created_at',
+        score: 0.7,
+        created_at: '2026-12-12T00:00:00Z',
+      },
+    ]);
+    expect(normalizedMem0[0].content).toBe('[2023/05/01] [Project Atlas] review moved to Monday');
+    expect(normalizedMem0[1].content).toBe('[2023/05/01] Already dated fact');
+    expect(normalizedMem0[2].content).toBe('Fact with only created_at');
+
+    expect(() => mastraAdapter.validateMastraMode('observational-memory')).toThrow(/not supported/i);
+    expect(() => mastraAdapter.validateMastraMode('semantic-recall')).not.toThrow();
+
+    const mastraMsgs = mastraAdapter.formatMastraSessionMessages({
+      session,
+      caseSlug: 'c1',
+      sessionIdx: 0,
+      threadId: 't1',
+      resourceId: 'r1',
+    });
+    expect(mastraMsgs).toHaveLength(3);
+    expect(mastraMsgs[0].content.parts[0].text).toContain('system: Location is Berlin');
+    expect(mastraMsgs[1].content.parts[0].text).toContain('tool: calendar_lookup: Flight at 09:00');
+
+    const mastraPkg = JSON.parse(await readRepoFile('vendors/mastra/package.json')) as {
+      engines?: { node?: string };
+      dependencies?: Record<string, string>;
+    };
+    expect(mastraPkg.engines?.node).toBe('>=22.13.0');
+    expect(mastraPkg.dependencies?.['@mastra/memory']).toBe('^1.1.0');
+
+    const vendorsReadme = await readRepoFile('vendors/README.md');
+    expect(vendorsReadme).toContain('--memory full-cognitive');
+    expect(vendorsReadme).toContain('--replay ingest');
+
+    const graphitiReadme = await readRepoFile('vendors/zep-graphiti/README.md');
+    expect(graphitiReadme).toContain('127.0.0.1:7474:7474');
+    expect(graphitiReadme).toContain('127.0.0.1:7687:7687');
+    expect(graphitiReadme).toContain('127.0.0.1:6379:6379');
+    expect(graphitiReadme).not.toContain('change-me-local');
+  });
+
+  it('verifies Python Graphiti adapter CLI bounds, date parsing, judge parsing, and edge provenance', () => {
+    const script = `
+import json, sys
+from types import SimpleNamespace
+from datetime import datetime, timezone
+sys.path.insert(0, ${JSON.stringify(path.join(REPO_ROOT, 'vendors/zep-graphiti'))})
+import run_graphiti as rg
+
+# 1. Judge reply parsing
+assert rg.parse_judge_reply("Yes.") == (1, True)
+assert rg.parse_judge_reply("No, not yes.") == (0, False)
+assert rg.parse_judge_reply("yesterday") == (0, False)
+
+# 2. ISO & legacy date parsing
+assert rg.parse_session_date("2023-05-21T22:54:00-04:00") == datetime(2023, 5, 22, 2, 54, 0, tzinfo=timezone.utc)
+assert rg.parse_session_date("2023/05/21 (Sun) 22:54") == datetime(2023, 5, 21, 22, 54, 0, tzinfo=timezone.utc)
+
+# 3. Preserve system/tool turns in episodes
+body = rg.format_episode_body({
+    "date": "2023/05/01",
+    "turns": [
+        {"role": "system", "content": "sys fact"},
+        {"role": "tool", "content": "tool output"},
+        {"role": "user", "content": "hello"},
+    ],
+})
+assert "system: sys fact" in body
+assert "tool: tool output" in body
+assert "user: hello" in body
+
+# 4. Edge formatting: source episode date only, never created_at
+ep_dates = {"ep-1": ("2023/05/01 (Mon) 10:00", datetime(2023, 5, 1, 10, 0, tzinfo=timezone.utc))}
+e_with_src = SimpleNamespace(fact="Moved to Berlin", episodes=["ep-1"], valid_at="2023-05-02T00:00:00Z", invalid_at=None, created_at="2026-12-12T00:00:00Z")
+fmt1 = rg.format_graphiti_edge(e_with_src, episode_dates=ep_dates)["content"]
+assert fmt1.startswith("[2023/05/01 (Mon) 10:00] Moved to Berlin")
+assert "valid from 2023-05-02T00:00:00Z" in fmt1
+assert "2026-12-12" not in fmt1
+
+e_no_src = SimpleNamespace(fact="Likes jazz", episodes=[], valid_at=None, invalid_at=None, created_at="2026-12-12T00:00:00Z")
+fmt2 = rg.format_graphiti_edge(e_no_src, episode_dates=ep_dates)["content"]
+assert fmt2 == "Likes jazz"
+
+# 5. CLI integer bounds
+parser = rg.build_arg_parser()
+ok = parser.parse_args(["--dataset", "d.json", "--output", "o.json", "--bootstrap-resamples", "0"])
+assert ok.bootstrap_resamples == 0
+for bad in (["--limit", "0"], ["--limit", "-2"], ["--top-k", "0"], ["--bootstrap-resamples", "-1"]):
+    try:
+        parser.parse_args(["--dataset", "d.json", "--output", "o.json", *bad])
+        raise AssertionError(f"Expected failure for {bad}")
+    except SystemExit as exc:
+        assert exc.code != 0
+
+print("PYTHON_CONTRACT_OK")
+`;
+    const stdout = execFileSync('python3', ['-c', script], { encoding: 'utf8' });
+    expect(stdout.trim()).toBe('PYTHON_CONTRACT_OK');
+  });
+
+  it('emits run JSON that validates cleanly, includes judge spend and end-to-end latency, and rejects ungraded runs in compareRuns()', () => {
+    const vendorRun = harness.aggregateVendorRun({
+      vendor: 'mem0',
+      vendorSource: 'https://github.com/mem0ai/mem0',
+      config: { reader: 'gpt-6.2-sol', embedder: 'text-embedding-3-small', judge: 'gpt-6.2-sol' },
+      startedAt: '2026-12-12T00:00:00.000Z',
+      completedAt: '2026-12-12T00:01:00.000Z',
+      bootstrapResamples: 200,
+      cases: [
+        {
+          caseId: 'c1',
+          type: 'single-session-user',
+          question: 'Q1',
+          expected: 'A1',
+          actualOutput: 'Answer: A1',
+          score: 1,
+          passed: true,
+          graded: true,
+          latencyMs: 1220,
+          ingestLatencyMs: 900,
+          queryLatencyMs: 320,
+          tokensIn: 500,
+          tokensOut: 40,
+          usd: 0.0014,
+          judgeUsd: 0.0002,
+          judgeTokens: 100,
+          tokens: {
+            readerIn: 500,
+            readerOut: 40,
+            vendorChatIn: 300,
+            vendorChatOut: 50,
+            embeddingIn: 1000,
+          },
+          metadata: { caseType: 'single-session-user' },
+        },
+        {
+          caseId: 'c2',
+          type: 'temporal-reasoning',
+          question: 'Q2',
+          expected: '10 days',
+          actualOutput: 'Answer: 5 days',
+          score: 0,
+          passed: false,
+          graded: true,
+          latencyMs: 1580,
+          ingestLatencyMs: 1100,
+          queryLatencyMs: 480,
+          tokensIn: 600,
+          tokensOut: 50,
+          usd: 0.0017,
+          judgeUsd: 0.0002,
+          judgeTokens: 110,
+          tokens: {
+            readerIn: 600,
+            readerOut: 50,
+            vendorChatIn: 250,
+            vendorChatOut: 40,
+            embeddingIn: 800,
+          },
+          metadata: { caseType: 'temporal-reasoning' },
+        },
+      ],
+    });
+
+    expect(validateVendorRunOutput(vendorRun)).toEqual([]);
+    expect(vendorRun.gradingStatus).toBe('graded');
+    expect(vendorRun.totalCases).toBe(2);
+    expect(vendorRun.passedCases).toBe(1);
+    expect(vendorRun.accuracy).toBe(0.5);
+    expect(vendorRun.avgLatencyMs).toBe(1400);
+    expect(vendorRun.avgQueryLatencyMs).toBe(400);
+    expect(vendorRun.avgIngestLatencyMs).toBe(1000);
+    expect(vendorRun.totalReaderTokens).toBe(1190);
+    expect(vendorRun.totalVendorSdkTokens).toBe(2440);
+    expect(vendorRun.totalAdapterUsd).toBeCloseTo(0.0031, 8);
+    expect(vendorRun.totalJudgeUsd).toBeCloseTo(0.0004, 8);
+    expect(vendorRun.totalUsd).toBeCloseTo(0.0035, 8);
+    expect(vendorRun.costPerCorrect).toBeCloseTo(0.0035, 8);
+
+    const baseline: BenchResult = {
+      benchmarkId: 'longmemeval-s',
+      benchmarkVersion: '1.0.0',
+      config: { reader: 'gpt-6.2-sol', memoryMode: 'full-cognitive', replayMode: 'ingest' },
+      totalCases: 2,
+      passedCases: 2,
+      accuracy: 1.0,
+      avgScore: 1.0,
+      scoreStdDev: 0,
+      byType: {
+        'single-session-user': { n: 1, accuracy: 1, avgScore: 1 },
+        'temporal-reasoning': { n: 1, accuracy: 1, avgScore: 1 },
+      },
+      avgLatencyMs: 250,
+      p50LatencyMs: 250,
+      p95LatencyMs: 290,
+      totalReaderTokens: 900,
+      totalUsd: 0.002,
+      costPerCorrect: 0.001,
+      startedAt: '2026-12-12T00:00:00.000Z',
+      completedAt: '2026-12-12T00:01:00.000Z',
+      cases: [
+        {
+          caseId: 'c1',
+          actualOutput: 'Answer: A1',
+          latencyMs: 200,
+          tokensIn: 400,
+          tokensOut: 50,
+          usd: 0.001,
+          score: 1,
+          passed: true,
+          metadata: { caseType: 'single-session-user' },
+        },
+        {
+          caseId: 'c2',
+          actualOutput: 'Answer: 10 days',
+          latencyMs: 300,
+          tokensIn: 400,
+          tokensOut: 50,
+          usd: 0.001,
+          score: 1,
+          passed: true,
+          metadata: { caseType: 'temporal-reasoning' },
+        },
+      ],
+    };
+
+    const diff = compareRuns(baseline, asBenchResult(vendorRun));
+    expect(diff.totalMatchedCases).toBe(2);
+    expect(diff.regressions.map((r) => r.caseId)).toEqual(['c2']);
+    expect(diff.improvements).toEqual([]);
+
+    // Ungraded (--skip-judge) run validates as an answer-only artifact but is rejected by asBenchResult & compareRuns
+    const ungradedRun = harness.aggregateVendorRun({
+      vendor: 'mem0',
+      vendorSource: 'https://github.com/mem0ai/mem0',
+      config: { reader: 'gpt-6.2-sol', skipJudge: true, judge: null },
+      startedAt: '2026-12-12T00:00:00.000Z',
+      completedAt: '2026-12-12T00:01:00.000Z',
+      cases: [
+        {
+          caseId: 'c1',
+          type: 'single-session-user',
+          question: 'Q1',
+          expected: 'A1',
+          actualOutput: 'Answer: A1',
+          score: null,
+          passed: null,
+          graded: false,
+          latencyMs: 900,
+          ingestLatencyMs: 900,
+          queryLatencyMs: null,
+          tokensIn: 0,
+          tokensOut: 0,
+          usd: 0.001,
+          judgeUsd: 0,
+          judgeTokens: 0,
+        },
+      ],
+    });
+    expect(ungradedRun.gradingStatus).toBe('ungraded');
+    expect(ungradedRun.accuracy).toBeNull();
+    expect(ungradedRun.avgQueryLatencyMs).toBeNull();
+    expect(validateVendorRunOutput(ungradedRun)).toEqual([]);
+    expect(() => asBenchResult(ungradedRun)).toThrow(/gradingStatus/);
+    expect(() => compareRuns(baseline, ungradedRun as unknown as BenchResult)).toThrow(/ungraded/i);
+
+    // Validator must reject corrupted outputs: accuracy mismatch, duplicate caseIds, missing score, empty byType row, missing question
+    const corrupted = {
+      ...vendorRun,
+      accuracy: 0.99,
+      byType: { 'multi-session': {} },
+      cases: [
+        { ...vendorRun.cases[0], score: undefined, question: '' },
+        vendorRun.cases[0],
+      ],
+    };
+    const errs = validateVendorRunOutput(corrupted);
+    expect(errs.some((e) => e.includes('Duplicate caseId'))).toBe(true);
+    expect(errs.some((e) => e.includes('accuracy'))).toBe(true);
+    expect(errs.some((e) => e.includes('cases[0].score'))).toBe(true);
+    expect(errs.some((e) => e.includes('cases[0].question'))).toBe(true);
+    expect(errs.some((e) => e.includes('byType["multi-session"]'))).toBe(true);
+  });
+});

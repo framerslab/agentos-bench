@@ -119,12 +119,13 @@ The run sums the records per stage: `overall` over every question but the absten
 
 ## Vendor reproduction adapters
 
-Direct apples-to-apples reproductions of vendor-published methods, instrumented with our cost+latency capture and run under our judge harness:
+Direct apples-to-apples reproductions of vendor-published memory systems, instrumented with shared cost and ingest/query latency capture and run under our LongMemEval-S reader prompt and judge harness. See [`vendors/README.md`](vendors/README.md) for the shared CLI contract, head-to-head commands, and `claude-sonnet-5-5` cross-grading workflow. Upstream maintainers are welcome to open pull requests to tune any vendor's configuration.
 
+- [`vendors/mem0/`](vendors/mem0/) — Mem0 (`mem0ai`) OSS local and Cloud adapter (`run-mem0.mjs`, isolated `package.json`).
+- [`vendors/mastra/`](vendors/mastra/) — Mastra (`@mastra/core`, `@mastra/memory`, `@mastra/libsql`) semantic-recall and observational-memory adapter (`run-mastra.mjs`, isolated `package.json`).
+- [`vendors/zep-graphiti/`](vendors/zep-graphiti/) — Zep / Graphiti (`graphiti-core`) bi-temporal knowledge-graph adapter for Neo4j and FalkorDB (`run_graphiti.py`, isolated `requirements.txt`).
 - [`vendors/emergence-simple-fast/`](vendors/emergence-simple-fast/) — wraps [`EmergenceAI/emergence_simple_fast`](https://github.com/EmergenceAI/emergence_simple_fast) (their Simple Fast variant at 79% / 3.59 s median per their published numbers; we measure cost+latency in our harness so it can be compared apples-to-apples to AgentOS rows in the LEADERBOARD).
-- (queued) `vendors/mastra-om/` — `@mastra/memory` Observational Memory recipe
 - (queued) `vendors/supermemory/` — Supermemory TS SDK
-- (queued) `vendors/mem0/` — `@mem0ai/mem0` Python adapter
 
 ## Transparency stack
 
@@ -221,7 +222,7 @@ Every public entrypoint has TSDoc; type-checked via `pnpm exec tsc --noEmit -p t
     --bootstrap-resamples 10000 \
     --seed 42
   ```
-- Vendor reproduction (EmergenceMem Simple Fast): see [`vendors/emergence-simple-fast/README.md`](vendors/emergence-simple-fast/README.md).
+- Vendor reproductions (Mem0, Mastra, Zep/Graphiti, EmergenceMem Simple Fast): see [`vendors/README.md`](vendors/README.md).
 
 ## The GMI driver
 

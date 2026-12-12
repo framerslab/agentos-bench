@@ -100,11 +100,31 @@ export interface RunComparison {
   paired?: McNemarResult;
 }
 
+function assertRunGraded(run: BenchResult, label: string): void {
+  const gradingStatus = (run as unknown as { gradingStatus?: unknown }).gradingStatus;
+  const skipJudge = (run.config as unknown as { skipJudge?: unknown } | undefined)?.skipJudge;
+  if (gradingStatus === 'ungraded' || gradingStatus === 'partial' || skipJudge === true) {
+    throw new Error(
+      `Cannot compare ${label} run (${run.benchmarkId}): gradingStatus is "${String(gradingStatus ?? 'ungraded')}" (skipJudge=${String(Boolean(skipJudge))}). Grade all cases before running compareRuns.`,
+    );
+  }
+  const ungradedCase = run.cases.find(
+    (c) => typeof c.passed !== 'boolean' || typeof c.score !== 'number' || !Number.isFinite(c.score),
+  );
+  if (ungradedCase) {
+    throw new Error(
+      `Cannot compare ${label} run (${run.benchmarkId}): case "${ungradedCase.caseId}" is ungraded. Grade all cases before running compareRuns.`,
+    );
+  }
+}
+
 /**
  * Produce a {@link RunComparison} from two {@link BenchResult}s. Pure
  * function — no I/O.
  */
 export function compareRuns(baseline: BenchResult, challenger: BenchResult): RunComparison {
+  assertRunGraded(baseline, 'baseline');
+  assertRunGraded(challenger, 'challenger');
   const baselineCases = indexByCaseId(baseline.cases);
   const challengerCases = indexByCaseId(challenger.cases);
 
