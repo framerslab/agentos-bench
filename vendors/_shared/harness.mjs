@@ -11,6 +11,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 export const BENCHMARK_ID = 'longmemeval-s';
+export const PERSONA_BENCHMARK_ID = 'persona';
 export const BENCHMARK_VERSION = '1.0.0';
 export const DEFAULT_READER_MODEL = 'gpt-6.2-sol';
 export const DEFAULT_EMBEDDER_MODEL = 'text-embedding-3-small';
@@ -397,6 +398,112 @@ export async function loadLongMemEvalCases(datasetPath, { idsFile = null, limit 
     if (missing.length > 0) {
       throw new Error(
         `--ids-file: ${missing.length} id(s) not found in dataset: ${missing.slice(0, 5).join(', ')}`,
+      );
+    }
+    cases = ids.map((id) => byId.get(id));
+  }
+
+  if (typeof limit === 'number' && limit > 0) {
+    cases = cases.slice(0, limit);
+  }
+
+  return cases;
+}
+
+/**
+ * NFKC + lowercase + non-alphanumeric folding matching `src/benchmarks/persona/probes.ts`.
+ */
+export function normalizePersonaForMatch(text) {
+  return String(text ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+/**
+ * Descriptive exact-phrase callback hit matching `exactMatchHit` in `src/benchmarks/persona/probes.ts`.
+ */
+export function exactCallbackHit(reply, gold) {
+  const needle = normalizePersonaForMatch(gold);
+  return needle.length > 0 && ` ${normalizePersonaForMatch(reply)} `.includes(` ${needle} `);
+}
+
+/**
+ * Normalize either a `persona-pack/1` document (`{ version, cards, scripts }`) or an array
+ * of standalone persona case objects (`[{ id, card, history, turns, probes }]`) into a
+ * uniform array of multi-session persona cases.
+ */
+export function normalizePersonaCases(parsed) {
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Array.isArray(parsed.scripts)) {
+    const cardsById = new Map(
+      (Array.isArray(parsed.cards) ? parsed.cards : []).map((card) => [card.id, card]),
+    );
+    return parsed.scripts.map((script, idx) => {
+      const card = cardsById.get(script.cardId);
+      if (!card) {
+        throw new Error(
+          `Persona pack script "${script.id ?? idx}" references unknown cardId "${script.cardId}".`,
+        );
+      }
+      return {
+        id: String(script.id || `persona-${idx}`),
+        type: String(script.kind || card.kind || 'persona'),
+        card,
+        userName: typeof script.userName === 'string' ? script.userName : '',
+        dry: Boolean(script.dry),
+        history: Array.isArray(script.history) ? script.history : [],
+        sessionBreaks: Array.isArray(script.sessionBreaks) ? script.sessionBreaks : [],
+        sessionDates: Array.isArray(script.sessionDates) ? script.sessionDates : [],
+        turns: Array.isArray(script.turns) ? script.turns.map((t) => String(t ?? '')) : [],
+        plants: Array.isArray(script.plants) ? script.plants : [],
+        probes: Array.isArray(script.probes) ? script.probes : [],
+      };
+    });
+  }
+
+  if (Array.isArray(parsed)) {
+    return parsed.map((entry, idx) => {
+      if (!entry || typeof entry !== 'object' || !entry.card || typeof entry.card !== 'object') {
+        throw new Error(`Persona case at index ${idx} must include a "card" object.`);
+      }
+      return {
+        id: String(entry.id || `persona-${idx}`),
+        type: String(entry.type || entry.kind || entry.card.kind || 'persona'),
+        card: entry.card,
+        userName: typeof entry.userName === 'string' ? entry.userName : '',
+        dry: Boolean(entry.dry),
+        history: Array.isArray(entry.history) ? entry.history : [],
+        sessionBreaks: Array.isArray(entry.sessionBreaks) ? entry.sessionBreaks : [],
+        sessionDates: Array.isArray(entry.sessionDates) ? entry.sessionDates : [],
+        turns: Array.isArray(entry.turns) ? entry.turns.map((t) => String(t ?? '')) : [],
+        plants: Array.isArray(entry.plants) ? entry.plants : [],
+        probes: Array.isArray(entry.probes) ? entry.probes : [],
+      };
+    });
+  }
+
+  throw new Error(
+    'Persona dataset must be a persona-pack/1 JSON object ({ cards, scripts }) or a JSON array of persona cases.',
+  );
+}
+
+/**
+ * Load persona benchmark cases from disk, applying `--ids-file` (preserving order and
+ * failing fast on missing IDs) and `--limit`.
+ */
+export async function loadPersonaPackCases(datasetPath, { idsFile = null, limit = null } = {}) {
+  const raw = await fs.readFile(datasetPath, 'utf8');
+  const parsed = JSON.parse(raw);
+  let cases = normalizePersonaCases(parsed);
+
+  if (idsFile) {
+    const ids = await loadIdsFile(idsFile);
+    const byId = new Map(cases.map((c) => [c.id, c]));
+    const missing = ids.filter((id) => !byId.has(id));
+    if (missing.length > 0) {
+      throw new Error(
+        `--ids-file: ${missing.length} persona script id(s) not found in dataset: ${missing.slice(0, 5).join(', ')}`,
       );
     }
     cases = ids.map((id) => byId.get(id));
@@ -829,6 +936,7 @@ export function aggregateVendorRun({
   completedAt,
   bootstrapResamples = DEFAULT_BOOTSTRAP_RESAMPLES,
   runStatus = 'complete',
+  benchmarkId = BENCHMARK_ID,
 }) {
   const totalCases = cases.length;
   const errorCases = cases.filter((c) => Boolean(c.error)).length;
@@ -931,7 +1039,7 @@ export function aggregateVendorRun({
     : null;
 
   return {
-    benchmarkId: BENCHMARK_ID,
+    benchmarkId,
     benchmarkVersion: BENCHMARK_VERSION,
     vendor,
     vendorSource,

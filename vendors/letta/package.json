@@ -1,0 +1,17 @@
+{
+  "name": "agentos-bench-vendor-letta",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Fair, reproducible LongMemEval-S and persona benchmark vendor reproduction adapter for Letta (@letta-ai/letta-client).",
+  "type": "module",
+  "scripts": {
+    "run": "node ./run-letta.mjs"
+  },
+  "dependencies": {
+    "@letta-ai/letta-client": "^1.12.1",
+    "openai": "^4.77.0"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

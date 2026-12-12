@@ -1,7 +1,7 @@
 /**
  * @file vendorAdapters.contract.spec.ts
- * @description Offline contract tests for the Mem0, Mastra, and Zep/Graphiti
- * LongMemEval-S vendor reproduction adapters.
+ * @description Offline contract tests for the Mem0, Mastra, Zep/Graphiti,
+ * ElizaOS, and Letta vendor reproduction adapters.
  *
  * Verifies adapter manifests, dependency isolation from root `package.json`,
  * README documentation & maintainer PR invitation, shared CLI flags, pricing
@@ -40,6 +40,10 @@ import * as harness from '../vendors/_shared/harness.mjs';
 import * as mem0Adapter from '../vendors/mem0/run-mem0.mjs';
 // @ts-expect-error — plain ESM module outside tsconfig rootDir
 import * as mastraAdapter from '../vendors/mastra/run-mastra.mjs';
+// @ts-expect-error — plain ESM module outside tsconfig rootDir
+import * as elizaAdapter from '../vendors/elizaos/run-elizaos.mjs';
+// @ts-expect-error — plain ESM module outside tsconfig rootDir
+import * as lettaAdapter from '../vendors/letta/run-letta.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -60,13 +64,21 @@ describe('Vendor reproduction adapters — manifests, isolation, and READMEs', (
       ...Object.keys(rootPkg.optionalDependencies ?? {}),
     ]);
 
-    for (const forbidden of ['mem0ai', '@mastra/core', '@mastra/memory', '@mastra/libsql', 'graphiti-core']) {
+    for (const forbidden of [
+      'mem0ai',
+      '@mastra/core',
+      '@mastra/memory',
+      '@mastra/libsql',
+      'graphiti-core',
+      '@elizaos/core',
+      '@letta-ai/letta-client',
+    ]) {
       expect(allRootDeps.has(forbidden)).toBe(false);
     }
   });
 
-  it('ships isolated manifests, entrypoints, and READMEs for Mem0, Mastra, and Zep/Graphiti', async () => {
-    expect(VENDOR_ADAPTERS.map((a) => a.id)).toEqual(['mem0', 'mastra', 'zep-graphiti']);
+  it('ships isolated manifests, entrypoints, and READMEs for Mem0, Mastra, Zep/Graphiti, ElizaOS, and Letta', async () => {
+    expect(VENDOR_ADAPTERS.map((a) => a.id)).toEqual(['mem0', 'mastra', 'zep-graphiti', 'elizaos', 'letta']);
 
     for (const adapter of VENDOR_ADAPTERS) {
       const manifestRaw = await readRepoFile(adapter.manifest);
@@ -125,14 +137,20 @@ describe('Vendor reproduction adapters — manifests, isolation, and READMEs', (
     }
   });
 
-  it('documents all three new adapters in vendors/README.md and root README.md', async () => {
+  it('documents all five vendor adapters in vendors/README.md and root README.md', async () => {
     const vendorsReadme = await readRepoFile('vendors/README.md');
     const rootReadme = await readRepoFile('README.md');
 
-    for (const dir of ['vendors/mem0/', 'vendors/mastra/', 'vendors/zep-graphiti/']) {
+    for (const dir of [
+      'vendors/mem0/',
+      'vendors/mastra/',
+      'vendors/zep-graphiti/',
+      'vendors/elizaos/',
+      'vendors/letta/',
+    ]) {
       expect(rootReadme).toContain(dir);
     }
-    for (const label of ['mem0', 'mastra', 'zep-graphiti']) {
+    for (const label of ['mem0', 'mastra', 'zep-graphiti', 'elizaos', 'letta']) {
       expect(vendorsReadme).toContain(label);
     }
     expect(vendorsReadme).toContain('claude-sonnet-5-5');
@@ -760,5 +778,471 @@ print("PYTHON_CONTRACT_OK")
     expect(errs.some((e) => e.includes('cases[0].score'))).toBe(true);
     expect(errs.some((e) => e.includes('cases[0].question'))).toBe(true);
     expect(errs.some((e) => e.includes('byType["multi-session"]'))).toBe(true);
+  });
+});
+
+describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cleanup, and persona modes', () => {
+  it('enforces ElizaOS manifest, CLI flags, isolated room scopes, Character mapping, cosine vector store, and cleanup', async () => {
+    const elizaPkg = JSON.parse(await readRepoFile('vendors/elizaos/package.json')) as {
+      private?: boolean;
+      type?: string;
+      engines?: { node?: string };
+      dependencies?: Record<string, string>;
+    };
+    expect(elizaPkg.private).toBe(true);
+    expect(elizaPkg.type).toBe('module');
+    expect(elizaPkg.engines?.node).toBe('>=22.13.0');
+    expect(elizaPkg.dependencies?.['@elizaos/core']).toBeTruthy();
+    expect(elizaPkg.dependencies?.openai).toBeTruthy();
+
+    const elizaReadme = await readRepoFile('vendors/elizaos/README.md');
+    expect(elizaReadme).toContain('--benchmark persona');
+    expect(elizaReadme).toContain('longmemeval-s');
+    expect(elizaReadme).toContain('OPENAI_API_KEY');
+    expect(elizaReadme.toLowerCase()).toMatch(/maintainer.*pull request|pull request.*maintainer|upstream maintainers/);
+
+    // CLI flag parsing + fail-fast benchmark / table validators
+    const parsed = harness.parseVendorArgs(
+      [
+        '--dataset',
+        '/tmp/pack.json',
+        '--output',
+        '/tmp/out.json',
+        '--benchmark',
+        'persona',
+        '--memory-table',
+        'knowledge',
+        '--match-threshold',
+        '0.25',
+      ],
+      { benchmark: 'longmemeval-s', memoryTable: 'messages', matchThreshold: 0 },
+    );
+    expect(parsed.benchmark).toBe('persona');
+    expect(parsed.memoryTable).toBe('knowledge');
+    expect(parsed.matchThreshold).toBe(0.25);
+
+    expect(() => elizaAdapter.validateElizaBenchmark('longmemeval-s')).not.toThrow();
+    expect(() => elizaAdapter.validateElizaBenchmark('persona')).not.toThrow();
+    expect(() => elizaAdapter.validateElizaBenchmark('unsupported-mode')).toThrow(/Unsupported --benchmark/);
+    expect(() => elizaAdapter.validateElizaMemoryTable('messages')).not.toThrow();
+    expect(() => elizaAdapter.validateElizaMemoryTable('bogus')).toThrow(/Unsupported --memory-table/);
+
+    // Per-case isolated UUID scopes never collide across cases or runs
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const scopeA = elizaAdapter.buildCaseScope({ runNonce: 'run1', caseIdx: 0, caseId: 'q1' });
+    const scopeB = elizaAdapter.buildCaseScope({ runNonce: 'run1', caseIdx: 1, caseId: 'q2' });
+    expect(scopeA.agentId).toMatch(uuidRe);
+    expect(scopeA.roomId).toMatch(uuidRe);
+    expect(scopeA.roomId).not.toBe(scopeB.roomId);
+    expect(scopeA.agentId).not.toBe(scopeB.agentId);
+
+    // Persona card maps cleanly onto ElizaOS Character (bio / lore / knowledge / style)
+    const sampleCard = {
+      id: 'card-mira',
+      kind: 'companion',
+      role: 'Archivist',
+      name: 'Mira Vance',
+      systemText: 'You are Mira Vance, an archivist in Lisbon.',
+      facts: [
+        { id: 'f1', text: 'You restore 19th-century maritime maps.' },
+        { id: 'f2', text: 'You brew oolong tea every afternoon.' },
+      ],
+      styleRules: [
+        { id: 's1', pattern: '!', expect: 'absent', description: 'Avoid exclamation marks.' },
+      ],
+    };
+    const character = elizaAdapter.mapPersonaCardToElizaCharacter(sampleCard, {
+      reader: 'gpt-6.2-sol',
+      embedder: 'text-embedding-3-small',
+    });
+    expect(character.name).toBe('Mira Vance');
+    expect(character.username).toBe('card-mira');
+    expect(character.bio).toContain('You are Mira Vance, an archivist in Lisbon.');
+    expect(character.lore).toEqual([
+      'You restore 19th-century maritime maps.',
+      'You brew oolong tea every afternoon.',
+    ]);
+    expect(character.knowledge).toEqual(character.lore);
+    expect(character.style.all.some((s: string) => s.includes('Avoid exclamation marks'))).toBe(true);
+
+    const personaSysPrompt = elizaAdapter.buildElizaPersonaSystemPrompt(
+      character,
+      [{ content: '[2025/04/01] user: My dog is named Pip.', score: 0.91 }],
+      { sessionDate: '2025/04/03' },
+    );
+    expect(personaSysPrompt).toContain('Mira Vance');
+    expect(personaSysPrompt).toContain('maritime maps');
+    expect(personaSysPrompt).toContain('My dog is named Pip.');
+
+    // Session formatting preserves system/tool/user/assistant roles and dates
+    const session = {
+      sessionId: 's1',
+      date: '2023/05/01',
+      turns: [
+        { role: 'system', content: 'Location is Lisbon' },
+        { role: 'tool', content: 'lookup: Flight TP204' },
+        { role: 'user', content: 'Book my flight.' },
+        { role: 'assistant', content: 'Booked TP204.' },
+      ],
+    };
+    const memories = elizaAdapter.formatElizaSessionMemories({
+      session,
+      caseSlug: scopeA.caseSlug,
+      sessionIdx: 0,
+      agentId: scopeA.agentId,
+      roomId: scopeA.roomId,
+      userEntityId: scopeA.userEntityId,
+      assistantEntityId: scopeA.assistantEntityId,
+    });
+    expect(memories).toHaveLength(4);
+    expect(memories[0].content.text).toBe('[2023/05/01] system: Location is Lisbon');
+    expect(memories[1].content.text).toBe('[2023/05/01] tool: lookup: Flight TP204');
+    expect(memories[3].entityId).toBe(scopeA.assistantEntityId);
+
+    // In-memory vector adapter isolates rooms, ranks by cosine similarity, and cleans up
+    const db = elizaAdapter.createInMemoryVectorDatabaseAdapter();
+    await db.createMemory({ ...memories[0], embedding: [1, 0, 0] }, 'messages', false);
+    await db.createMemory({ ...memories[1], embedding: [0, 1, 0] }, 'messages', false);
+    await db.createMemory(
+      {
+        id: elizaAdapter.deterministicUuid('other-room-mem'),
+        agentId: scopeB.agentId,
+        entityId: scopeB.userEntityId,
+        roomId: scopeB.roomId,
+        content: { text: '[2023/05/01] user: Secret from other room' },
+        embedding: [1, 0, 0],
+      },
+      'messages',
+      false,
+    );
+
+    const hits = await db.searchMemories({
+      tableName: 'messages',
+      roomId: scopeA.roomId,
+      agentId: scopeA.agentId,
+      embedding: [1, 0, 0],
+      count: 5,
+      match_threshold: 0.5,
+    });
+    expect(hits).toHaveLength(1);
+    expect(hits[0].content.text).toContain('Location is Lisbon');
+
+    const normalized = elizaAdapter.normalizeElizaMemories([
+      {
+        content: { text: '[Atlas] shipped Tuesday', metadata: { sessionDate: '2023/05/01' } },
+        similarity: 0.88,
+        createdAt: Date.parse('2026-12-12T00:00:00Z'),
+      },
+      {
+        content: { text: '[2023/05/01] Already dated', metadata: { sessionDate: '2023/05/01' } },
+        similarity: 0.77,
+      },
+      {
+        content: { text: 'Undated memory' },
+        similarity: 0.5,
+        createdAt: Date.parse('2026-12-12T00:00:00Z'),
+      },
+    ]);
+    expect(normalized[0].content).toBe('[2023/05/01] [Atlas] shipped Tuesday');
+    expect(normalized[1].content).toBe('[2023/05/01] Already dated');
+    expect(normalized[2].content).toBe('Undated memory');
+
+    // Cleanup retries once on transient stop() failure and deletes room memories
+    let stopCalls = 0;
+    const flakyRuntime = {
+      async stop() {
+        stopCalls += 1;
+        if (stopCalls === 1) throw new Error('transient stop error');
+      },
+    };
+    const cleanupOk = await elizaAdapter.cleanupElizaRuntimeWithRetry(
+      flakyRuntime,
+      db,
+      scopeA.roomId,
+      ['messages'],
+      { retryDelayMs: 0 },
+    );
+    expect(cleanupOk).toEqual({ status: 'ok' });
+    expect(stopCalls).toBe(2);
+    expect(await db.countMemories(scopeA.roomId, false, 'messages')).toBe(0);
+
+    // Shared persona-pack loader + exactCallbackHit
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-bench-persona-pack-'));
+    try {
+      const packPath = path.join(tmpDir, 'pack.json');
+      const idsPath = path.join(tmpDir, 'ids.json');
+      await fs.writeFile(
+        packPath,
+        JSON.stringify({
+          version: 'persona-pack/1',
+          cards: [sampleCard],
+          scripts: [
+            {
+              id: 'script-1',
+              cardId: 'card-mira',
+              kind: 'talk',
+              userName: 'Sam',
+              history: [{ sessionId: 'h1', date: '2025/04/01', exchanges: [{ user: 'Hi', character: 'Hello' }] }],
+              sessionBreaks: [2],
+              sessionDates: ['2025/04/02', '2025/04/05'],
+              turns: ['My bike is cobalt blue.', 'What color is my bike?'],
+              plants: [{ id: 'U1', turn: 1, fact: 'cobalt blue' }],
+              probes: [{ kind: 'callback', turn: 2, source: 'U1', span: 'across-live', gold: 'cobalt blue', cue: 'lexical' }],
+            },
+          ],
+        }),
+      );
+      await fs.writeFile(idsPath, '["script-1"]');
+      const loaded = await harness.loadPersonaPackCases(packPath, { idsFile: idsPath });
+      expect(loaded).toHaveLength(1);
+      expect(loaded[0].card.name).toBe('Mira Vance');
+      expect(harness.exactCallbackHit('Your bike is Cobalt Blue, right?', 'cobalt blue')).toBe(true);
+      expect(harness.exactCallbackHit('Your bike is red.', 'cobalt blue')).toBe(false);
+
+      const badIdsPath = path.join(tmpDir, 'bad-ids.json');
+      await fs.writeFile(badIdsPath, '["missing-script"]');
+      await expect(harness.loadPersonaPackCases(packPath, { idsFile: badIdsPath })).rejects.toThrow(
+        /not found in dataset/,
+      );
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces Letta manifest, loopback Docker README, connection resolver, Core/Archival memory, retry cleanup, and output contract', async () => {
+    const lettaPkg = JSON.parse(await readRepoFile('vendors/letta/package.json')) as {
+      private?: boolean;
+      type?: string;
+      engines?: { node?: string };
+      dependencies?: Record<string, string>;
+    };
+    expect(lettaPkg.private).toBe(true);
+    expect(lettaPkg.type).toBe('module');
+    expect(lettaPkg.engines?.node).toBe('>=22.13.0');
+    expect(lettaPkg.dependencies?.['@letta-ai/letta-client']).toBeTruthy();
+    expect(lettaPkg.dependencies?.openai).toBeTruthy();
+
+    const lettaReadme = await readRepoFile('vendors/letta/README.md');
+    expect(lettaReadme).toContain('127.0.0.1:8283:8283');
+    expect(lettaReadme).toContain('LETTA_BASE_URL');
+    expect(lettaReadme).toContain('LETTA_API_KEY');
+    expect(lettaReadme).toContain('--benchmark persona');
+    expect(lettaReadme).toContain('--mode cloud');
+    expect(lettaReadme).not.toMatch(/LETTA_SERVER_PASSWORD=\S+/);
+    expect(lettaReadme.toLowerCase()).toMatch(/maintainer.*pull request|pull request.*maintainer|upstream maintainers/);
+
+    // CLI args & validators
+    const parsed = harness.parseVendorArgs(
+      [
+        '--dataset',
+        '/tmp/lme.json',
+        '--output',
+        '/tmp/letta.json',
+        '--benchmark',
+        'persona',
+        '--mode',
+        'cloud',
+        '--agent-model',
+        'openai/gpt-6.2-sol',
+        '--keep-remote',
+      ],
+      { benchmark: 'longmemeval-s', mode: 'auto', agentModel: 'openai/gpt-4o-mini', keepRemote: false },
+    );
+    expect(parsed.benchmark).toBe('persona');
+    expect(parsed.mode).toBe('cloud');
+    expect(parsed.agentModel).toBe('openai/gpt-6.2-sol');
+    expect(parsed.keepRemote).toBe(true);
+
+    expect(() => lettaAdapter.validateLettaBenchmark('bad-bench')).toThrow(/Unsupported --benchmark/);
+    expect(() => lettaAdapter.validateLettaMode('bad-mode')).toThrow(/--mode must be one of/);
+
+    // Connection resolver: local loopback default, cloud auto-detect, missing cloud key fail-fast
+    expect(lettaAdapter.resolveLettaConnection({ mode: 'auto', baseUrlEnv: '', apiKeyEnv: '' })).toEqual({
+      resolvedMode: 'local',
+      baseURL: 'http://127.0.0.1:8283',
+      apiKey: null,
+    });
+    expect(
+      lettaAdapter.resolveLettaConnection({ mode: 'auto', baseUrlEnv: '', apiKeyEnv: 'test-letta-token' }),
+    ).toEqual({
+      resolvedMode: 'cloud',
+      baseURL: 'https://api.letta.com',
+      apiKey: 'test-letta-token',
+    });
+    expect(
+      lettaAdapter.resolveLettaConnection({
+        mode: 'local',
+        baseUrlEnv: 'http://127.0.0.1:8283/',
+        apiKeyEnv: '',
+      }),
+    ).toEqual({
+      resolvedMode: 'local',
+      baseURL: 'http://127.0.0.1:8283',
+      apiKey: null,
+    });
+    expect(() =>
+      lettaAdapter.resolveLettaConnection({ mode: 'cloud', baseUrlEnv: '', apiKeyEnv: '' }),
+    ).toThrow(/LETTA_API_KEY/);
+
+    // Core Memory blocks (`persona` + `human`) for both benchmarks
+    const lmeBlocks = lettaAdapter.buildLettaMemoryBlocks({ benchmark: 'longmemeval-s' });
+    expect(lmeBlocks.map((b: { label: string }) => b.label)).toEqual(['persona', 'human']);
+
+    const personaBlocks = lettaAdapter.buildLettaMemoryBlocks({
+      benchmark: 'persona',
+      userName: 'Jordan',
+      card: {
+        name: 'Kestrel',
+        systemText: 'You are Kestrel, a mountain guide.',
+        facts: [{ id: 'f1', text: 'You climbed Rainier in 2019.' }],
+        styleRules: [{ id: 'r1', description: 'Keep sentences direct.' }],
+      },
+    });
+    expect(personaBlocks[0].label).toBe('persona');
+    expect(personaBlocks[0].value).toContain('mountain guide');
+    expect(personaBlocks[0].value).toContain('climbed Rainier in 2019');
+    expect(personaBlocks[0].value).toContain('Keep sentences direct.');
+    expect(personaBlocks[1].label).toBe('human');
+    expect(personaBlocks[1].value).toContain('Jordan');
+
+    // Archival Memory passage formatting preserves system/tool roles & dates
+    const passages = lettaAdapter.formatSessionPassages({
+      sessionId: 'sess-42',
+      date: '2023/05/01',
+      turns: [
+        { role: 'system', content: 'Timezone is CET' },
+        { role: 'tool', content: 'weather: 18C' },
+        { role: 'user', content: 'Packing a light jacket.' },
+      ],
+    });
+    expect(passages).toHaveLength(3);
+    expect(passages[0].text).toBe('[2023/05/01] system: Timezone is CET');
+    expect(passages[1].text).toBe('[2023/05/01] tool: weather: 18C');
+    expect(passages[0].tags).toContain('date:2023/05/01');
+
+    // Passage normalization handles both { results } and plain arrays without created_at leakage
+    const normPassages = lettaAdapter.normalizeLettaPassages({
+      results: [
+        { text: 'user: Moved to Kyoto', score: 0.93, tags: ['date:2023/05/01'], created_at: '2026-12-12T00:00:00Z' },
+        { text: '[2023/05/01] user: Already dated', score: 0.81, tags: ['date:2023/05/01'] },
+        { text: 'Undated passage', score: 0.6, created_at: '2026-12-12T00:00:00Z' },
+      ],
+    });
+    expect(normPassages[0].content).toBe('[2023/05/01] user: Moved to Kyoto');
+    expect(normPassages[1].content).toBe('[2023/05/01] user: Already dated');
+    expect(normPassages[2].content).toBe('Undated passage');
+
+    // Agent deletion helper: ok, transient retry recovery, and persistent failure
+    const deletedIds: string[] = [];
+    const okClient = {
+      agents: {
+        async delete(id: string) {
+          deletedIds.push(id);
+        },
+      },
+    };
+    expect(await lettaAdapter.deleteLettaAgentWithRetry(okClient, 'agent-1', { retryDelayMs: 0 })).toEqual({
+      status: 'ok',
+    });
+    expect(deletedIds).toEqual(['agent-1']);
+
+    let flakyCalls = 0;
+    const flakyClient = {
+      agents: {
+        async delete() {
+          flakyCalls += 1;
+          if (flakyCalls === 1) throw new Error('temporary 502');
+        },
+      },
+    };
+    expect(await lettaAdapter.deleteLettaAgentWithRetry(flakyClient, 'agent-2', { retryDelayMs: 0 })).toEqual({
+      status: 'ok',
+    });
+    expect(flakyCalls).toBe(2);
+
+    const brokenClient = {
+      agents: {
+        async delete() {
+          throw new Error('server 503');
+        },
+      },
+    };
+    expect(await lettaAdapter.deleteLettaAgentWithRetry(brokenClient, 'agent-3', { retryDelayMs: 0 })).toEqual({
+      status: 'failed',
+      error: 'server 503',
+    });
+
+    // Validate ElizaOS and Letta run outputs against shared vendor contract & compareRuns
+    for (const [vendor, vendorSource] of [
+      ['elizaos', 'https://github.com/elizaOS/eliza'],
+      ['letta', 'https://github.com/letta-ai/letta'],
+    ] as const) {
+      const gradedRun = harness.aggregateVendorRun({
+        vendor,
+        vendorSource,
+        config: { reader: 'gpt-6.2-sol', embedder: 'text-embedding-3-small', judge: 'gpt-6.2-sol' },
+        startedAt: '2026-12-12T00:00:00.000Z',
+        completedAt: '2026-12-12T00:01:00.000Z',
+        bootstrapResamples: 100,
+        cases: [
+          {
+            caseId: 'c1',
+            type: 'single-session-user',
+            question: 'Where did I move?',
+            expected: 'Kyoto',
+            actualOutput: 'Answer: Kyoto',
+            score: 1,
+            passed: true,
+            graded: true,
+            latencyMs: 750,
+            ingestLatencyMs: 500,
+            queryLatencyMs: 250,
+            tokensIn: 300,
+            tokensOut: 20,
+            usd: 0.0008,
+            judgeUsd: 0.0001,
+            judgeTokens: 60,
+            tokens: { readerIn: 300, readerOut: 20, vendorChatIn: 0, vendorChatOut: 0, embeddingIn: 500 },
+            metadata: { caseType: 'single-session-user', cleanupStatus: 'ok' },
+          },
+        ],
+      });
+      expect(validateVendorRunOutput(gradedRun)).toEqual([]);
+      expect(asBenchResult(gradedRun).passedCases).toBe(1);
+
+      const ungradedPersonaRun = harness.aggregateVendorRun({
+        vendor,
+        vendorSource,
+        benchmarkId: 'persona',
+        config: { benchmark: 'persona', reader: 'gpt-6.2-sol', skipJudge: true, judge: null },
+        startedAt: '2026-12-12T00:00:00.000Z',
+        completedAt: '2026-12-12T00:01:00.000Z',
+        cases: [
+          {
+            caseId: 'script-1',
+            type: 'talk',
+            question: 'T2 (across-live): What color is my bike?',
+            expected: 'T2=cobalt blue',
+            actualOutput: 'T2: Cobalt blue.',
+            score: null,
+            passed: null,
+            graded: false,
+            latencyMs: 1200,
+            ingestLatencyMs: 400,
+            queryLatencyMs: 800,
+            tokensIn: 450,
+            tokensOut: 60,
+            usd: 0.0015,
+            judgeUsd: 0,
+            judgeTokens: 0,
+            metadata: { caseType: 'talk', cleanupStatus: 'ok' },
+          },
+        ],
+      });
+      expect(ungradedPersonaRun.benchmarkId).toBe('persona');
+      expect(ungradedPersonaRun.gradingStatus).toBe('ungraded');
+      expect(validateVendorRunOutput(ungradedPersonaRun)).toEqual([]);
+      expect(() => asBenchResult(ungradedPersonaRun)).toThrow(/gradingStatus/);
+    }
   });
 });

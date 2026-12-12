@@ -3,7 +3,7 @@
  * @description Shared CLI, manifest, and run-JSON contract for external vendor
  * reproduction adapters under `vendors/`.
  *
- * Ensures every vendor adapter (Mem0, Mastra, Zep/Graphiti, and future additions)
+ * Ensures every vendor adapter (Mem0, Mastra, Zep/Graphiti, ElizaOS, Letta, and future additions)
  * exposes identical CLI flags, reads `--ids-file` identically, and emits run JSON
  * directly consumable by {@link compareRuns} and cross-grading scripts.
  *
@@ -33,7 +33,7 @@ export const REQUIRED_VENDOR_CLI_FLAGS = [
 
 /** Static manifest descriptor for a vendor reproduction adapter. */
 export interface VendorAdapterDescriptor {
-  id: 'mem0' | 'mastra' | 'zep-graphiti';
+  id: 'mem0' | 'mastra' | 'zep-graphiti' | 'elizaos' | 'letta';
   dir: string;
   runtime: 'node' | 'python';
   entrypoint: string;
@@ -44,7 +44,7 @@ export interface VendorAdapterDescriptor {
   optionalEnvVars: readonly string[];
 }
 
-/** Canonical registry of the three vendor reproduction adapters. */
+/** Canonical registry of the vendor reproduction adapters. */
 export const VENDOR_ADAPTERS: readonly VendorAdapterDescriptor[] = [
   {
     id: 'mem0',
@@ -78,6 +78,28 @@ export const VENDOR_ADAPTERS: readonly VendorAdapterDescriptor[] = [
     requiredPackages: ['graphiti-core', 'openai'],
     requiredEnvVars: ['OPENAI_API_KEY'],
     optionalEnvVars: ['NEO4J_URI', 'NEO4J_USER', 'NEO4J_PASSWORD', 'FALKORDB_HOST', 'FALKORDB_PORT'],
+  },
+  {
+    id: 'elizaos',
+    dir: 'vendors/elizaos',
+    runtime: 'node',
+    entrypoint: 'vendors/elizaos/run-elizaos.mjs',
+    manifest: 'vendors/elizaos/package.json',
+    readme: 'vendors/elizaos/README.md',
+    requiredPackages: ['@elizaos/core', 'openai'],
+    requiredEnvVars: ['OPENAI_API_KEY'],
+    optionalEnvVars: [],
+  },
+  {
+    id: 'letta',
+    dir: 'vendors/letta',
+    runtime: 'node',
+    entrypoint: 'vendors/letta/run-letta.mjs',
+    manifest: 'vendors/letta/package.json',
+    readme: 'vendors/letta/README.md',
+    requiredPackages: ['@letta-ai/letta-client', 'openai'],
+    requiredEnvVars: ['OPENAI_API_KEY'],
+    optionalEnvVars: ['LETTA_BASE_URL', 'LETTA_API_KEY'],
   },
 ] as const;
 
