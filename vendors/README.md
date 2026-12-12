@@ -9,7 +9,7 @@ Each adapter lives in its own directory with an isolated `package.json` or `requ
 | Vendor | Directory | Runtime | Memory APIs | Upstream Repo |
 | --- | --- | --- | --- | --- |
 | **Mem0** | [`vendors/mem0/`](./mem0/) | Node (`mem0ai`) | `Memory` (`mem0ai/oss`) or `MemoryClient` (`MEM0_API_KEY`) | [mem0ai/mem0](https://github.com/mem0ai/mem0) |
-| **Mastra** | [`vendors/mastra/`](./mastra/) | Node (`@mastra/memory` + `@mastra/libsql`) | `Memory` + `LibSQLStore` + `LibSQLVector` (`semanticRecall` / `observationalMemory`) | [mastra-ai/mastra](https://github.com/mastra-ai/mastra) |
+| **Mastra** | [`vendors/mastra/`](./mastra/) | Node >=22.13 (`@mastra/memory` + `@mastra/libsql`) | `Memory` + `LibSQLStore` + `LibSQLVector` (`semanticRecall`) | [mastra-ai/mastra](https://github.com/mastra-ai/mastra) |
 | **Zep / Graphiti** | [`vendors/zep-graphiti/`](./zep-graphiti/) | Python (`graphiti-core`) | `Graphiti.add_episode()` + `Graphiti.search()` (Neo4j or FalkorDB) | [getzep/graphiti](https://github.com/getzep/graphiti) |
 | **EmergenceMem Simple Fast** | [`vendors/emergence-simple-fast/`](./emergence-simple-fast/) | Python (`sentence-transformers`) | Upstream `emergence_simple_fast` 2-call reader | [EmergenceAI/emergence_simple_fast](https://github.com/EmergenceAI/emergence_simple_fast) |
 
@@ -33,6 +33,8 @@ export OPENAI_API_KEY=sk-...
 
 # 1. AgentOS baseline on a shared --case-ids slice
 pnpm bench run longmemeval-s \
+  --memory full-cognitive \
+  --replay ingest \
   --reader gpt-6.2-sol \
   --embedder-model text-embedding-3-small \
   --judge-model gpt-6.2-sol \
@@ -44,7 +46,7 @@ pnpm bench run longmemeval-s \
   --ids-file ../../data/longmemeval/ids.json \
   --output ../../results/runs/head2head--mem0.json)
 
-# 3. Mastra (LibSQL semanticRecall; pass --mode observational-memory for OM)
+# 3. Mastra (LibSQL semanticRecall; requires Node >= 22.13.0)
 (cd vendors/mastra && npm install && node run-mastra.mjs \
   --dataset ../../data/longmemeval/longmemeval_s.json \
   --ids-file ../../data/longmemeval/ids.json \
@@ -62,7 +64,7 @@ pnpm bench compare results/runs/<agentos-run>.json results/runs/head2head--mem0.
 
 ### Cross-Grading with a Second Judge (`claude-sonnet-5-5`)
 
-Pass `--skip-judge` on each vendor run (or re-read any completed run JSON) to grade identical cached `cases[].actualOutput` answers under an independent judge model such as `claude-sonnet-5-5` without re-ingesting haystacks or re-running vendor retrieval.
+Pass `--skip-judge` on each vendor run (or re-read any completed run JSON) to grade identical cached `cases[].actualOutput` answers under an independent judge model such as `claude-sonnet-5-5` without re-ingesting haystacks or re-running vendor retrieval. Answer-only runs emit `gradingStatus: "ungraded"` with `null` headline grades and are rejected by `pnpm bench compare` until graded so ungraded runs can never be misread as 0% regressions. Every run artifact also records resolved vendor package versions in `config.sdkVersions`, end-to-end case latency in `latencyMs` (with separate `ingestLatencyMs` and `queryLatencyMs`), and total OpenAI spend including inline judging in `totalUsd`.
 
 ## Invitation to Upstream Maintainers
 

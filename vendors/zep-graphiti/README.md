@@ -9,7 +9,7 @@ This adapter uses Graphiti's documented bi-temporal knowledge-graph APIs (`add_e
 - **Per-case graph isolation**: every case receives a unique `group_id`, so entity nodes and temporal facts never bleed across cases.
 - **Bi-temporal episode fidelity**: every LongMemEval session is ingested as an `EpisodeType.message` episode with its parsed UTC `reference_time`, preserving Graphiti's `valid_at` / `invalid_at` edge supersession tracking on `temporal-reasoning` and `knowledge-update` cases.
 - **Shared reader and judge**: retrieved `EntityEdge` facts (with their `valid_at` / `invalid_at` timestamps) are passed to the same v11 dataset-agnostic reader prompt (`src/benchmarks/longmemeval/LongMemEvalS.ts`) and graded with the same verbatim LongMemEval upstream judge rubric (`src/judges/rubrics/longmemeval.ts`).
-- **Transparent cost and latency**: ingest latency (`ingestLatencyMs`) and query latency (`queryLatencyMs`) are reported separately. OpenAI token usage spent by Graphiti's extraction LLM and embedder is instrumented directly on Graphiti's `AsyncOpenAI` client and priced with `agentos-bench`'s exact pricing table (`src/core/CostTracker.ts`).
+- **Transparent cost and latency**: end-to-end case latency (`latencyMs`) matches AgentOS's full-cognitive timer while ingest latency (`ingestLatencyMs`) and query latency (`queryLatencyMs`) are also reported separately. OpenAI token usage spent by Graphiti's extraction LLM and embedder is instrumented directly on Graphiti's `AsyncOpenAI` client and priced with `agentos-bench`'s exact pricing table (`src/core/CostTracker.ts`), with installed SDK versions recorded in `config.sdkVersions`.
 
 **Upstream maintainers welcome:** If you maintain Zep or Graphiti and believe a different `search_config` recipe (for example `COMBINED_HYBRID_SEARCH_CROSS_ENCODER`, custom node search, `num_results`, or extraction model) represents Graphiti more accurately on LongMemEval-S, please open a pull request updating this directory.
 
@@ -26,20 +26,23 @@ pip install -r requirements.txt
 # pip install "graphiti-core[falkordb]"
 ```
 
-Start a local graph database (Neo4j or FalkorDB):
+Start a local graph database (Neo4j or FalkorDB), bound strictly to loopback (`127.0.0.1`) so the ingested conversation graph is never exposed on the LAN:
 
 ```bash
-# Option A: Neo4j
+# Option A: Neo4j (supply your own local password via NEO4J_PASSWORD)
+export NEO4J_PASSWORD="<your-local-neo4j-password>"
 docker run -d --name graphiti-neo4j \
-  -p 7474:7474 -p 7687:7687 \
-  -e NEO4J_AUTH=neo4j/change-me-local \
+  -p 127.0.0.1:7474:7474 -p 127.0.0.1:7687:7687 \
+  -e "NEO4J_AUTH=neo4j/${NEO4J_PASSWORD}" \
   neo4j:5.26
 
-# Option B: FalkorDB
+# Option B: FalkorDB (bound to loopback; configure --requirepass / FALKORDB_PASSWORD for any non-local host)
 docker run -d --name graphiti-falkordb \
-  -p 6379:6379 \
+  -p 127.0.0.1:6379:6379 \
   falkordb/falkordb:latest
 ```
+
+For any non-local or shared host, always enable database authentication (strong `NEO4J_PASSWORD` or FalkorDB `requirepass` + `FALKORDB_PASSWORD`), TLS, and network firewalling.
 
 ## Environment Variables
 
@@ -77,9 +80,9 @@ Never hardcode credentials in source files or commit `.env` files.
 
 ```bash
 export OPENAI_API_KEY=sk-...
-export NEO4J_URI=bolt://localhost:7687
+export NEO4J_URI=bolt://127.0.0.1:7687
 export NEO4J_USER=neo4j
-export NEO4J_PASSWORD=change-me-local
+export NEO4J_PASSWORD="<your-local-neo4j-password>"
 
 python run_graphiti.py \
   --dataset ../../data/longmemeval/longmemeval_s.json \

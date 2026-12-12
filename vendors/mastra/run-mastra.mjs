@@ -8,20 +8,24 @@
  * pricing + run JSON output shape.
  *
  * Modes:
- *   - `semantic-recall` (default): Mastra's resource-scoped `semanticRecall` over
- *     LibSQLVector with OpenAI embeddings (`--embedder`, default `text-embedding-3-small`).
- *   - `observational-memory`: enables Mastra's native `observationalMemory` option
- *     with `--observer-model` (default `gpt-6-luna`).
+ *   - `semantic-recall` (default and currently supported): Mastra's resource-scoped
+ *     `semanticRecall` over LibSQLVector with OpenAI embeddings (`--embedder`, default
+ *     `text-embedding-3-small`).
+ *   - `observational-memory` (not yet implemented in this direct-Memory adapter):
+ *     Mastra's Observational Memory executes inside the `Agent` input/output processor
+ *     lifecycle rather than `memory.saveMessages()` / `memory.recall()`, so passing
+ *     `--mode observational-memory` is explicitly rejected until a full Agent-lifecycle
+ *     path is added.
  */
 
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
-import OpenAI from 'openai';
-import { Memory } from '@mastra/memory';
-import { LibSQLStore, LibSQLVector } from '@mastra/libsql';
+import { pathToFileURL } from 'node:url';
 import {
   DEFAULT_EMBEDDER_MODEL,
   DEFAULT_JUDGE_MODEL,
@@ -42,6 +46,7 @@ import {
 
 const VENDOR_ID = 'mastra';
 const VENDOR_SOURCE = 'https://github.com/mastra-ai/mastra';
+const DATE_PREFIX_RE = /^\[\d{4}[/-]\d{2}[/-]\d{2}\b/;
 
 const USAGE = `Usage: node run-mastra.mjs --dataset <path> --output <path> [options]
 
@@ -55,23 +60,56 @@ Options:
   --judge-model <model>                 Judge model (default: ${DEFAULT_JUDGE_MODEL})
   --skip-judge                          Skip judging (write answers only for external cross-grading)
   --top-k <n>                           Semantic recall topK per question (default: 20)
-  --mode <semantic-recall|observational-memory>
-                                        Mastra memory mode (default: semantic-recall)
-  --observer-model <model>              Observer model when --mode observational-memory (default: gpt-6-luna)
+  --mode <semantic-recall>              Mastra memory mode (default: semantic-recall)
   --bootstrap-resamples <n>             Bootstrap resamples for 95% CI (default: 10000)
   -h, --help                            Show this help text
 
 Environment:
-  OPENAI_API_KEY                        Required (reader, judge, embeddings, and observer)
+  OPENAI_API_KEY                        Required (reader, judge, and embeddings)
 `;
 
-function embeddingDimensionsFor(embedder) {
+export function embeddingDimensionsFor(embedder) {
   if (/3-large/.test(embedder)) return 3072;
   return 1536;
 }
 
 function sanitizeId(raw) {
   return String(raw).replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+export function validateMastraMode(mode) {
+  if (mode === 'semantic-recall') return;
+  if (mode === 'observational-memory') {
+    throw new Error(
+      '--mode observational-memory is not supported by this direct Memory.saveMessages()/Memory.recall() adapter: ' +
+        'in @mastra/memory >= 1.1.0, Observational Memory executes via the Agent input/output processor lifecycle ' +
+        'rather than saveMessages()/recall(). Use --mode semantic-recall or contribute an Agent-lifecycle PR.',
+    );
+  }
+  throw new Error(`--mode must be "semantic-recall" (got '${mode}').`);
+}
+
+export function formatMastraSessionMessages({ session, caseSlug, sessionIdx, threadId, resourceId }) {
+  const baseDate = parseSessionDate(session.date);
+  const datePrefix = session.date ? `[${session.date}] ` : '';
+  return (session.turns || [])
+    .filter((t) => typeof t?.content === 'string' && t.content.length > 0)
+    .map((t, tIdx) => {
+      const origRole = t.role || 'user';
+      // Mastra stores user/assistant roles; preserve system/tool turns as role-labeled historical data.
+      const mastraRole = origRole === 'assistant' ? 'assistant' : 'user';
+      return {
+        id: `${caseSlug}_s${sessionIdx}_t${tIdx}`,
+        threadId,
+        resourceId,
+        role: mastraRole,
+        content: {
+          format: 2,
+          parts: [{ type: 'text', text: `${datePrefix}${origRole}: ${t.content}` }],
+        },
+        createdAt: new Date(baseDate.getTime() + tIdx * 10_000),
+      };
+    });
 }
 
 function extractMessageText(msg) {
@@ -99,7 +137,7 @@ function extractMessageText(msg) {
   return '';
 }
 
-function normalizeRecalledMessages(raw) {
+export function normalizeRecalledMessages(raw) {
   const list = Array.isArray(raw)
     ? raw
     : Array.isArray(raw?.messages)
@@ -113,13 +151,27 @@ function normalizeRecalledMessages(raw) {
       const text = extractMessageText(msg);
       const role = msg?.role ? `${msg.role}: ` : '';
       const score = typeof msg?.score === 'number' ? msg.score : 0;
-      const content = text.startsWith('[') ? text : `${role}${text}`;
+      const content = DATE_PREFIX_RE.test(text) ? text : `${role}${text}`;
       return { content: content.trim(), score };
     })
     .filter((item) => item.content.length > 0);
 }
 
-function createMastraMemory({ dbUrl, caseSlug, embedder, topK, mode, observerModel }) {
+function readInstalledSdkVersions() {
+  const req = createRequire(import.meta.url);
+  const versions = {};
+  for (const pkg of ['@mastra/core', '@mastra/memory', '@mastra/libsql', 'openai']) {
+    try {
+      const meta = req(`${pkg}/package.json`);
+      if (meta?.version) versions[pkg] = meta.version;
+    } catch {
+      // Package may not be installed in offline test contexts.
+    }
+  }
+  return versions;
+}
+
+function createMastraMemory({ Memory, LibSQLStore, LibSQLVector, dbUrl, caseSlug, embedder, topK }) {
   const storage = new LibSQLStore({
     id: `storage_${caseSlug}`,
     url: dbUrl,
@@ -132,34 +184,19 @@ function createMastraMemory({ dbUrl, caseSlug, embedder, topK, mode, observerMod
 
   const embedderId = embedder.includes('/') ? embedder : `openai/${embedder}`;
 
-  const options =
-    mode === 'observational-memory'
-      ? {
-          lastMessages: 0,
-          observationalMemory: {
-            model: observerModel.includes('/') ? observerModel : `openai/${observerModel}`,
-          },
-          semanticRecall: {
-            topK,
-            messageRange: { before: 1, after: 1 },
-            scope: 'resource',
-          },
-        }
-      : {
-          lastMessages: 0,
-          semanticRecall: {
-            topK,
-            messageRange: { before: 1, after: 1 },
-            scope: 'resource',
-          },
-        };
-
   return new Memory({
     storage,
     vector,
     embedder: embedderId,
     embeddingDimension: embeddingDimensionsFor(embedder),
-    options,
+    options: {
+      lastMessages: 0,
+      semanticRecall: {
+        topK,
+        messageRange: { before: 1, after: 1 },
+        scope: 'resource',
+      },
+    },
   });
 }
 
@@ -191,10 +228,31 @@ async function recallFromMastra(memory, { threadId, resourceId, query, topK }) {
   throw new Error('Installed @mastra/memory version exposes neither recall() nor query().');
 }
 
+function buildRunPayload({ args, runNonce, sdkVersions, casesOut, startedAt, completedAt, runStatus }) {
+  return aggregateVendorRun({
+    vendor: VENDOR_ID,
+    vendorSource: VENDOR_SOURCE,
+    runStatus,
+    config: {
+      mode: args.mode,
+      runNonce,
+      sdkVersions,
+      reader: args.reader,
+      embedder: args.embedder,
+      judge: args.skipJudge ? null : args.judgeModel,
+      skipJudge: args.skipJudge,
+      topK: args.topK,
+    },
+    cases: casesOut,
+    startedAt,
+    completedAt,
+    bootstrapResamples: args.bootstrapResamples,
+  });
+}
+
 async function main() {
   const args = parseVendorArgs(process.argv.slice(2), {
     mode: 'semantic-recall',
-    observerModel: 'gpt-6-luna',
   });
 
   if (args.help) {
@@ -208,11 +266,7 @@ async function main() {
     return;
   }
 
-  if (!['semantic-recall', 'observational-memory'].includes(args.mode)) {
-    throw new Error(
-      `--mode must be one of: semantic-recall, observational-memory (got '${args.mode}').`,
-    );
-  }
+  validateMastraMode(args.mode);
 
   const openaiKey = requireEnv('OPENAI_API_KEY', 'Mastra adapter reader/judge/embeddings');
 
@@ -221,8 +275,15 @@ async function main() {
     limit: args.limit,
   });
 
+  const [{ default: OpenAI }, { Memory }, { LibSQLStore, LibSQLVector }] = await Promise.all([
+    import('openai'),
+    import('@mastra/memory'),
+    import('@mastra/libsql'),
+  ]);
+
   const openai = new OpenAI({ apiKey: openaiKey });
-  const runNonce = Date.now().toString(36);
+  const runNonce = randomUUID().replace(/-/g, '');
+  const sdkVersions = readInstalledSdkVersions();
   const tap = installOpenAIFetchUsageTap();
   const startedAt = new Date().toISOString();
   const casesOut = [];
@@ -237,8 +298,8 @@ async function main() {
       const dbUrl = `file:${dbPath}`;
 
       tap.startCase();
-      let ingestLatencyMs = 0;
-      let queryLatencyMs = 0;
+      let ingestLatencyMs = null;
+      let queryLatencyMs = null;
       let excerpts = [];
       let answerText = '';
       let readerTokensIn = 0;
@@ -248,121 +309,149 @@ async function main() {
 
       try {
         const memory = createMastraMemory({
+          Memory,
+          LibSQLStore,
+          LibSQLVector,
           dbUrl,
           caseSlug,
           embedder: args.embedder,
           topK: args.topK,
-          mode: args.mode,
-          observerModel: args.observerModel,
+        });
+        tap.instrumentObjectOpenAIClients(memory, {
+          defaultEmbedderModel: args.embedder,
         });
 
         // 1. Ingest each LongMemEval haystack session into its own Mastra thread under resourceId
         const tIngest = performance.now();
-        let lastThreadId = '';
-        for (let sIdx = 0; sIdx < c.haystack.length; sIdx += 1) {
-          const session = c.haystack[sIdx];
-          const filteredTurns = session.turns.filter(
-            (t) => t.role === 'user' || t.role === 'assistant',
-          );
-          if (filteredTurns.length === 0) continue;
+        try {
+          for (let sIdx = 0; sIdx < c.haystack.length; sIdx += 1) {
+            const session = c.haystack[sIdx];
+            const hasContent = (session.turns || []).some(
+              (t) => typeof t?.content === 'string' && t.content.length > 0,
+            );
+            if (!hasContent) continue;
 
-          const thread = await memory.createThread({
-            resourceId,
-            title: session.sessionId,
-            metadata: { sessionDate: session.date },
-          });
-          lastThreadId = thread.id;
+            const thread = await memory.createThread({
+              resourceId,
+              title: session.sessionId,
+              metadata: { sessionDate: session.date },
+            });
 
-          const baseDate = parseSessionDate(session.date);
-          const datePrefix = session.date ? `[${session.date}] ` : '';
-          const messages = filteredTurns.map((t, tIdx) => ({
-            id: `${caseSlug}_s${sIdx}_t${tIdx}`,
-            threadId: thread.id,
-            resourceId,
-            role: t.role,
-            content: {
-              format: 2,
-              parts: [{ type: 'text', text: `${datePrefix}${t.role}: ${t.content}` }],
-            },
-            createdAt: new Date(baseDate.getTime() + tIdx * 10_000),
-          }));
+            const messages = formatMastraSessionMessages({
+              session,
+              caseSlug,
+              sessionIdx: sIdx,
+              threadId: thread.id,
+              resourceId,
+            });
+            if (messages.length === 0) continue;
 
-          await memory.saveMessages({ messages });
+            await memory.saveMessages({ messages });
+          }
+        } finally {
+          ingestLatencyMs = performance.now() - tIngest;
         }
-        ingestLatencyMs = performance.now() - tIngest;
 
-        // 2. Recall across all sessions for this resourceId + answer via shared v11 reader prompt
+        // 2. Recall across all sessions for this resourceId using an empty query thread
+        //    so `perPage` never injects unrelated recent turns from the last session thread.
         const tQuery = performance.now();
-        const queryThread = await memory.createThread({
-          resourceId,
-          title: `query_${caseSlug}`,
-        });
-        const recalledRaw = await recallFromMastra(memory, {
-          threadId: lastThreadId || queryThread.id,
-          resourceId,
-          query: c.question,
-          topK: args.topK,
-        });
-        excerpts = normalizeRecalledMessages(recalledRaw);
+        try {
+          const queryThread = await memory.createThread({
+            resourceId,
+            title: `query_${caseSlug}`,
+          });
+          const recalledRaw = await recallFromMastra(memory, {
+            threadId: queryThread.id,
+            resourceId,
+            query: c.question,
+            topK: args.topK,
+          });
+          excerpts = normalizeRecalledMessages(recalledRaw);
 
-        const systemPrompt = buildV11ReaderPrompt({
-          questionDate: c.questionDate,
-          excerpts,
-        });
+          const systemPrompt = buildV11ReaderPrompt({
+            questionDate: c.questionDate,
+            excerpts,
+          });
 
-        tap.pause();
-        const readerRes = await invokeOpenAI(openai, {
-          model: args.reader,
-          system: systemPrompt,
-          user: c.question,
-          maxTokens: 512,
-          temperature: 0,
-        });
-        tap.resume();
+          tap.pause();
+          let readerRes;
+          try {
+            readerRes = await invokeOpenAI(openai, {
+              model: args.reader,
+              system: systemPrompt,
+              user: c.question,
+              maxTokens: 512,
+              temperature: 0,
+            });
+          } finally {
+            tap.resume();
+          }
 
-        answerText = readerRes.text;
-        readerTokensIn = readerRes.tokensIn;
-        readerTokensOut = readerRes.tokensOut;
-        readerUsd = readerRes.usd;
-        queryLatencyMs = performance.now() - tQuery;
+          answerText = readerRes.text;
+          readerTokensIn = readerRes.tokensIn;
+          readerTokensOut = readerRes.tokensOut;
+          readerUsd = readerRes.usd;
+        } finally {
+          queryLatencyMs = performance.now() - tQuery;
+        }
       } catch (err) {
         errorMsg = err instanceof Error ? err.message : String(err);
-        answerText = `[error: ${errorMsg}]`;
+        answerText = '';
       } finally {
         await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
       }
 
       const sdkUsage = tap.snapshot();
-      const totalCaseTokensIn = readerTokensIn + sdkUsage.chatTokensIn;
-      const totalCaseTokensOut = readerTokensOut + sdkUsage.chatTokensOut;
-      const totalCaseUsd = readerUsd + sdkUsage.usd;
+      const adapterUsd = readerUsd + sdkUsage.usd;
+      const totalLatencyMs = (ingestLatencyMs ?? 0) + (queryLatencyMs ?? 0);
 
-      // 3. Judge using verbatim LongMemEval upstream rubric (optional --skip-judge)
-      let passed = false;
-      let score = 0;
+      // 3. Judge using verbatim LongMemEval upstream rubric (skip on --skip-judge or execution error)
+      let passed = null;
+      let score = null;
+      let graded = false;
       let judgeUsd = 0;
       let judgeTokensIn = 0;
       let judgeTokensOut = 0;
       let judgeReasoning = '';
       let judgeModelUsed = 'skipped';
+      let judgeError;
 
-      if (!args.skipJudge) {
+      if (errorMsg) {
+        passed = false;
+        score = 0;
+        graded = false;
+        judgeModelUsed = 'not-judged-error';
+      } else if (!args.skipJudge) {
         tap.pause();
-        const judgePrompt = buildJudgePrompt(c.type, c.question, c.expected, answerText, c.abstention);
-        const judgeRes = await invokeOpenAI(openai, {
-          model: args.judgeModel,
-          user: judgePrompt,
-          maxTokens: 16,
-          temperature: 0,
-        });
-        const verdict = parseJudgeReply(judgeRes.text);
-        passed = verdict.correct;
-        score = verdict.score;
-        judgeUsd = judgeRes.usd;
-        judgeTokensIn = judgeRes.tokensIn;
-        judgeTokensOut = judgeRes.tokensOut;
-        judgeReasoning = judgeRes.text;
-        judgeModelUsed = judgeRes.model;
+        try {
+          const judgePrompt = buildJudgePrompt(c.type, c.question, c.expected, answerText, c.abstention);
+          const judgeRes = await invokeOpenAI(openai, {
+            model: args.judgeModel,
+            user: judgePrompt,
+            maxTokens: 16,
+            temperature: 0,
+          });
+          const verdict = parseJudgeReply(judgeRes.text);
+          passed = verdict.correct;
+          score = verdict.score;
+          graded = true;
+          judgeUsd = judgeRes.usd;
+          judgeTokensIn = judgeRes.tokensIn;
+          judgeTokensOut = judgeRes.tokensOut;
+          judgeReasoning = judgeRes.text;
+          judgeModelUsed = judgeRes.model;
+        } catch (err) {
+          judgeError = err instanceof Error ? err.message : String(err);
+          passed = null;
+          score = null;
+          graded = false;
+          judgeModelUsed = 'judge-error';
+          process.stderr.write(
+            `[mastra warn] Judge failed for case ${c.id}; preserving answer as ungraded: ${judgeError}\n`,
+          );
+        } finally {
+          tap.resume();
+        }
       }
 
       casesOut.push({
@@ -373,17 +462,21 @@ async function main() {
         actualOutput: answerText,
         score,
         passed,
-        latencyMs: queryLatencyMs,
+        graded,
+        latencyMs: totalLatencyMs,
         ingestLatencyMs,
         queryLatencyMs,
-        tokensIn: totalCaseTokensIn,
-        tokensOut: totalCaseTokensOut,
-        usd: totalCaseUsd,
+        tokensIn: readerTokensIn,
+        tokensOut: readerTokensOut,
+        usd: adapterUsd,
+        vendorSdkUsd: sdkUsage.usd,
         judgeUsd,
         judgeTokens: judgeTokensIn + judgeTokensOut,
         tokens: {
-          readerIn: totalCaseTokensIn,
-          readerOut: totalCaseTokensOut,
+          readerIn: readerTokensIn,
+          readerOut: readerTokensOut,
+          vendorChatIn: sdkUsage.chatTokensIn,
+          vendorChatOut: sdkUsage.chatTokensOut,
           judgeIn: judgeTokensIn,
           judgeOut: judgeTokensOut,
           embeddingIn: sdkUsage.embeddingTokensIn,
@@ -393,7 +486,9 @@ async function main() {
           reasoning: judgeReasoning,
           rubricVersion: RUBRIC_VERSION,
           abstention: c.abstention,
-          ...(args.skipJudge ? { skipped: true } : {}),
+          ...(args.skipJudge && !errorMsg ? { skipped: true } : {}),
+          ...(errorMsg ? { skippedDueToError: true } : {}),
+          ...(judgeError ? { ungraded: true, judgeError } : {}),
         },
         metadata: {
           caseType: c.type,
@@ -402,6 +497,7 @@ async function main() {
           abstention: c.abstention,
           vendor: VENDOR_ID,
           vendorMode: args.mode,
+          resourceId,
           retrievedCount: excerpts.length,
           ingestLatencyMs,
           queryLatencyMs,
@@ -409,12 +505,35 @@ async function main() {
           sdkUsageCalls: sdkUsage.calls,
         },
         ...(errorMsg ? { error: errorMsg } : {}),
+        ...(judgeError ? { judgeError } : {}),
       });
 
+      // Checkpoint atomically after each completed case so judge/network outages never lose paid answers.
+      const checkpointPayload = buildRunPayload({
+        args,
+        runNonce,
+        sdkVersions,
+        casesOut,
+        startedAt,
+        completedAt: new Date().toISOString(),
+        runStatus: 'partial',
+      });
+      await writeRunJson(args.output, checkpointPayload);
+
+      const statusLabel = errorMsg
+        ? 'ERROR'
+        : judgeError
+          ? 'UNGRADED(judge-err)'
+          : args.skipJudge
+            ? 'answered'
+            : passed
+              ? 'PASS'
+              : 'FAIL';
+      const ingestLabel = ingestLatencyMs !== null ? `${ingestLatencyMs.toFixed(0)}ms` : 'n/a';
+      const queryLabel = queryLatencyMs !== null ? `${queryLatencyMs.toFixed(0)}ms` : 'n/a';
       process.stderr.write(
-        `[mastra ${idx + 1}/${cases.length}] ${c.id} (${c.type}) ` +
-          `${args.skipJudge ? 'answered' : passed ? 'PASS' : 'FAIL'} ` +
-          `ingest=${ingestLatencyMs.toFixed(0)}ms query=${queryLatencyMs.toFixed(0)}ms usd=$${totalCaseUsd.toFixed(4)}\n`,
+        `[mastra ${idx + 1}/${cases.length}] ${c.id} (${c.type}) ${statusLabel} ` +
+          `ingest=${ingestLabel} query=${queryLabel} usd=$${(adapterUsd + judgeUsd).toFixed(4)}\n`,
       );
     }
   } finally {
@@ -422,38 +541,44 @@ async function main() {
   }
 
   const completedAt = new Date().toISOString();
-  const payload = aggregateVendorRun({
-    vendor: VENDOR_ID,
-    vendorSource: VENDOR_SOURCE,
-    config: {
-      mode: args.mode,
-      reader: args.reader,
-      embedder: args.embedder,
-      observerModel: args.mode === 'observational-memory' ? args.observerModel : null,
-      judge: args.skipJudge ? null : args.judgeModel,
-      skipJudge: args.skipJudge,
-      topK: args.topK,
-    },
-    cases: casesOut,
+  const payload = buildRunPayload({
+    args,
+    runNonce,
+    sdkVersions,
+    casesOut,
     startedAt,
     completedAt,
-    bootstrapResamples: args.bootstrapResamples,
+    runStatus: 'complete',
   });
 
   await writeRunJson(args.output, payload);
+  const gradeSummary =
+    payload.gradingStatus === 'graded'
+      ? `  accuracy=${(payload.accuracy * 100).toFixed(1)}% ` +
+        `[${(payload.accuracyCI.ciLo * 100).toFixed(1)}, ${(payload.accuracyCI.ciHi * 100).toFixed(1)}] ` +
+        `passed=${payload.passedCases}/${payload.totalCases} errors=${payload.errorCases}\n` +
+        `  totalUsd=$${payload.totalUsd.toFixed(4)} costPerCorrect=$${payload.costPerCorrect.toFixed(4)} ` +
+        `(includes judge $${payload.totalJudgeUsd.toFixed(4)})\n`
+      : `  gradingStatus=${payload.gradingStatus} totalCases=${payload.totalCases} ` +
+        `ungraded=${payload.ungradedCases} errors=${payload.errorCases} (regrade before bench compare)\n` +
+        `  totalUsd=$${payload.totalUsd.toFixed(4)} (includes judge $${payload.totalJudgeUsd.toFixed(4)})\n`;
+
+  const fmtMs = (v) => (typeof v === 'number' ? `${v.toFixed(0)}ms` : 'n/a');
   process.stdout.write(
     `Wrote ${args.output}\n` +
-      `  accuracy=${(payload.accuracy * 100).toFixed(1)}% ` +
-      `[${(payload.accuracyCI.ciLo * 100).toFixed(1)}, ${(payload.accuracyCI.ciHi * 100).toFixed(1)}] ` +
-      `passed=${payload.passedCases}/${payload.totalCases}\n` +
-      `  totalUsd=$${payload.totalUsd.toFixed(4)} costPerCorrect=$${payload.costPerCorrect.toFixed(4)} ` +
-      `(excludes judge $${payload.totalJudgeUsd.toFixed(4)})\n` +
-      `  query latency avg=${payload.avgLatencyMs.toFixed(0)}ms p50=${payload.p50LatencyMs.toFixed(0)}ms p95=${payload.p95LatencyMs.toFixed(0)}ms\n` +
-      `  ingest latency avg=${payload.avgIngestLatencyMs.toFixed(0)}ms p50=${payload.p50IngestLatencyMs.toFixed(0)}ms p95=${payload.p95IngestLatencyMs.toFixed(0)}ms\n`,
+      gradeSummary +
+      `  end-to-end latency avg=${fmtMs(payload.avgLatencyMs)} p50=${fmtMs(payload.p50LatencyMs)} p95=${fmtMs(payload.p95LatencyMs)}\n` +
+      `  query latency avg=${fmtMs(payload.avgQueryLatencyMs)} p50=${fmtMs(payload.p50QueryLatencyMs)} p95=${fmtMs(payload.p95QueryLatencyMs)}\n` +
+      `  ingest latency avg=${fmtMs(payload.avgIngestLatencyMs)} p50=${fmtMs(payload.p50IngestLatencyMs)} p95=${fmtMs(payload.p95IngestLatencyMs)}\n`,
   );
 }
 
-main().catch((err) => {
-  process.stderr.write(`Fatal error: ${err instanceof Error ? err.message : String(err)}\n`);
-  process.exitCode = 1;
-});
+const isMainModule =
+  Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isMainModule) {
+  main().catch((err) => {
+    process.stderr.write(`Fatal error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exitCode = 1;
+  });
+}

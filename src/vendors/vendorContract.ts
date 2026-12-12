@@ -88,42 +88,55 @@ export interface VendorCaseOutput {
   question: string;
   expected: string;
   actualOutput: string;
-  score: number;
-  passed: boolean;
+  score: number | null;
+  passed: boolean | null;
+  graded?: boolean;
   latencyMs: number;
-  ingestLatencyMs: number;
-  queryLatencyMs: number;
+  ingestLatencyMs: number | null;
+  queryLatencyMs: number | null;
   tokensIn: number;
   tokensOut: number;
   usd: number;
+  vendorSdkUsd?: number;
   judgeUsd: number;
   judgeTokens: number;
+  error?: string;
+  judgeError?: string;
   metadata?: Record<string, unknown>;
 }
 
-/** Run JSON shape emitted by every vendor adapter (structurally compatible with {@link BenchResult}). */
+/** Run JSON shape emitted by every vendor adapter (structurally compatible with {@link BenchResult} when graded). */
 export interface VendorRunOutput {
   benchmarkId: string;
   benchmarkVersion: string;
   vendor: string;
   vendorSource: string;
+  gradingStatus?: 'graded' | 'partial' | 'ungraded';
+  runStatus?: 'partial' | 'complete';
   config: Record<string, unknown>;
   totalCases: number;
-  passedCases: number;
-  accuracy: number;
-  avgScore: number;
-  scoreStdDev: number;
+  passedCases: number | null;
+  ungradedCases?: number;
+  errorCases?: number;
+  accuracy: number | null;
+  avgScore: number | null;
+  scoreStdDev: number | null;
   totalReaderTokens: number;
+  totalVendorSdkTokens?: number;
   totalUsd: number;
+  totalAdapterUsd?: number;
   totalJudgeUsd?: number;
-  costPerCorrect: number;
+  costPerCorrect: number | null;
   avgLatencyMs: number;
   p50LatencyMs: number;
   p95LatencyMs: number;
-  avgIngestLatencyMs?: number;
-  p50IngestLatencyMs?: number;
-  p95IngestLatencyMs?: number;
-  byType: Record<string, { n: number; accuracy: number; avgScore: number }>;
+  avgIngestLatencyMs?: number | null;
+  p50IngestLatencyMs?: number | null;
+  p95IngestLatencyMs?: number | null;
+  avgQueryLatencyMs?: number | null;
+  p50QueryLatencyMs?: number | null;
+  p95QueryLatencyMs?: number | null;
+  byType: Record<string, { n: number; accuracy: number | null; avgScore: number | null }>;
   cases: VendorCaseOutput[];
   startedAt: string;
   completedAt: string;
@@ -174,43 +187,88 @@ export function parseIdsContent(rawText: string, sourceLabel = '--ids-file'): st
 
 /**
  * Validate that a parsed run JSON satisfies the shared `agentos-bench` vendor
- * contract so it can be diffed with `compareRuns` and cross-graded.
+ * contract so it can be diffed with `compareRuns` (when graded) and cross-graded.
  * Returns a list of human-readable error strings (empty array = valid).
  */
 export function validateVendorRunOutput(run: unknown): string[] {
   const errors: string[] = [];
-  if (!run || typeof run !== 'object') {
+  if (!run || typeof run !== 'object' || Array.isArray(run)) {
     return ['Run output must be a non-null JSON object.'];
   }
 
   const r = run as Record<string, unknown>;
-  const numericFields = [
+  const gradingStatus =
+    typeof r.gradingStatus === 'string'
+      ? r.gradingStatus
+      : (r.config as Record<string, unknown> | undefined)?.skipJudge === true
+        ? 'ungraded'
+        : 'graded';
+  if (!['graded', 'partial', 'ungraded'].includes(gradingStatus)) {
+    errors.push(`Field "gradingStatus" must be one of "graded", "partial", or "ungraded".`);
+  }
+  const isFullyGraded = gradingStatus === 'graded';
+
+  const alwaysNumericFields = [
     'totalCases',
-    'passedCases',
-    'accuracy',
-    'avgScore',
+    'totalReaderTokens',
     'totalUsd',
-    'costPerCorrect',
     'avgLatencyMs',
     'p50LatencyMs',
     'p95LatencyMs',
   ] as const;
 
-  for (const field of numericFields) {
-    if (typeof r[field] !== 'number' || !Number.isFinite(r[field] as number)) {
-      errors.push(`Field "${field}" must be a finite number.`);
+  for (const field of alwaysNumericFields) {
+    if (typeof r[field] !== 'number' || !Number.isFinite(r[field] as number) || (r[field] as number) < 0) {
+      errors.push(`Field "${field}" must be a non-negative finite number.`);
     }
   }
 
-  if (typeof r.benchmarkId !== 'string' || r.benchmarkId.length === 0) {
-    errors.push('Field "benchmarkId" must be a non-empty string.');
+  const gradeNumericFields = ['passedCases', 'accuracy', 'avgScore', 'scoreStdDev', 'costPerCorrect'] as const;
+  for (const field of gradeNumericFields) {
+    const val = r[field];
+    if (isFullyGraded) {
+      if (typeof val !== 'number' || !Number.isFinite(val)) {
+        errors.push(`Field "${field}" must be a finite number.`);
+      }
+    } else if (val !== null && (typeof val !== 'number' || !Number.isFinite(val))) {
+      errors.push(`Field "${field}" must be a finite number or null for ungraded/partial runs.`);
+    }
   }
-  if (typeof r.vendor !== 'string' || r.vendor.length === 0) {
-    errors.push('Field "vendor" must be a non-empty string.');
+
+  for (const strField of ['benchmarkId', 'benchmarkVersion', 'vendor', 'vendorSource', 'startedAt', 'completedAt'] as const) {
+    if (typeof r[strField] !== 'string' || (r[strField] as string).length === 0) {
+      errors.push(`Field "${strField}" must be a non-empty string.`);
+    }
   }
+  if (!r.config || typeof r.config !== 'object' || Array.isArray(r.config)) {
+    errors.push('Field "config" must be a plain object.');
+  }
+
   if (!r.byType || typeof r.byType !== 'object' || Array.isArray(r.byType)) {
     errors.push('Field "byType" must be a plain object.');
+  } else {
+    for (const [typeKey, entry] of Object.entries(r.byType as Record<string, unknown>)) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        errors.push(`byType["${typeKey}"] must be an object.`);
+        continue;
+      }
+      const row = entry as Record<string, unknown>;
+      if (typeof row.n !== 'number' || !Number.isInteger(row.n) || row.n < 0) {
+        errors.push(`byType["${typeKey}"].n must be a non-negative integer.`);
+      }
+      for (const metric of ['accuracy', 'avgScore'] as const) {
+        const val = row[metric];
+        if (isFullyGraded) {
+          if (typeof val !== 'number' || !Number.isFinite(val)) {
+            errors.push(`byType["${typeKey}"].${metric} must be a finite number.`);
+          }
+        } else if (val !== null && (typeof val !== 'number' || !Number.isFinite(val))) {
+          errors.push(`byType["${typeKey}"].${metric} must be a finite number or null.`);
+        }
+      }
+    }
   }
+
   if (!Array.isArray(r.cases)) {
     errors.push('Field "cases" must be an array.');
     return errors;
@@ -225,7 +283,7 @@ export function validateVendorRunOutput(run: unknown): string[] {
   let passedCount = 0;
   for (let i = 0; i < cases.length; i += 1) {
     const c = cases[i];
-    if (!c || typeof c !== 'object') {
+    if (!c || typeof c !== 'object' || Array.isArray(c)) {
       errors.push(`cases[${i}] must be an object.`);
       continue;
     }
@@ -236,44 +294,85 @@ export function validateVendorRunOutput(run: unknown): string[] {
     } else {
       seenIds.add(c.caseId);
     }
+    if (typeof c.type !== 'string' || c.type.length === 0) {
+      errors.push(`cases[${i}].type must be a non-empty string.`);
+    }
+    if (typeof c.question !== 'string' || c.question.length === 0) {
+      errors.push(`cases[${i}].question must be a non-empty string.`);
+    }
+    if (typeof c.expected !== 'string') {
+      errors.push(`cases[${i}].expected must be a string.`);
+    }
     if (typeof c.actualOutput !== 'string') {
       errors.push(`cases[${i}].actualOutput must be a string.`);
     }
-    if (typeof c.passed !== 'boolean') {
-      errors.push(`cases[${i}].passed must be a boolean.`);
-    } else if (c.passed) {
-      passedCount += 1;
+
+    const caseGraded = isFullyGraded || c.graded === true;
+    if (caseGraded) {
+      if (typeof c.passed !== 'boolean') {
+        errors.push(`cases[${i}].passed must be a boolean.`);
+      } else if (c.passed) {
+        passedCount += 1;
+      }
+      if (typeof c.score !== 'number' || !Number.isFinite(c.score)) {
+        errors.push(`cases[${i}].score must be a finite number.`);
+      }
+    } else {
+      if (c.passed !== null && typeof c.passed !== 'boolean') {
+        errors.push(`cases[${i}].passed must be a boolean or null for ungraded cases.`);
+      } else if (c.passed === true) {
+        passedCount += 1;
+      }
+      if (c.score !== null && (typeof c.score !== 'number' || !Number.isFinite(c.score))) {
+        errors.push(`cases[${i}].score must be a finite number or null for ungraded cases.`);
+      }
     }
-    for (const numField of ['latencyMs', 'ingestLatencyMs', 'queryLatencyMs', 'tokensIn', 'tokensOut', 'usd'] as const) {
+
+    for (const numField of ['latencyMs', 'tokensIn', 'tokensOut', 'usd', 'judgeUsd', 'judgeTokens'] as const) {
       if (typeof c[numField] !== 'number' || !Number.isFinite(c[numField] as number) || (c[numField] as number) < 0) {
         errors.push(`cases[${i}].${numField} must be a non-negative finite number.`);
       }
     }
+    for (const phaseField of ['ingestLatencyMs', 'queryLatencyMs'] as const) {
+      const val = c[phaseField];
+      if (val !== null && (typeof val !== 'number' || !Number.isFinite(val) || val < 0)) {
+        errors.push(`cases[${i}].${phaseField} must be a non-negative finite number or null.`);
+      }
+    }
   }
 
-  if (typeof r.passedCases === 'number' && r.passedCases !== passedCount) {
-    errors.push(`passedCases (${r.passedCases}) does not match count of passed cases (${passedCount}).`);
-  }
-  if (
-    typeof r.totalCases === 'number' &&
-    r.totalCases > 0 &&
-    typeof r.accuracy === 'number' &&
-    Math.abs(r.accuracy - passedCount / r.totalCases) > 1e-9
-  ) {
-    errors.push(`accuracy (${r.accuracy}) does not match passedCases / totalCases (${passedCount / r.totalCases}).`);
+  if (isFullyGraded) {
+    if (typeof r.passedCases === 'number' && r.passedCases !== passedCount) {
+      errors.push(`passedCases (${r.passedCases}) does not match count of passed cases (${passedCount}).`);
+    }
+    if (
+      typeof r.totalCases === 'number' &&
+      r.totalCases > 0 &&
+      typeof r.accuracy === 'number' &&
+      Math.abs(r.accuracy - passedCount / r.totalCases) > 1e-9
+    ) {
+      errors.push(`accuracy (${r.accuracy}) does not match passedCases / totalCases (${passedCount / r.totalCases}).`);
+    }
   }
 
   return errors;
 }
 
 /**
- * Narrow a validated {@link VendorRunOutput} into a {@link BenchResult} for
- * direct comparison via `compareRuns(baseline, challenger)`.
+ * Narrow a validated, fully graded {@link VendorRunOutput} into a {@link BenchResult}
+ * for direct comparison via `compareRuns(baseline, challenger)`.
  */
 export function asBenchResult(run: VendorRunOutput): BenchResult {
   const errors = validateVendorRunOutput(run);
   if (errors.length > 0) {
     throw new Error(`Invalid vendor run output: ${errors.join('; ')}`);
+  }
+  const gradingStatus =
+    run.gradingStatus ?? ((run.config as { skipJudge?: unknown })?.skipJudge === true ? 'ungraded' : 'graded');
+  if (gradingStatus !== 'graded') {
+    throw new Error(
+      `Cannot convert vendor run "${run.vendor}" to BenchResult: gradingStatus is "${gradingStatus}". Regrade all cases before comparing.`,
+    );
   }
   return run as unknown as BenchResult;
 }

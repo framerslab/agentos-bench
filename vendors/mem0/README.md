@@ -6,10 +6,10 @@ Fair, self-contained reproduction adapter for [Mem0](https://github.com/mem0ai/m
 
 This adapter uses Mem0's documented default `add()` and `search()` APIs with zero adversarial throttling or prompt handicaps:
 
-- **Per-case isolation**: every case gets a fresh in-memory vector store and unique `userId` in OSS mode (or unique `user_id` with post-case `deleteAll` cleanup in Cloud mode), so memories never bleed across cases.
+- **Per-case isolation**: every case gets a fresh in-memory SQLite vector store (`dbPath: ':memory:'`) and unique `userId` in OSS mode (or unique `user_id` with synchronous `async_mode: false` ingest and post-case `deleteAll` cleanup in Cloud mode), so memories never bleed across cases.
 - **Session date preservation**: each turn carries its LongMemEval session date prefix (`[<session_date>]`) and session metadata so Mem0 can track temporal updates fairly.
 - **Shared reader and judge**: retrieved memories are passed to the same v11 dataset-agnostic reader prompt (`src/benchmarks/longmemeval/LongMemEvalS.ts`) and graded with the same verbatim LongMemEval upstream judge rubric (`src/judges/rubrics/longmemeval.ts`).
-- **Transparent cost and latency**: ingest latency (`ingestLatencyMs`) and query latency (`queryLatencyMs`) are reported separately. In OSS mode, OpenAI token usage from Mem0's extraction LLM and embedder calls is captured alongside the reader call using `agentos-bench`'s exact pricing table (`src/core/CostTracker.ts`).
+- **Transparent cost and latency**: end-to-end case latency (`latencyMs`) matches AgentOS's full-cognitive timer while ingest latency (`ingestLatencyMs`) and query latency (`queryLatencyMs`) are also reported separately. In OSS mode, OpenAI token usage from Mem0's extraction LLM and embedder calls is captured directly on Mem0's OpenAI clients alongside the reader and inline judge calls using `agentos-bench`'s exact pricing table (`src/core/CostTracker.ts`), with installed SDK versions recorded in `config.sdkVersions`.
 
 **Upstream maintainers welcome:** If you maintain Mem0 and believe a different default configuration (for example graph memory, custom extraction prompts, `topK`, or extractor model) represents Mem0 more accurately on LongMemEval-S, please open a pull request updating this directory.
 
@@ -72,4 +72,4 @@ node run-mem0.mjs \
 ## Apples-to-Apples Notes
 
 - **Identical**: dataset file, `--ids-file` case ordering, v11 reader prompt, reader model, embedder model (OSS mode), LongMemEval upstream judge rubric, OpenAI pricing table, and Mulberry32 bootstrap CI (seed 42).
-- **Vendor-specific**: Mem0 performs LLM-based fact extraction on every `add()` call (`--extractor-model`, default `gpt-4o-mini`), which shifts work into `ingestLatencyMs` and increases ingest token cost relative to pure chunk-embedding pipelines. In Cloud mode (`MEM0_API_KEY`), Mem0's managed server-side extraction/embedding tokens are billed by Mem0 and are not visible in OpenAI response headers; `totalUsd` in Cloud mode reflects only the OpenAI reader call.
+- **Vendor-specific**: Mem0 performs LLM-based fact extraction on every `add()` call (`--extractor-model`, default `gpt-4o-mini`), which shifts work into `ingestLatencyMs` and increases ingest token cost relative to pure chunk-embedding pipelines. In Cloud mode (`MEM0_API_KEY`), Mem0's managed server-side extraction/embedding tokens are billed separately by Mem0 and are not visible in OpenAI response headers; `totalUsd` in Cloud mode reflects only the OpenAI reader and inline judge calls (managed Mem0 Cloud charges are explicitly excluded).

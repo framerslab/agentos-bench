@@ -109,6 +109,26 @@ export function requireEnv(name, purpose) {
  *   --bootstrap-resamples <n>     Bootstrap resamples for 95% CI (default: 10000)
  *   --help                        Show usage and exit
  */
+function camelToKebab(key) {
+  return key.replace(/([A-Z])/g, (_, ch) => `-${ch.toLowerCase()}`);
+}
+
+function parseStrictInt(raw, flagName, { min }) {
+  const trimmed = String(raw ?? '').trim();
+  if (!/^[+-]?\d+$/.test(trimmed)) {
+    throw new Error(
+      `${flagName} must be ${min === 0 ? 'a non-negative' : 'a positive'} integer (got "${raw}").`,
+    );
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < min) {
+    throw new Error(
+      `${flagName} must be ${min === 0 ? 'a non-negative' : 'a positive'} integer (got "${raw}").`,
+    );
+  }
+  return parsed;
+}
+
 export function parseVendorArgs(argv, extraDefaults = {}) {
   const args = {
     dataset: null,
@@ -125,14 +145,38 @@ export function parseVendorArgs(argv, extraDefaults = {}) {
     ...extraDefaults,
   };
 
+  const knownFlags = new Set([
+    '-h',
+    '--help',
+    '--dataset',
+    '--ids-file',
+    '--case-ids',
+    '--limit',
+    '--reader',
+    '--embedder',
+    '--judge-model',
+    '--skip-judge',
+    '--output',
+    '--top-k',
+    '--bootstrap-resamples',
+    ...Object.keys(extraDefaults).map((k) => `--${camelToKebab(k)}`),
+  ]);
+
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
-    const next = () => {
+    const next = ({ allowHyphenPath = false } = {}) => {
       if (i + 1 >= argv.length) {
         throw new Error(`Flag ${token} requires a value.`);
       }
+      const candidate = argv[i + 1];
+      const looksLikeOption =
+        knownFlags.has(candidate) ||
+        (allowHyphenPath ? /^--[a-zA-Z]/.test(candidate) : candidate.startsWith('-'));
+      if (looksLikeOption) {
+        throw new Error(`Flag ${token} requires a value (got option "${candidate}").`);
+      }
       i += 1;
-      return argv[i];
+      return candidate;
     };
 
     switch (token) {
@@ -141,18 +185,14 @@ export function parseVendorArgs(argv, extraDefaults = {}) {
         args.help = true;
         break;
       case '--dataset':
-        args.dataset = next();
+        args.dataset = next({ allowHyphenPath: true });
         break;
       case '--ids-file':
       case '--case-ids':
-        args.idsFile = next();
+        args.idsFile = next({ allowHyphenPath: true });
         break;
       case '--limit': {
-        const parsed = Number.parseInt(next(), 10);
-        if (!Number.isFinite(parsed) || parsed <= 0) {
-          throw new Error(`--limit must be a positive integer.`);
-        }
-        args.limit = parsed;
+        args.limit = parseStrictInt(next(), '--limit', { min: 1 });
         break;
       }
       case '--reader':
@@ -168,22 +208,14 @@ export function parseVendorArgs(argv, extraDefaults = {}) {
         args.skipJudge = true;
         break;
       case '--output':
-        args.output = next();
+        args.output = next({ allowHyphenPath: true });
         break;
       case '--top-k': {
-        const parsed = Number.parseInt(next(), 10);
-        if (!Number.isFinite(parsed) || parsed <= 0) {
-          throw new Error(`--top-k must be a positive integer.`);
-        }
-        args.topK = parsed;
+        args.topK = parseStrictInt(next(), '--top-k', { min: 1 });
         break;
       }
       case '--bootstrap-resamples': {
-        const parsed = Number.parseInt(next(), 10);
-        if (!Number.isFinite(parsed) || parsed < 0) {
-          throw new Error(`--bootstrap-resamples must be a non-negative integer.`);
-        }
-        args.bootstrapResamples = parsed;
+        args.bootstrapResamples = parseStrictInt(next(), '--bootstrap-resamples', { min: 0 });
         break;
       }
       default: {
@@ -196,7 +228,8 @@ export function parseVendorArgs(argv, extraDefaults = {}) {
             if (typeof extraDefaults[camelKey] === 'boolean') {
               args[camelKey] = true;
             } else if (typeof extraDefaults[camelKey] === 'number') {
-              const parsed = Number(next());
+              const rawNum = next().trim();
+              const parsed = rawNum === '' ? Number.NaN : Number(rawNum);
               if (!Number.isFinite(parsed)) {
                 throw new Error(`${token} requires a numeric value.`);
               }
@@ -381,8 +414,9 @@ export async function loadLongMemEvalCases(datasetPath, { idsFile = null, limit 
  */
 export function parseSessionDate(dateStr, fallbackDate = new Date('2023-01-01T00:00:00.000Z')) {
   if (!dateStr || typeof dateStr !== 'string') return new Date(fallbackDate.getTime());
-  const match = dateStr.match(
-    /^(\d{4})[/-](\d{2})[/-](\d{2})(?:\s*\([^)]*\))?(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?/,
+  const trimmed = dateStr.trim();
+  const match = trimmed.match(
+    /^(\d{4})[/-](\d{2})[/-](\d{2})(?:\s*\([^)]*\))?(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?$/,
   );
   if (match) {
     const [, y, m, d, hh = '00', mm = '00', ss = '00'] = match;
@@ -390,7 +424,7 @@ export function parseSessionDate(dateStr, fallbackDate = new Date('2023-01-01T00
     const dt = new Date(iso);
     if (!Number.isNaN(dt.getTime())) return dt;
   }
-  const direct = new Date(dateStr);
+  const direct = new Date(trimmed);
   if (!Number.isNaN(direct.getTime())) return direct;
   return new Date(fallbackDate.getTime());
 }
@@ -474,8 +508,8 @@ export function buildJudgePrompt(type, question, expected, actual, abstention = 
 }
 
 export function parseJudgeReply(reply) {
-  const needle = String(reply ?? '').trim().toLowerCase();
-  const correct = needle.startsWith('yes') || /\byes\b/.test(needle.split('\n')[0] ?? '');
+  const firstLine = String(reply ?? '').trim().toLowerCase().split(/\r?\n/, 1)[0] ?? '';
+  const correct = /^["'*`\s([\u2018\u2019\u201c\u201d]*yes\b/.test(firstLine);
   return { score: correct ? 1 : 0, correct };
 }
 
@@ -544,15 +578,20 @@ export async function invokeOpenAI(openaiClient, { model, system, user, maxToken
   };
 }
 
+const OPENAI_METHOD_WRAPPED = Symbol('agentosBenchOpenAIWrapped');
+
 /**
- * Transparent global `fetch` observer that captures OpenAI `/chat/completions` and
- * `/embeddings` token usage issued internally by vendor SDKs during ingest/retrieval
- * scopes. Call `tap.pause()` around direct reader/judge calls to prevent double-counting.
+ * Transparent OpenAI usage observer covering both global `fetch` and direct SDK
+ * client method calls (for libraries such as `openai@4.x` that use `node-fetch`
+ * rather than `globalThis.fetch`). Call `tap.pause()` around direct reader/judge
+ * calls and `tap.instrumentObjectOpenAIClients(vendorObj)` on vendor memory
+ * instances to capture every extraction/embedding call exactly once.
  */
 export function installOpenAIFetchUsageTap() {
   const originalFetch = globalThis.fetch;
   let activeBucket = null;
   let paused = false;
+  let instrumentedCallDepth = 0;
 
   const newBucket = () => ({
     chatTokensIn: 0,
@@ -562,10 +601,111 @@ export function installOpenAIFetchUsageTap() {
     calls: 0,
   });
 
+  const recordPayloadUsage = (payload, { isEmbed, fallbackModel = '' }) => {
+    if (paused || !activeBucket || !payload || typeof payload !== 'object') return;
+    const usage = payload.usage;
+    if (!usage || typeof usage !== 'object') return;
+    const model = payload.model || fallbackModel;
+    const pt = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0) || 0;
+    const ct = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;
+    if (isEmbed) {
+      const embTokens = pt || Number(usage.total_tokens ?? 0) || 0;
+      activeBucket.embeddingTokensIn += embTokens;
+      activeBucket.usd += computeUsd(model || DEFAULT_EMBEDDER_MODEL, embTokens, 0);
+    } else {
+      activeBucket.chatTokensIn += pt;
+      activeBucket.chatTokensOut += ct;
+      activeBucket.usd += computeUsd(model || '', pt, ct);
+    }
+    activeBucket.calls += 1;
+  };
+
+  const wrapMethod = (target, methodName, { isEmbed, fallbackModel }) => {
+    if (!target || typeof target[methodName] !== 'function') return false;
+    const orig = target[methodName];
+    if (orig[OPENAI_METHOD_WRAPPED]) return true;
+
+    const wrapped = async function wrappedOpenAIMethod(...callArgs) {
+      instrumentedCallDepth += 1;
+      try {
+        const res = await orig.apply(this, callArgs);
+        const requestedModel =
+          callArgs[0] && typeof callArgs[0] === 'object' && typeof callArgs[0].model === 'string'
+            ? callArgs[0].model
+            : fallbackModel;
+        recordPayloadUsage(res, { isEmbed, fallbackModel: requestedModel });
+        return res;
+      } finally {
+        instrumentedCallDepth -= 1;
+      }
+    };
+    wrapped[OPENAI_METHOD_WRAPPED] = true;
+    target[methodName] = wrapped;
+    return true;
+  };
+
+  const instrumentOpenAIClient = (client, { defaultChatModel = '', defaultEmbedderModel = DEFAULT_EMBEDDER_MODEL } = {}) => {
+    if (!client || typeof client !== 'object') return false;
+    let wrappedAny = false;
+    if (client.chat?.completions) {
+      wrappedAny = wrapMethod(client.chat.completions, 'create', {
+        isEmbed: false,
+        fallbackModel: defaultChatModel,
+      }) || wrappedAny;
+    }
+    if (client.beta?.chat?.completions) {
+      wrappedAny = wrapMethod(client.beta.chat.completions, 'parse', {
+        isEmbed: false,
+        fallbackModel: defaultChatModel,
+      }) || wrappedAny;
+    }
+    if (client.responses) {
+      wrappedAny = wrapMethod(client.responses, 'create', {
+        isEmbed: false,
+        fallbackModel: defaultChatModel,
+      }) || wrappedAny;
+      wrappedAny = wrapMethod(client.responses, 'parse', {
+        isEmbed: false,
+        fallbackModel: defaultChatModel,
+      }) || wrappedAny;
+    }
+    if (client.embeddings) {
+      wrappedAny = wrapMethod(client.embeddings, 'create', {
+        isEmbed: true,
+        fallbackModel: defaultEmbedderModel,
+      }) || wrappedAny;
+    }
+    return wrappedAny;
+  };
+
+  const instrumentObjectOpenAIClients = (rootObj, opts = {}) => {
+    if (!rootObj || typeof rootObj !== 'object') return 0;
+    const visited = new Set();
+    let count = 0;
+    const candidateKeys = ['openai', 'client', 'llm', 'embedder', 'llmClient', 'embedderClient'];
+    const queue = [{ obj: rootObj, depth: 0 }];
+    while (queue.length > 0) {
+      const { obj, depth } = queue.shift();
+      if (!obj || typeof obj !== 'object' || visited.has(obj)) continue;
+      visited.add(obj);
+      if (instrumentOpenAIClient(obj, opts)) {
+        count += 1;
+      }
+      if (depth >= 2) continue;
+      for (const key of candidateKeys) {
+        const child = obj[key];
+        if (child && typeof child === 'object' && !visited.has(child)) {
+          queue.push({ obj: child, depth: depth + 1 });
+        }
+      }
+    }
+    return count;
+  };
+
   if (typeof originalFetch === 'function') {
     globalThis.fetch = async function tappedFetch(input, init) {
       const response = await originalFetch.call(this, input, init);
-      if (paused || !activeBucket || !response.ok) return response;
+      if (paused || instrumentedCallDepth > 0 || !activeBucket || !response.ok) return response;
 
       const url = typeof input === 'string' ? input : input?.url ?? '';
       const isChat = /\/v1\/chat\/completions(?:\?|$)/.test(url) || /\/v1\/responses(?:\?|$)/.test(url);
@@ -574,22 +714,7 @@ export function installOpenAIFetchUsageTap() {
 
       try {
         const payload = await response.clone().json();
-        const usage = payload?.usage;
-        const model = payload?.model;
-        if (usage && typeof usage === 'object') {
-          const pt = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0) || 0;
-          const ct = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;
-          if (isEmbed) {
-            const embTokens = pt || Number(usage.total_tokens ?? 0) || 0;
-            activeBucket.embeddingTokensIn += embTokens;
-            activeBucket.usd += computeUsd(model || DEFAULT_EMBEDDER_MODEL, embTokens, 0);
-          } else {
-            activeBucket.chatTokensIn += pt;
-            activeBucket.chatTokensOut += ct;
-            activeBucket.usd += computeUsd(model || '', pt, ct);
-          }
-          activeBucket.calls += 1;
-        }
+        recordPayloadUsage(payload, { isEmbed });
       } catch {
         // Non-JSON or streamed body; ignore silently so SDK behavior is untouched.
       }
@@ -609,6 +734,8 @@ export function installOpenAIFetchUsageTap() {
     resume() {
       paused = false;
     },
+    instrumentOpenAIClient,
+    instrumentObjectOpenAIClients,
     snapshot() {
       return activeBucket ? { ...activeBucket } : newBucket();
     },
@@ -700,29 +827,71 @@ export function aggregateVendorRun({
   startedAt,
   completedAt,
   bootstrapResamples = DEFAULT_BOOTSTRAP_RESAMPLES,
+  runStatus = 'complete',
 }) {
   const totalCases = cases.length;
-  const passedCases = cases.filter((c) => c.passed).length;
-  const accuracy = totalCases > 0 ? passedCases / totalCases : 0;
-  const scores = cases.map((c) => (typeof c.score === 'number' ? c.score : c.passed ? 1 : 0));
-  const avgScore = mean(scores);
-  const scoreStdDev = stdDev(scores);
+  const errorCases = cases.filter((c) => Boolean(c.error)).length;
+  const ungradedCases = cases.filter(
+    (c) => !c.error && (c.graded === false || typeof c.passed !== 'boolean' || c.score === null),
+  ).length;
+  const skipJudge = Boolean(config?.skipJudge);
+  const gradingStatus =
+    skipJudge || (totalCases > 0 && ungradedCases === totalCases - errorCases && ungradedCases > 0)
+      ? 'ungraded'
+      : ungradedCases > 0
+        ? 'partial'
+        : 'graded';
+  const isGraded = gradingStatus === 'graded';
 
-  const queryLatencies = cases.map((c) => c.queryLatencyMs ?? c.latencyMs ?? 0).sort((a, b) => a - b);
-  const ingestLatencies = cases.map((c) => c.ingestLatencyMs ?? 0).sort((a, b) => a - b);
+  const passedCases = isGraded ? cases.filter((c) => c.passed === true).length : null;
+  const accuracy = isGraded ? (totalCases > 0 ? passedCases / totalCases : 0) : null;
+  const scores = isGraded
+    ? cases.map((c) => (typeof c.score === 'number' ? c.score : c.passed ? 1 : 0))
+    : [];
+  const avgScore = isGraded ? mean(scores) : null;
+  const scoreStdDev = isGraded ? stdDev(scores) : null;
 
-  const avgLatencyMs = mean(queryLatencies);
-  const p50LatencyMs = percentile(queryLatencies, 50);
-  const p95LatencyMs = percentile(queryLatencies, 95);
+  const endToEndLatencies = cases
+    .map((c) =>
+      typeof c.latencyMs === 'number' && Number.isFinite(c.latencyMs)
+        ? c.latencyMs
+        : (c.ingestLatencyMs ?? 0) + (c.queryLatencyMs ?? 0),
+    )
+    .sort((a, b) => a - b);
+  const queryLatencies = cases
+    .map((c) => c.queryLatencyMs)
+    .filter((v) => typeof v === 'number' && Number.isFinite(v))
+    .sort((a, b) => a - b);
+  const ingestLatencies = cases
+    .map((c) => c.ingestLatencyMs)
+    .filter((v) => typeof v === 'number' && Number.isFinite(v))
+    .sort((a, b) => a - b);
 
-  const avgIngestLatencyMs = mean(ingestLatencies);
-  const p50IngestLatencyMs = percentile(ingestLatencies, 50);
-  const p95IngestLatencyMs = percentile(ingestLatencies, 95);
+  const avgLatencyMs = mean(endToEndLatencies);
+  const p50LatencyMs = percentile(endToEndLatencies, 50);
+  const p95LatencyMs = percentile(endToEndLatencies, 95);
+
+  const avgIngestLatencyMs = ingestLatencies.length > 0 ? mean(ingestLatencies) : null;
+  const p50IngestLatencyMs = ingestLatencies.length > 0 ? percentile(ingestLatencies, 50) : null;
+  const p95IngestLatencyMs = ingestLatencies.length > 0 ? percentile(ingestLatencies, 95) : null;
+
+  const avgQueryLatencyMs = queryLatencies.length > 0 ? mean(queryLatencies) : null;
+  const p50QueryLatencyMs = queryLatencies.length > 0 ? percentile(queryLatencies, 50) : null;
+  const p95QueryLatencyMs = queryLatencies.length > 0 ? percentile(queryLatencies, 95) : null;
 
   const totalReaderTokens = cases.reduce((acc, c) => acc + (c.tokensIn ?? 0) + (c.tokensOut ?? 0), 0);
-  const totalUsd = cases.reduce((acc, c) => acc + (c.usd ?? 0), 0);
+  const totalVendorSdkTokens = cases.reduce(
+    (acc, c) =>
+      acc +
+      (c.tokens?.vendorChatIn ?? 0) +
+      (c.tokens?.vendorChatOut ?? 0) +
+      (c.tokens?.embeddingIn ?? 0),
+    0,
+  );
+  const totalAdapterUsd = cases.reduce((acc, c) => acc + (c.usd ?? 0), 0);
   const totalJudgeUsd = cases.reduce((acc, c) => acc + (c.judgeUsd ?? 0), 0);
-  const costPerCorrect = passedCases > 0 ? totalUsd / passedCases : 0;
+  const totalUsd = totalAdapterUsd + totalJudgeUsd;
+  const costPerCorrect = isGraded ? (passedCases > 0 ? totalUsd / passedCases : 0) : null;
 
   const grouped = new Map();
   for (const c of cases) {
@@ -734,26 +903,39 @@ export function aggregateVendorRun({
   const byType = {};
   const byTypeCI = {};
   for (const [t, list] of [...grouped.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    const passVec = list.map((c) => (c.passed ? 1 : 0));
-    const scoreVec = list.map((c) => (typeof c.score === 'number' ? c.score : c.passed ? 1 : 0));
-    byType[t] = {
-      n: list.length,
-      accuracy: mean(passVec),
-      avgScore: mean(scoreVec),
-    };
-    byTypeCI[t] = computeBootstrapCI(passVec, { resamples: bootstrapResamples });
+    if (isGraded) {
+      const passVec = list.map((c) => (c.passed ? 1 : 0));
+      const scoreVec = list.map((c) => (typeof c.score === 'number' ? c.score : c.passed ? 1 : 0));
+      byType[t] = {
+        n: list.length,
+        accuracy: mean(passVec),
+        avgScore: mean(scoreVec),
+      };
+      byTypeCI[t] = computeBootstrapCI(passVec, { resamples: bootstrapResamples });
+    } else {
+      byType[t] = {
+        n: list.length,
+        accuracy: null,
+        avgScore: null,
+      };
+      byTypeCI[t] = null;
+    }
   }
 
-  const accuracyCI = computeBootstrapCI(
-    cases.map((c) => (c.passed ? 1 : 0)),
-    { resamples: bootstrapResamples },
-  );
+  const accuracyCI = isGraded
+    ? computeBootstrapCI(
+        cases.map((c) => (c.passed ? 1 : 0)),
+        { resamples: bootstrapResamples },
+      )
+    : null;
 
   return {
     benchmarkId: BENCHMARK_ID,
     benchmarkVersion: BENCHMARK_VERSION,
     vendor,
     vendorSource,
+    gradingStatus,
+    runStatus,
     config: {
       memoryMode: `vendor-${vendor}`,
       replayMode: 'vendor-default',
@@ -766,12 +948,16 @@ export function aggregateVendorRun({
     },
     totalCases,
     passedCases,
+    ungradedCases,
+    errorCases,
     accuracy,
     avgScore,
     scoreStdDev,
     accuracyCI,
     totalReaderTokens,
+    totalVendorSdkTokens,
     totalUsd,
+    totalAdapterUsd,
     totalJudgeUsd,
     costPerCorrect,
     avgLatencyMs,
@@ -780,9 +966,9 @@ export function aggregateVendorRun({
     avgIngestLatencyMs,
     p50IngestLatencyMs,
     p95IngestLatencyMs,
-    avgQueryLatencyMs: avgLatencyMs,
-    p50QueryLatencyMs: p50LatencyMs,
-    p95QueryLatencyMs: p95LatencyMs,
+    avgQueryLatencyMs,
+    p50QueryLatencyMs,
+    p95QueryLatencyMs,
     byType,
     byTypeCI,
     cases,
@@ -792,7 +978,10 @@ export function aggregateVendorRun({
 }
 
 export async function writeRunJson(outputPath, payload) {
-  const dir = path.dirname(path.resolve(outputPath));
+  const resolved = path.resolve(outputPath);
+  const dir = path.dirname(resolved);
   await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(outputPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  const tmpPath = `${resolved}.${process.pid}.tmp`;
+  await fs.writeFile(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  await fs.rename(tmpPath, resolved);
 }

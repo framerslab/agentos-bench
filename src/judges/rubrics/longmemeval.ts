@@ -91,11 +91,12 @@ export function buildJudgePrompt(
 
 /**
  * Parse the judge's reply into a binary score.
- * Matches LongMemEval's own parser: "yes" anywhere in the (stripped,
- * lowercased) reply is positive; everything else is negative.
+ * Evaluates only the leading verdict word on the first line so negative
+ * replies that mention "yes" later (e.g. "No, not yes.") or prefix collisions
+ * (e.g. "yesterday") do not pass.
  */
 export function parseJudgeReply(reply: string): { score: 0 | 1; correct: boolean } {
-  const needle = reply.trim().toLowerCase();
-  const correct = needle.startsWith('yes') || /\byes\b/.test(needle.split('\n')[0] ?? '');
+  const firstLine = reply.trim().toLowerCase().split(/\r?\n/, 1)[0] ?? '';
+  const correct = /^["'*`\s([\u2018\u2019\u201c\u201d]*yes\b/.test(firstLine);
   return { score: correct ? 1 : 0, correct };
 }

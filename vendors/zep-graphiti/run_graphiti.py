@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from datetime import datetime, timezone
+import importlib.metadata
 import inspect
 import json
 import math
@@ -25,8 +26,12 @@ import re
 import sys
 import time
 from typing import Any
+import uuid
 
-import openai
+try:
+    import openai
+except ImportError:  # pragma: no cover - allows offline CLI/helper checks without deps
+    openai = None  # type: ignore[assignment]
 
 
 BENCHMARK_ID = "longmemeval-s"
@@ -260,7 +265,9 @@ def load_longmemeval_cases(
             )
         cases = [by_id[cid] for cid in ids]
 
-    if limit is not None and limit > 0:
+    if limit is not None:
+        if limit <= 0:
+            raise ValueError("--limit must be a positive integer.")
         cases = cases[:limit]
 
     return cases
@@ -270,9 +277,10 @@ def parse_session_date(date_str: str) -> datetime:
     fallback = datetime(2023, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
     if not date_str:
         return fallback
+    trimmed = date_str.strip()
     match = re.match(
-        r"^(\d{4})[/-](\d{2})[/-](\d{2})(?:\s*\([^)]*\))?(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?",
-        date_str.strip(),
+        r"^(\d{4})[/-](\d{2})[/-](\d{2})(?:\s*\([^)]*\))?(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?$",
+        trimmed,
     )
     if match:
         y, m, d = int(match.group(1)), int(match.group(2)), int(match.group(3))
@@ -284,8 +292,8 @@ def parse_session_date(date_str: str) -> datetime:
         except ValueError:
             return fallback
     try:
-        dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        dt = datetime.fromisoformat(trimmed.replace("Z", "+00:00"))
+        return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
     except ValueError:
         return fallback
 
@@ -389,9 +397,9 @@ def get_anscheck_prompt(
 
 
 def parse_judge_reply(reply: str) -> tuple[int, bool]:
-    needle = (reply or "").strip().lower()
-    first_line = needle.split("\n")[0] if needle else ""
-    correct = needle.startswith("yes") or bool(re.search(r"\byes\b", first_line))
+    stripped = (reply or "").strip().lower()
+    first_line = stripped.splitlines()[0] if stripped else ""
+    correct = bool(re.match(r'^["\'*`\s(\[\u2018\u2019\u201c\u201d]*yes\b', first_line))
     return (1 if correct else 0), correct
 
 
@@ -654,39 +662,243 @@ def build_graphiti_client(
     )
 
 
+def read_installed_sdk_versions() -> dict[str, str]:
+    versions: dict[str, str] = {}
+    for pkg in ("graphiti-core", "openai"):
+        try:
+            versions[pkg] = importlib.metadata.version(pkg)
+        except importlib.metadata.PackageNotFoundError:
+            pass
+    return versions
+
+
 def format_episode_body(session: dict[str, Any]) -> str:
     date_prefix = f"[{session['date']}] " if session.get("date") else ""
     lines = []
     for turn in session.get("turns", []):
-        role = turn.get("role", "user")
-        if role not in ("user", "assistant"):
+        content = str(turn.get("content", ""))
+        if not content:
             continue
-        lines.append(f"{date_prefix}{role}: {turn.get('content', '')}")
+        role = str(turn.get("role") or "user")
+        lines.append(f"{date_prefix}{role}: {content}")
     return "\n".join(lines)
 
 
-def format_graphiti_edge(edge: Any) -> dict[str, Any]:
+def _extract_episode_uuid(add_result: Any) -> str | None:
+    if add_result is None:
+        return None
+    episode = getattr(add_result, "episode", None)
+    if episode is not None:
+        ep_uuid = getattr(episode, "uuid", None)
+        if ep_uuid:
+            return str(ep_uuid)
+    direct = getattr(add_result, "episode_uuid", None) or getattr(add_result, "uuid", None)
+    return str(direct) if direct else None
+
+
+def format_graphiti_edge(
+    edge: Any,
+    episode_dates: dict[str, tuple[str, datetime]] | None = None,
+) -> dict[str, Any]:
     fact = str(getattr(edge, "fact", "") or "").strip()
     valid_at = getattr(edge, "valid_at", None)
     invalid_at = getattr(edge, "invalid_at", None)
-    created_at = getattr(edge, "created_at", None)
 
-    date_tag = ""
+    # Resolve verified source-session provenance from the edge's source episode(s).
+    # Never present wall-clock extraction time (`created_at`) or fact validity dates
+    # as the leading bracketed session date.
+    session_date_tag = ""
+    if episode_dates:
+        edge_episodes = getattr(edge, "episodes", None) or []
+        matched: list[tuple[str, datetime]] = []
+        for ep_id in edge_episodes:
+            info = episode_dates.get(str(ep_id))
+            if info and info[0]:
+                matched.append(info)
+        if matched:
+            latest_label = max(matched, key=lambda pair: pair[1])[0]
+            session_date_tag = f"[{latest_label}]"
+
+    annotations: list[str] = []
     if valid_at:
-        date_tag = f"[{valid_at.isoformat() if hasattr(valid_at, 'isoformat') else valid_at}]"
-    elif created_at:
-        date_tag = f"[{created_at.isoformat() if hasattr(created_at, 'isoformat') else created_at}]"
-
-    superseded = ""
+        val_str = valid_at.isoformat() if hasattr(valid_at, "isoformat") else str(valid_at)
+        annotations.append(f"valid from {val_str}")
     if invalid_at:
         inv_str = invalid_at.isoformat() if hasattr(invalid_at, "isoformat") else str(invalid_at)
-        superseded = f" (superseded at {inv_str})"
+        annotations.append(f"superseded at {inv_str}")
 
-    content = f"{date_tag} {fact}{superseded}".strip() if date_tag else f"{fact}{superseded}".strip()
+    suffix = f" ({'; '.join(annotations)})" if annotations else ""
+    content = (
+        f"{session_date_tag} {fact}{suffix}".strip()
+        if session_date_tag
+        else f"{fact}{suffix}".strip()
+    )
     return {"content": content, "score": 1.0}
 
 
+def write_run_json(output_path: str, payload: dict[str, Any]) -> None:
+    resolved = os.path.abspath(output_path)
+    out_dir = os.path.dirname(resolved)
+    os.makedirs(out_dir, exist_ok=True)
+    tmp_path = f"{resolved}.{os.getpid()}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp_path, resolved)
+
+
+def assemble_run_output(
+    *,
+    args: argparse.Namespace,
+    backend: str,
+    run_nonce: str,
+    sdk_versions: dict[str, str],
+    cases_out: list[dict[str, Any]],
+    started_at: str,
+    completed_at: str,
+    run_status: str = "complete",
+) -> dict[str, Any]:
+    total_cases = len(cases_out)
+    error_cases = sum(1 for item in cases_out if item.get("error"))
+    ungraded_cases = sum(
+        1
+        for item in cases_out
+        if not item.get("error")
+        and (
+            item.get("graded") is False
+            or not isinstance(item.get("passed"), bool)
+            or item.get("score") is None
+        )
+    )
+    if args.skip_judge or (total_cases > 0 and ungraded_cases == total_cases - error_cases and ungraded_cases > 0):
+        grading_status = "ungraded"
+    elif ungraded_cases > 0:
+        grading_status = "partial"
+    else:
+        grading_status = "graded"
+    is_graded = grading_status == "graded"
+
+    if is_graded:
+        passed_cases: int | None = sum(1 for item in cases_out if item["passed"] is True)
+        accuracy: float | None = passed_cases / total_cases if total_cases else 0.0
+        scores = [float(item["score"]) for item in cases_out]
+        avg_score: float | None = mean(scores)
+        score_std: float | None = std_dev(scores)
+        accuracy_ci: dict[str, Any] | None = bootstrap_ci(
+            [1.0 if item["passed"] else 0.0 for item in cases_out],
+            resamples=args.bootstrap_resamples,
+        )
+    else:
+        passed_cases = None
+        accuracy = None
+        avg_score = None
+        score_std = None
+        accuracy_ci = None
+
+    total_lats = sorted(float(item["latencyMs"]) for item in cases_out)
+    query_lats = sorted(
+        float(item["queryLatencyMs"])
+        for item in cases_out
+        if isinstance(item.get("queryLatencyMs"), (int, float))
+    )
+    ingest_lats = sorted(
+        float(item["ingestLatencyMs"])
+        for item in cases_out
+        if isinstance(item.get("ingestLatencyMs"), (int, float))
+    )
+
+    total_reader_tokens = sum(int(item["tokensIn"]) + int(item["tokensOut"]) for item in cases_out)
+    total_vendor_sdk_tokens = sum(
+        int(item.get("tokens", {}).get("vendorChatIn", 0))
+        + int(item.get("tokens", {}).get("vendorChatOut", 0))
+        + int(item.get("tokens", {}).get("embeddingIn", 0))
+        for item in cases_out
+    )
+    total_adapter_usd = sum(float(item["usd"]) for item in cases_out)
+    total_judge_usd = sum(float(item["judgeUsd"]) for item in cases_out)
+    total_usd = total_adapter_usd + total_judge_usd
+    cost_per_correct: float | None = (
+        (total_usd / passed_cases if passed_cases else 0.0) if is_graded else None
+    )
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for item in cases_out:
+        grouped.setdefault(item["type"], []).append(item)
+
+    by_type: dict[str, dict[str, Any]] = {}
+    by_type_ci: dict[str, dict[str, Any] | None] = {}
+    for t, items in sorted(grouped.items()):
+        if is_graded:
+            pass_vec = [1.0 if x["passed"] else 0.0 for x in items]
+            score_vec = [float(x["score"]) for x in items]
+            by_type[t] = {"n": len(items), "accuracy": mean(pass_vec), "avgScore": mean(score_vec)}
+            by_type_ci[t] = bootstrap_ci(pass_vec, resamples=args.bootstrap_resamples)
+        else:
+            by_type[t] = {"n": len(items), "accuracy": None, "avgScore": None}
+            by_type_ci[t] = None
+
+    return {
+        "benchmarkId": BENCHMARK_ID,
+        "benchmarkVersion": BENCHMARK_VERSION,
+        "vendor": VENDOR_ID,
+        "vendorSource": VENDOR_SOURCE,
+        "gradingStatus": grading_status,
+        "runStatus": run_status,
+        "config": {
+            "backend": backend,
+            "runNonce": run_nonce,
+            "sdkVersions": sdk_versions,
+            "reader": args.reader,
+            "embedder": args.embedder,
+            "extractorModel": args.extractor_model,
+            "smallModel": args.small_model,
+            "judge": None if args.skip_judge else args.judge_model,
+            "skipJudge": args.skip_judge,
+            "topK": args.top_k,
+            "memoryMode": f"vendor-{VENDOR_ID}",
+            "replayMode": "vendor-default",
+            "readerPromptVersion": READER_PROMPT_VERSION,
+            "rubric": "LongMemEval upstream (verbatim)",
+            "rubricVersion": RUBRIC_VERSION,
+            "bootstrapResamples": args.bootstrap_resamples,
+            "bootstrapSeed": DEFAULT_BOOTSTRAP_SEED,
+        },
+        "totalCases": total_cases,
+        "passedCases": passed_cases,
+        "ungradedCases": ungraded_cases,
+        "errorCases": error_cases,
+        "accuracy": accuracy,
+        "avgScore": avg_score,
+        "scoreStdDev": score_std,
+        "accuracyCI": accuracy_ci,
+        "totalReaderTokens": total_reader_tokens,
+        "totalVendorSdkTokens": total_vendor_sdk_tokens,
+        "totalUsd": total_usd,
+        "totalAdapterUsd": total_adapter_usd,
+        "totalJudgeUsd": total_judge_usd,
+        "costPerCorrect": cost_per_correct,
+        "avgLatencyMs": mean(total_lats),
+        "p50LatencyMs": percentile(total_lats, 50),
+        "p95LatencyMs": percentile(total_lats, 95),
+        "avgIngestLatencyMs": mean(ingest_lats) if ingest_lats else None,
+        "p50IngestLatencyMs": percentile(ingest_lats, 50) if ingest_lats else None,
+        "p95IngestLatencyMs": percentile(ingest_lats, 95) if ingest_lats else None,
+        "avgQueryLatencyMs": mean(query_lats) if query_lats else None,
+        "p50QueryLatencyMs": percentile(query_lats, 50) if query_lats else None,
+        "p95QueryLatencyMs": percentile(query_lats, 95) if query_lats else None,
+        "byType": by_type,
+        "byTypeCI": by_type_ci,
+        "cases": cases_out,
+        "startedAt": started_at,
+        "completedAt": completed_at,
+    }
+
+
 async def run_benchmark(args: argparse.Namespace) -> None:
+    if openai is None:
+        raise RuntimeError(
+            "Missing required Python package 'openai'. Install dependencies with: pip install -r requirements.txt"
+        )
     openai_key = require_env("OPENAI_API_KEY", "Graphiti adapter reader/judge/extraction/embeddings")
     backend = resolve_backend(args.backend)
 
@@ -706,7 +918,8 @@ async def run_benchmark(args: argparse.Namespace) -> None:
     await graphiti.build_indices_and_constraints()
 
     reader_client = openai.AsyncOpenAI(api_key=openai_key)
-    run_nonce = hex(int(time.time() * 1000))[2:]
+    run_nonce = uuid.uuid4().hex
+    sdk_versions = read_installed_sdk_versions()
     started_at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
     cases_out: list[dict[str, Any]] = []
 
@@ -715,9 +928,10 @@ async def run_benchmark(args: argparse.Namespace) -> None:
             group_id = f"lme_{run_nonce}_{idx}_{sanitize_id(c['id'])}"
             sdk_acc.reset()
 
-            ingest_ms = 0.0
-            query_ms = 0.0
+            ingest_ms: float | None = None
+            query_ms: float | None = None
             excerpts: list[dict[str, Any]] = []
+            episode_dates: dict[str, tuple[str, datetime]] = {}
             answer_text = ""
             reader_tokens_in = 0
             reader_tokens_out = 0
@@ -727,77 +941,121 @@ async def run_benchmark(args: argparse.Namespace) -> None:
             try:
                 # 1. Ingest each LongMemEval session as a bi-temporal Graphiti episode
                 t_ingest = time.perf_counter()
-                for s_idx, session in enumerate(c["haystack"]):
-                    body = format_episode_body(session)
-                    if not body:
-                        continue
-                    ref_time = parse_session_date(session.get("date", ""))
-                    await graphiti.add_episode(
-                        name=f"{c['id']}_{session['sessionId']}_{s_idx}",
-                        episode_body=body,
-                        source=EpisodeType.message,
-                        source_description=f"LongMemEval session {session['sessionId']} ({session.get('date', '')})",
-                        reference_time=ref_time,
-                        group_id=group_id,
-                    )
-                ingest_ms = (time.perf_counter() - t_ingest) * 1000.0
+                try:
+                    for s_idx, session in enumerate(c["haystack"]):
+                        body = format_episode_body(session)
+                        if not body:
+                            continue
+                        raw_date = str(session.get("date") or "").strip()
+                        ref_time = parse_session_date(raw_date)
+                        add_res = await graphiti.add_episode(
+                            name=f"{c['id']}_{session['sessionId']}_{s_idx}",
+                            episode_body=body,
+                            source=EpisodeType.message,
+                            source_description=f"LongMemEval session {session['sessionId']} ({raw_date})",
+                            reference_time=ref_time,
+                            group_id=group_id,
+                        )
+                        ep_uuid = _extract_episode_uuid(add_res)
+                        if ep_uuid and raw_date:
+                            episode_dates[ep_uuid] = (raw_date, ref_time)
+                finally:
+                    ingest_ms = (time.perf_counter() - t_ingest) * 1000.0
 
                 # 2. Hybrid graph search scoped to `group_id` + shared v11 reader prompt
                 t_query = time.perf_counter()
-                edges = await graphiti.search(
-                    query=c["question"],
-                    group_ids=[group_id],
-                    num_results=args.top_k,
-                )
-                excerpts = [format_graphiti_edge(e) for e in (edges or []) if getattr(e, "fact", None)]
-                system_prompt = build_v11_reader_prompt(c["questionDate"], excerpts)
-                reader_res = await invoke_openai(
-                    reader_client,
-                    model=args.reader,
-                    system=system_prompt,
-                    user=c["question"],
-                    max_tokens=512,
-                    temperature=0.0,
-                )
-                answer_text = reader_res["text"]
-                reader_tokens_in = reader_res["tokens_in"]
-                reader_tokens_out = reader_res["tokens_out"]
-                reader_usd = reader_res["usd"]
-                query_ms = (time.perf_counter() - t_query) * 1000.0
+                try:
+                    edges = await graphiti.search(
+                        query=c["question"],
+                        group_ids=[group_id],
+                        num_results=args.top_k,
+                    )
+                    excerpts = [
+                        format_graphiti_edge(e, episode_dates=episode_dates)
+                        for e in (edges or [])
+                        if getattr(e, "fact", None)
+                    ]
+                    system_prompt = build_v11_reader_prompt(c["questionDate"], excerpts)
+                    reader_res = await invoke_openai(
+                        reader_client,
+                        model=args.reader,
+                        system=system_prompt,
+                        user=c["question"],
+                        max_tokens=512,
+                        temperature=0.0,
+                    )
+                    answer_text = reader_res["text"]
+                    reader_tokens_in = reader_res["tokens_in"]
+                    reader_tokens_out = reader_res["tokens_out"]
+                    reader_usd = reader_res["usd"]
+                finally:
+                    query_ms = (time.perf_counter() - t_query) * 1000.0
             except Exception as exc:  # noqa: BLE001
                 error_msg = str(exc)
-                answer_text = f"[error: {error_msg}]"
+                answer_text = ""
 
-            total_case_tokens_in = reader_tokens_in + sdk_acc.chat_tokens_in
-            total_case_tokens_out = reader_tokens_out + sdk_acc.chat_tokens_out
-            total_case_usd = reader_usd + sdk_acc.usd
+            adapter_usd = reader_usd + sdk_acc.usd
+            total_latency_ms = (ingest_ms or 0.0) + (query_ms or 0.0)
 
-            # 3. Judge using verbatim LongMemEval upstream rubric (optional --skip-judge)
-            passed = False
-            score = 0
+            # 3. Judge using verbatim LongMemEval upstream rubric (skip on --skip-judge or execution error)
+            passed: bool | None = None
+            score: int | None = None
+            graded = False
             judge_usd = 0.0
             judge_tokens_in = 0
             judge_tokens_out = 0
             judge_reasoning = ""
             judge_model_used = "skipped"
+            judge_error: str | None = None
 
-            if not args.skip_judge:
-                judge_prompt = get_anscheck_prompt(
-                    c["type"], c["question"], c["expected"], answer_text, c["abstention"]
-                )
-                judge_res = await invoke_openai(
-                    reader_client,
-                    model=args.judge_model,
-                    user=judge_prompt,
-                    max_tokens=16,
-                    temperature=0.0,
-                )
-                score, passed = parse_judge_reply(judge_res["text"])
-                judge_usd = judge_res["usd"]
-                judge_tokens_in = judge_res["tokens_in"]
-                judge_tokens_out = judge_res["tokens_out"]
-                judge_reasoning = judge_res["text"]
-                judge_model_used = judge_res["model"]
+            if error_msg:
+                passed = False
+                score = 0
+                graded = False
+                judge_model_used = "not-judged-error"
+            elif not args.skip_judge:
+                try:
+                    judge_prompt = get_anscheck_prompt(
+                        c["type"], c["question"], c["expected"], answer_text, c["abstention"]
+                    )
+                    judge_res = await invoke_openai(
+                        reader_client,
+                        model=args.judge_model,
+                        user=judge_prompt,
+                        max_tokens=16,
+                        temperature=0.0,
+                    )
+                    score, passed = parse_judge_reply(judge_res["text"])
+                    graded = True
+                    judge_usd = judge_res["usd"]
+                    judge_tokens_in = judge_res["tokens_in"]
+                    judge_tokens_out = judge_res["tokens_out"]
+                    judge_reasoning = judge_res["text"]
+                    judge_model_used = judge_res["model"]
+                except Exception as exc:  # noqa: BLE001
+                    judge_error = str(exc)
+                    passed = None
+                    score = None
+                    graded = False
+                    judge_model_used = "judge-error"
+                    print(
+                        f"[zep-graphiti warn] Judge failed for case {c['id']}; preserving answer as ungraded: {judge_error}",
+                        file=sys.stderr,
+                    )
+
+            score_meta: dict[str, Any] = {
+                "judgeModel": judge_model_used,
+                "reasoning": judge_reasoning,
+                "rubricVersion": RUBRIC_VERSION,
+                "abstention": c["abstention"],
+            }
+            if args.skip_judge and not error_msg:
+                score_meta["skipped"] = True
+            if error_msg:
+                score_meta["skippedDueToError"] = True
+            if judge_error:
+                score_meta["ungraded"] = True
+                score_meta["judgeError"] = judge_error
 
             case_record: dict[str, Any] = {
                 "caseId": c["id"],
@@ -807,28 +1065,26 @@ async def run_benchmark(args: argparse.Namespace) -> None:
                 "actualOutput": answer_text,
                 "score": score,
                 "passed": passed,
-                "latencyMs": query_ms,
+                "graded": graded,
+                "latencyMs": total_latency_ms,
                 "ingestLatencyMs": ingest_ms,
                 "queryLatencyMs": query_ms,
-                "tokensIn": total_case_tokens_in,
-                "tokensOut": total_case_tokens_out,
-                "usd": total_case_usd,
+                "tokensIn": reader_tokens_in,
+                "tokensOut": reader_tokens_out,
+                "usd": adapter_usd,
+                "vendorSdkUsd": sdk_acc.usd,
                 "judgeUsd": judge_usd,
                 "judgeTokens": judge_tokens_in + judge_tokens_out,
                 "tokens": {
-                    "readerIn": total_case_tokens_in,
-                    "readerOut": total_case_tokens_out,
+                    "readerIn": reader_tokens_in,
+                    "readerOut": reader_tokens_out,
+                    "vendorChatIn": sdk_acc.chat_tokens_in,
+                    "vendorChatOut": sdk_acc.chat_tokens_out,
                     "judgeIn": judge_tokens_in,
                     "judgeOut": judge_tokens_out,
                     "embeddingIn": sdk_acc.embedding_tokens_in,
                 },
-                "scoreMetadata": {
-                    "judgeModel": judge_model_used,
-                    "reasoning": judge_reasoning,
-                    "rubricVersion": RUBRIC_VERSION,
-                    "abstention": c["abstention"],
-                    **({"skipped": True} if args.skip_judge else {}),
-                },
+                "scoreMetadata": score_meta,
                 "metadata": {
                     "caseType": c["type"],
                     "type": c["type"],
@@ -846,12 +1102,36 @@ async def run_benchmark(args: argparse.Namespace) -> None:
             }
             if error_msg:
                 case_record["error"] = error_msg
+            if judge_error:
+                case_record["judgeError"] = judge_error
             cases_out.append(case_record)
 
-            status = "answered" if args.skip_judge else ("PASS" if passed else "FAIL")
+            # Checkpoint atomically after each completed case so judge/network outages never lose paid answers.
+            checkpoint = assemble_run_output(
+                args=args,
+                backend=backend,
+                run_nonce=run_nonce,
+                sdk_versions=sdk_versions,
+                cases_out=cases_out,
+                started_at=started_at,
+                completed_at=time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                run_status="partial",
+            )
+            write_run_json(args.output, checkpoint)
+
+            if error_msg:
+                status = "ERROR"
+            elif judge_error:
+                status = "UNGRADED(judge-err)"
+            elif args.skip_judge:
+                status = "answered"
+            else:
+                status = "PASS" if passed else "FAIL"
+            ingest_label = f"{ingest_ms:.0f}ms" if ingest_ms is not None else "n/a"
+            query_label = f"{query_ms:.0f}ms" if query_ms is not None else "n/a"
             print(
                 f"[zep-graphiti {idx + 1}/{len(cases)}] {c['id']} ({c['type']}) {status} "
-                f"ingest={ingest_ms:.0f}ms query={query_ms:.0f}ms usd=${total_case_usd:.4f}",
+                f"ingest={ingest_label} query={query_label} usd=${(adapter_usd + judge_usd):.4f}",
                 file=sys.stderr,
             )
     finally:
@@ -861,106 +1141,69 @@ async def run_benchmark(args: argparse.Namespace) -> None:
                 await close_res
 
     completed_at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    out = assemble_run_output(
+        args=args,
+        backend=backend,
+        run_nonce=run_nonce,
+        sdk_versions=sdk_versions,
+        cases_out=cases_out,
+        started_at=started_at,
+        completed_at=completed_at,
+        run_status="complete",
+    )
+    write_run_json(args.output, out)
 
-    total_cases = len(cases_out)
-    passed_cases = sum(1 for item in cases_out if item["passed"])
-    accuracy = passed_cases / total_cases if total_cases else 0.0
-    scores = [float(item["score"]) for item in cases_out]
-    avg_score = mean(scores)
-    score_std = std_dev(scores)
-    accuracy_ci = bootstrap_ci([1.0 if item["passed"] else 0.0 for item in cases_out], resamples=args.bootstrap_resamples)
-
-    query_lats = sorted(float(item["queryLatencyMs"]) for item in cases_out)
-    ingest_lats = sorted(float(item["ingestLatencyMs"]) for item in cases_out)
-
-    total_reader_tokens = sum(int(item["tokensIn"]) + int(item["tokensOut"]) for item in cases_out)
-    total_usd = sum(float(item["usd"]) for item in cases_out)
-    total_judge_usd = sum(float(item["judgeUsd"]) for item in cases_out)
-    cost_per_correct = total_usd / passed_cases if passed_cases else 0.0
-
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for item in cases_out:
-        grouped.setdefault(item["type"], []).append(item)
-
-    by_type: dict[str, dict[str, Any]] = {}
-    by_type_ci: dict[str, dict[str, Any]] = {}
-    for t, items in sorted(grouped.items()):
-        pass_vec = [1.0 if x["passed"] else 0.0 for x in items]
-        score_vec = [float(x["score"]) for x in items]
-        by_type[t] = {"n": len(items), "accuracy": mean(pass_vec), "avgScore": mean(score_vec)}
-        by_type_ci[t] = bootstrap_ci(pass_vec, resamples=args.bootstrap_resamples)
-
-    out = {
-        "benchmarkId": BENCHMARK_ID,
-        "benchmarkVersion": BENCHMARK_VERSION,
-        "vendor": VENDOR_ID,
-        "vendorSource": VENDOR_SOURCE,
-        "config": {
-            "backend": backend,
-            "reader": args.reader,
-            "embedder": args.embedder,
-            "extractorModel": args.extractor_model,
-            "smallModel": args.small_model,
-            "judge": None if args.skip_judge else args.judge_model,
-            "skipJudge": args.skip_judge,
-            "topK": args.top_k,
-            "memoryMode": f"vendor-{VENDOR_ID}",
-            "replayMode": "vendor-default",
-            "readerPromptVersion": READER_PROMPT_VERSION,
-            "rubric": "LongMemEval upstream (verbatim)",
-            "rubricVersion": RUBRIC_VERSION,
-            "bootstrapResamples": args.bootstrap_resamples,
-            "bootstrapSeed": DEFAULT_BOOTSTRAP_SEED,
-        },
-        "totalCases": total_cases,
-        "passedCases": passed_cases,
-        "accuracy": accuracy,
-        "avgScore": avg_score,
-        "scoreStdDev": score_std,
-        "accuracyCI": accuracy_ci,
-        "totalReaderTokens": total_reader_tokens,
-        "totalUsd": total_usd,
-        "totalJudgeUsd": total_judge_usd,
-        "costPerCorrect": cost_per_correct,
-        "avgLatencyMs": mean(query_lats),
-        "p50LatencyMs": percentile(query_lats, 50),
-        "p95LatencyMs": percentile(query_lats, 95),
-        "avgIngestLatencyMs": mean(ingest_lats),
-        "p50IngestLatencyMs": percentile(ingest_lats, 50),
-        "p95IngestLatencyMs": percentile(ingest_lats, 95),
-        "avgQueryLatencyMs": mean(query_lats),
-        "p50QueryLatencyMs": percentile(query_lats, 50),
-        "p95QueryLatencyMs": percentile(query_lats, 95),
-        "byType": by_type,
-        "byTypeCI": by_type_ci,
-        "cases": cases_out,
-        "startedAt": started_at,
-        "completedAt": completed_at,
-    }
-
-    out_dir = os.path.dirname(os.path.abspath(args.output))
-    os.makedirs(out_dir, exist_ok=True)
-    with open(args.output, "w", encoding="utf-8") as fh:
-        json.dump(out, fh, indent=2)
-        fh.write("\n")
+    def fmt_ms(val: float | None) -> str:
+        return f"{val:.0f}ms" if isinstance(val, (int, float)) else "n/a"
 
     print(f"Wrote {args.output}")
+    if out["gradingStatus"] == "graded":
+        acc = out["accuracy"]
+        acc_ci = out["accuracyCI"]
+        print(
+            f"  accuracy={acc * 100:.1f}% [{acc_ci['ciLo'] * 100:.1f}, {acc_ci['ciHi'] * 100:.1f}] "
+            f"passed={out['passedCases']}/{out['totalCases']} errors={out['errorCases']}"
+        )
+        print(
+            f"  totalUsd=${out['totalUsd']:.4f} costPerCorrect=${out['costPerCorrect']:.4f} "
+            f"(includes judge ${out['totalJudgeUsd']:.4f})"
+        )
+    else:
+        print(
+            f"  gradingStatus={out['gradingStatus']} totalCases={out['totalCases']} "
+            f"ungraded={out['ungradedCases']} errors={out['errorCases']} (regrade before bench compare)"
+        )
+        print(f"  totalUsd=${out['totalUsd']:.4f} (includes judge ${out['totalJudgeUsd']:.4f})")
     print(
-        f"  accuracy={accuracy * 100:.1f}% [{accuracy_ci['ciLo'] * 100:.1f}, {accuracy_ci['ciHi'] * 100:.1f}] "
-        f"passed={passed_cases}/{total_cases}"
+        f"  end-to-end latency avg={fmt_ms(out['avgLatencyMs'])} "
+        f"p50={fmt_ms(out['p50LatencyMs'])} p95={fmt_ms(out['p95LatencyMs'])}"
     )
     print(
-        f"  totalUsd=${total_usd:.4f} costPerCorrect=${cost_per_correct:.4f} "
-        f"(excludes judge ${total_judge_usd:.4f})"
+        f"  query latency avg={fmt_ms(out['avgQueryLatencyMs'])} "
+        f"p50={fmt_ms(out['p50QueryLatencyMs'])} p95={fmt_ms(out['p95QueryLatencyMs'])}"
     )
     print(
-        f"  query latency avg={out['avgLatencyMs']:.0f}ms "
-        f"p50={out['p50LatencyMs']:.0f}ms p95={out['p95LatencyMs']:.0f}ms"
+        f"  ingest latency avg={fmt_ms(out['avgIngestLatencyMs'])} "
+        f"p50={fmt_ms(out['p50IngestLatencyMs'])} p95={fmt_ms(out['p95IngestLatencyMs'])}"
     )
-    print(
-        f"  ingest latency avg={out['avgIngestLatencyMs']:.0f}ms "
-        f"p50={out['p50IngestLatencyMs']:.0f}ms p95={out['p95IngestLatencyMs']:.0f}ms"
-    )
+
+
+def _positive_int(raw: str) -> int:
+    if not re.match(r"^[+-]?\d+$", raw.strip()):
+        raise argparse.ArgumentTypeError(f"must be a positive integer (got {raw!r})")
+    val = int(raw.strip())
+    if val <= 0:
+        raise argparse.ArgumentTypeError(f"must be a positive integer (got {raw!r})")
+    return val
+
+
+def _non_negative_int(raw: str) -> int:
+    if not re.match(r"^[+-]?\d+$", raw.strip()):
+        raise argparse.ArgumentTypeError(f"must be a non-negative integer (got {raw!r})")
+    val = int(raw.strip())
+    if val < 0:
+        raise argparse.ArgumentTypeError(f"must be a non-negative integer (got {raw!r})")
+    return val
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -973,7 +1216,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help='Optional JSON array, {"tuning": [...]}, or newline-separated case IDs',
     )
-    parser.add_argument("--limit", type=int, default=None, help="Optional cap on cases processed")
+    parser.add_argument("--limit", type=_positive_int, default=None, help="Optional cap on cases processed")
     parser.add_argument(
         "--reader",
         default=DEFAULT_READER_MODEL,
@@ -1005,7 +1248,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Skip judging (write cached answers only for external cross-grading)",
     )
     parser.add_argument("--output", required=True, help="Output run JSON path")
-    parser.add_argument("--top-k", type=int, default=20, help="Edges returned per query (default: 20)")
+    parser.add_argument("--top-k", type=_positive_int, default=20, help="Edges returned per query (default: 20)")
     parser.add_argument(
         "--backend",
         choices=("auto", "neo4j", "falkordb"),
@@ -1014,7 +1257,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--bootstrap-resamples",
-        type=int,
+        type=_non_negative_int,
         default=DEFAULT_BOOTSTRAP_RESAMPLES,
         help=f"Bootstrap resamples for 95%% CI (default: {DEFAULT_BOOTSTRAP_RESAMPLES})",
     )
