@@ -1,0 +1,69 @@
+# Vendor Reproduction Adapters
+
+Fair, isolated, reproducible **LongMemEval-S** adapters for comparing third-party agent memory systems head-to-head against AgentOS on identical cases, reader prompts, judge rubrics, pricing, and latency instrumentation.
+
+Each adapter lives in its own directory with an isolated `package.json` or `requirements.txt` so root `agentos-bench` installation and CI stay fast and zero-bloat.
+
+## Available Adapters
+
+| Vendor | Directory | Runtime | Memory APIs | Upstream Repo |
+| --- | --- | --- | --- | --- |
+| **Mem0** | [`vendors/mem0/`](./mem0/) | Node (`mem0ai`) | `Memory` (`mem0ai/oss`) or `MemoryClient` (`MEM0_API_KEY`) | [mem0ai/mem0](https://github.com/mem0ai/mem0) |
+| **Mastra** | [`vendors/mastra/`](./mastra/) | Node (`@mastra/memory` + `@mastra/libsql`) | `Memory` + `LibSQLStore` + `LibSQLVector` (`semanticRecall` / `observationalMemory`) | [mastra-ai/mastra](https://github.com/mastra-ai/mastra) |
+| **Zep / Graphiti** | [`vendors/zep-graphiti/`](./zep-graphiti/) | Python (`graphiti-core`) | `Graphiti.add_episode()` + `Graphiti.search()` (Neo4j or FalkorDB) | [getzep/graphiti](https://github.com/getzep/graphiti) |
+| **EmergenceMem Simple Fast** | [`vendors/emergence-simple-fast/`](./emergence-simple-fast/) | Python (`sentence-transformers`) | Upstream `emergence_simple_fast` 2-call reader | [EmergenceAI/emergence_simple_fast](https://github.com/EmergenceAI/emergence_simple_fast) |
+
+## Shared Head-to-Head Contract
+
+The Mem0, Mastra, and Zep/Graphiti adapters accept the exact same CLI flags and write run JSON in the exact `agentos-bench` shape (`{ totalCases, passedCases, accuracy, totalUsd, costPerCorrect, avgLatencyMs, p50LatencyMs, p95LatencyMs, byType, cases }`):
+
+- `--dataset <path>`: path to `longmemeval_s.json`
+- `--ids-file <path>`: optional JSON array, `{ "tuning": [...] }`, or newline-separated list of case IDs (exact order preserved; missing IDs fail fast)
+- `--limit <n>`: optional case cap for smoke runs
+- `--reader <model>`: default `gpt-6.2-sol` (shared v11 dataset-agnostic reader prompt)
+- `--embedder <model>`: default `text-embedding-3-small`
+- `--judge-model <model>`: default `gpt-6.2-sol` (verbatim LongMemEval upstream judge rubric)
+- `--skip-judge`: skip inline judging and persist cached answers (`actualOutput`, `question`, `expected`, `type`, `metadata.abstention`) for cross-grading with a second judge such as `claude-sonnet-5-5`
+- `--output <path>`: output run JSON path
+
+## Running a Head-to-Head Comparison
+
+```bash
+export OPENAI_API_KEY=sk-...
+
+# 1. AgentOS baseline on a shared --case-ids slice
+pnpm bench run longmemeval-s \
+  --reader gpt-6.2-sol \
+  --embedder-model text-embedding-3-small \
+  --judge-model gpt-6.2-sol \
+  --case-ids data/longmemeval/ids.json
+
+# 2. Mem0 (OSS local mode; set MEM0_API_KEY for managed Cloud)
+(cd vendors/mem0 && npm install && node run-mem0.mjs \
+  --dataset ../../data/longmemeval/longmemeval_s.json \
+  --ids-file ../../data/longmemeval/ids.json \
+  --output ../../results/runs/head2head--mem0.json)
+
+# 3. Mastra (LibSQL semanticRecall; pass --mode observational-memory for OM)
+(cd vendors/mastra && npm install && node run-mastra.mjs \
+  --dataset ../../data/longmemeval/longmemeval_s.json \
+  --ids-file ../../data/longmemeval/ids.json \
+  --output ../../results/runs/head2head--mastra.json)
+
+# 4. Zep / Graphiti (Neo4j or FalkorDB via env vars)
+(cd vendors/zep-graphiti && pip install -r requirements.txt && python run_graphiti.py \
+  --dataset ../../data/longmemeval/longmemeval_s.json \
+  --ids-file ../../data/longmemeval/ids.json \
+  --output ../../results/runs/head2head--zep-graphiti.json)
+
+# 5. Diff any vendor run directly against an AgentOS run (paired McNemar + by-type delta)
+pnpm bench compare results/runs/<agentos-run>.json results/runs/head2head--mem0.json
+```
+
+### Cross-Grading with a Second Judge (`claude-sonnet-5-5`)
+
+Pass `--skip-judge` on each vendor run (or re-read any completed run JSON) to grade identical cached `cases[].actualOutput` answers under an independent judge model such as `claude-sonnet-5-5` without re-ingesting haystacks or re-running vendor retrieval.
+
+## Invitation to Upstream Maintainers
+
+These adapters are meant to be fair, transparent, and open to scrutiny. If you maintain **Mem0**, **Mastra**, **Zep / Graphiti**, or another memory system and want to tune retrieval depth, extraction/observer models, search recipes, or add a new adapter, please open a pull request. Every adapter uses documented public APIs with per-case isolation and no vendor-specific prompt handicaps.
