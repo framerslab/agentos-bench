@@ -34,20 +34,21 @@ docker run -d --name agentos-bench-letta \
   -p 127.0.0.1:8283:8283 \
   -v "${HOME}/.letta/.persist/pgdata:/var/lib/postgresql/data" \
   -e "OPENAI_API_KEY=${OPENAI_API_KEY}" \
-  letta/letta:latest
+  letta/letta:0.34.98
 ```
 
-For any non-local or shared host, always enable Letta server authentication (`SECURE=true` with `LETTA_SERVER_PASSWORD` supplied via secrets management), TLS, and network firewalling.
+For any non-local or shared host, always enable Letta server authentication (`SECURE=true` with `LETTA_SERVER_PASSWORD` supplied via secrets management), TLS (`https://`), and network firewalling. Pass the self-hosted bearer token via `LETTA_LOCAL_API_KEY` (the adapter never sends `LETTA_API_KEY` to self-hosted endpoints).
 
 ### Letta Cloud Mode
 
-To run against managed Letta Cloud instead of local Docker, export `LETTA_API_KEY` and pass `--mode cloud` (or omit `LETTA_BASE_URL` so `--mode auto` detects `LETTA_API_KEY`).
+To run against managed Letta Cloud instead of local Docker, unset `LETTA_BASE_URL`, export `LETTA_API_KEY`, and pass `--mode cloud` (or omit `LETTA_BASE_URL` so `--mode auto` detects `LETTA_API_KEY`).
 
 ## Environment Variables
 
 - `OPENAI_API_KEY` (required): used for the reader/reply model (`--reader`), the inline judge model (`--judge-model`, unless `--skip-judge`), and passed to the local Docker Letta container for embeddings.
-- `LETTA_BASE_URL` (optional, default `http://127.0.0.1:8283` in local mode): base URL of the Letta server.
-- `LETTA_API_KEY` (optional): API key for Letta Cloud (required when `--mode cloud` is selected).
+- `LETTA_BASE_URL` (optional, default `http://127.0.0.1:8283` in local mode): base URL of the Letta server. Plaintext `http://` is permitted only for loopback hosts (`127.0.0.1`, `localhost`, `::1`); remote servers require `https://`.
+- `LETTA_LOCAL_API_KEY` (optional): bearer credential for an authenticated self-hosted Letta server (distinct from `LETTA_API_KEY`).
+- `LETTA_API_KEY` (optional): API key for Letta Cloud (required when `--mode cloud` is selected; strictly bound to verified HTTPS Letta Cloud origins and never sent to self-hosted endpoints).
 
 Never hardcode credentials in source files or commit `.env` files.
 
@@ -85,14 +86,17 @@ node run-letta.mjs \
   --judge-model gpt-6.2-sol \
   --output ../../results/runs/$(date -u +%Y-%m-%dT%H-%M-%S-000)--longmemeval-s--letta.json
 
-# 2. Letta Cloud mode with --skip-judge for external cross-grading with claude-sonnet-5-5
-export LETTA_API_KEY=...
-node run-letta.mjs \
-  --mode cloud \
-  --dataset ../../data/longmemeval/longmemeval_s.json \
-  --limit 25 \
-  --skip-judge \
-  --output ../../results/runs/letta-cloud-smoke.json
+# 2. Letta Cloud mode in a subshell with LETTA_BASE_URL unset so local configuration stays intact below
+(
+  unset LETTA_BASE_URL
+  export LETTA_API_KEY=...
+  node run-letta.mjs \
+    --mode cloud \
+    --dataset ../../data/longmemeval/longmemeval_s.json \
+    --limit 25 \
+    --skip-judge \
+    --output ../../results/runs/letta-cloud-smoke.json
+)
 
 # 3. Multi-session persona benchmark mode (maps persona-pack/1 cards to Core Memory blocks)
 node run-letta.mjs \
@@ -105,4 +109,4 @@ node run-letta.mjs \
 ## Apples-to-Apples Notes
 
 - **Identical (`longmemeval-s`)**: dataset file, `--ids-file` case ordering, v11 reader prompt, reader model, embedder model (`openai/text-embedding-3-small`), LongMemEval upstream judge rubric, OpenAI pricing table, and Mulberry32 bootstrap CI (seed 42).
-- **Vendor-specific**: Letta runs as an out-of-process server (local Docker or Letta Cloud) that computes archival passage embeddings inside the server process. Those server-side embedding calls are billed via the server's `OPENAI_API_KEY` (or Letta Cloud usage) and are not visible in local Node HTTP response headers, so `totalUsd` in this adapter reflects local OpenAI reader and inline judge spend (server-side Letta embedding/agent charges are explicitly excluded). In `--benchmark persona`, `--skip-judge` is recommended when feeding transcripts into the blind multi-seat persona judge (`pnpm bench persona emit`).
+- **Vendor-specific**: Letta runs as an out-of-process server (local Docker or Letta Cloud) that computes archival passage embeddings inside the server process. Those server-side embedding calls are billed via the server's `OPENAI_API_KEY` (or Letta Cloud usage) and are not visible in local Node HTTP response headers, so run artifacts explicitly set `costCompleteness: "partial"` and `config.costScope: "partial-client-only"` (with `config.unmeasuredCosts: ["letta-server-embeddings", "letta-server-agent-llm"]`) so downstream comparisons never confuse client-only spend with full end-to-end cost. In `--benchmark persona`, the pack is validated against the exact `persona-pack/1` layout/gold/cue rules, `card.styleRules` are evaluated post-hoc rather than placed in Core Memory, dry scripts are preserved in `cases` without counting toward scored accuracy, and transcripts + probe metadata are written in the vendor run JSON schema (distinct from `persona-run/1` consumed by `pnpm bench persona emit`).

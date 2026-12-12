@@ -8,8 +8,8 @@
     "run": "node ./run-letta.mjs"
   },
   "dependencies": {
-    "@letta-ai/letta-client": "^1.12.1",
-    "openai": "^4.77.0"
+    "@letta-ai/letta-client": "1.12.1",
+    "openai": "4.77.0"
   },
   "engines": {
     "node": ">=22.13.0"

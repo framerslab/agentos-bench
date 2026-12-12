@@ -31,13 +31,15 @@ import {
   RUBRIC_VERSION,
   aggregateVendorRun,
   buildJudgePrompt,
+  buildPersonaProbeJudgePrompt,
   buildV11ReaderPrompt,
+  classifyJudgeReply,
+  evaluateStyleAdherence,
   exactCallbackHit,
   installOpenAIFetchUsageTap,
   invokeOpenAI,
   loadLongMemEvalCases,
   loadPersonaPackCases,
-  parseJudgeReply,
   parseSessionDate,
   parseVendorArgs,
   requireEnv,
@@ -66,6 +68,7 @@ Options:
   --memory-table <messages|facts|knowledge|documents>
                                         ElizaOS memory table name (default: messages)
   --match-threshold <n>                 Minimum cosine similarity threshold for searchMemories (default: 0)
+  --allow-adapter-fallback              Allow falling back to direct dbAdapter calls if AgentRuntime throws (default: false)
   --bootstrap-resamples <n>             Bootstrap resamples for 95% CI (default: 10000)
   -h, --help                            Show this help text
 
@@ -151,6 +154,9 @@ export function buildDefaultElizaCharacter({ caseSlug, reader, embedder }) {
 /**
  * Map an `agentos-bench` `persona-pack/1` character card onto an ElizaOS `Character`
  * object (`bio`, `lore`, `knowledge`, `style`, `adjectives`, `settings`).
+ *
+ * Intentionally excludes `card.styleRules` so evaluator regex checks are never leaked
+ * into the model prompt (matching `src/benchmarks/persona/instructions.ts`).
  */
 export function mapPersonaCardToElizaCharacter(card, { reader = DEFAULT_READER_MODEL, embedder = DEFAULT_EMBEDDER_MODEL } = {}) {
   if (!card || typeof card !== 'object') {
@@ -165,18 +171,6 @@ export function mapPersonaCardToElizaCharacter(card, { reader = DEFAULT_READER_M
         .filter((t) => typeof t === 'string' && t.trim().length > 0)
         .map((t) => t.trim())
     : [];
-  const styleNotes = Array.isArray(card.styleRules)
-    ? card.styleRules
-        .map((rule) => {
-          if (typeof rule === 'string') return rule.trim();
-          if (rule?.description) return String(rule.description).trim();
-          if (rule?.id) {
-            return `Style rule ${rule.id} (${rule.expect === 'absent' ? 'avoid' : 'maintain'} pattern /${rule.pattern}/)`;
-          }
-          return '';
-        })
-        .filter(Boolean)
-    : [];
 
   return {
     name,
@@ -187,8 +181,8 @@ export function mapPersonaCardToElizaCharacter(card, { reader = DEFAULT_READER_M
     knowledge: [...facts],
     adjectives: [String(card.kind || 'conversational').trim()],
     style: {
-      all: [...styleNotes, 'Keep each reply under 120 words.'],
-      chat: [...styleNotes, 'Stay strictly in character and honor recalled conversation details.'],
+      all: ['Keep each reply under 120 words.'],
+      chat: ['Keep each reply under 120 words.'],
       post: [],
     },
     settings: {
@@ -636,28 +630,101 @@ async function computeEmbedding(embedderClient, embedderModel, text) {
   return res.data?.[0]?.embedding ?? [];
 }
 
-async function storeElizaMemory(runtime, dbAdapter, memory, tableName) {
+/**
+ * Deduplicate normalized memory excerpts by content (keeping the highest score),
+ * sort descending by similarity score, and cap at `topK`.
+ */
+export function mergeRankedExcerpts(groups, topK) {
+  const bestByContent = new Map();
+  for (const group of Array.isArray(groups) ? groups : []) {
+    for (const item of normalizeElizaMemories(group)) {
+      const prev = bestByContent.get(item.content);
+      if (!prev || item.score > prev.score) {
+        bestByContent.set(item.content, item);
+      }
+    }
+  }
+  return [...bestByContent.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, Math.max(0, Number(topK) || 0));
+}
+
+export async function storeElizaMemory(
+  runtime,
+  dbAdapter,
+  memory,
+  tableName,
+  { allowAdapterFallback = false, fallbackCounts = null } = {},
+) {
   if (runtime && typeof runtime.createMemory === 'function') {
     try {
       await runtime.createMemory(memory, tableName, false);
       return;
-    } catch {
-      // Fall back to direct adapter write if runtime requires external plugin init.
+    } catch (err) {
+      if (!allowAdapterFallback) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `ElizaOS AgentRuntime.createMemory failed: ${msg}. ` +
+            'Pass --allow-adapter-fallback only if intentionally bypassing AgentRuntime.',
+        );
+      }
+      if (fallbackCounts) {
+        fallbackCounts.writes += 1;
+        if (fallbackCounts.writes === 1) {
+          process.stderr.write(
+            `[elizaos warn] AgentRuntime.createMemory failed; falling back to direct dbAdapter: ${err instanceof Error ? err.message : String(err)}\n`,
+          );
+        }
+      }
     }
+  } else if (!allowAdapterFallback) {
+    throw new Error('ElizaOS AgentRuntime does not expose createMemory().');
+  } else if (fallbackCounts) {
+    fallbackCounts.writes += 1;
   }
   await dbAdapter.createMemory(memory, tableName, false);
 }
 
-async function queryElizaMemories(runtime, dbAdapter, params) {
+/**
+ * Query ElizaOS memories using pure semantic vector search (intentionally omitting
+ * `query` text so `@elizaos/core`'s lexical rerank never drops threshold-passing
+ * semantic hits that share no words with the question).
+ */
+export async function queryElizaMemories(
+  runtime,
+  dbAdapter,
+  params,
+  { allowAdapterFallback = false, fallbackCounts = null } = {},
+) {
+  const { query: _omittedLexicalFilter, ...semanticParams } = params || {};
   if (runtime && typeof runtime.searchMemories === 'function') {
     try {
-      const hits = await runtime.searchMemories(params);
+      const hits = await runtime.searchMemories(semanticParams);
       if (Array.isArray(hits)) return hits;
-    } catch {
-      // Fall back to direct adapter search if runtime wraps a different adapter property.
+      throw new Error('AgentRuntime.searchMemories returned a non-array response.');
+    } catch (err) {
+      if (!allowAdapterFallback) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `ElizaOS AgentRuntime.searchMemories failed: ${msg}. ` +
+            'Pass --allow-adapter-fallback only if intentionally bypassing AgentRuntime.',
+        );
+      }
+      if (fallbackCounts) {
+        fallbackCounts.searches += 1;
+        if (fallbackCounts.searches === 1) {
+          process.stderr.write(
+            `[elizaos warn] AgentRuntime.searchMemories failed; falling back to direct dbAdapter: ${err instanceof Error ? err.message : String(err)}\n`,
+          );
+        }
+      }
     }
+  } else if (!allowAdapterFallback) {
+    throw new Error('ElizaOS AgentRuntime does not expose searchMemories().');
+  } else if (fallbackCounts) {
+    fallbackCounts.searches += 1;
   }
-  return dbAdapter.searchMemories(params);
+  return dbAdapter.searchMemories(semanticParams);
 }
 
 function buildRunPayload({
@@ -665,6 +732,7 @@ function buildRunPayload({
   runNonce,
   sdkVersions,
   cleanupFailures,
+  runFallbacks,
   casesOut,
   startedAt,
   completedAt,
@@ -679,6 +747,9 @@ function buildRunPayload({
       benchmark: args.benchmark,
       memoryTable: args.memoryTable,
       matchThreshold: args.matchThreshold,
+      allowAdapterFallback: Boolean(args.allowAdapterFallback),
+      runtimeFallbackWrites: runFallbacks?.writes ?? 0,
+      runtimeFallbackSearches: runFallbacks?.searches ?? 0,
       runNonce,
       sdkVersions,
       reader: args.reader,
@@ -691,7 +762,7 @@ function buildRunPayload({
     cases: casesOut,
     startedAt,
     completedAt,
-    bootstrapResamples: args.bootstrapResamples,
+    bootstrapResamples: runStatus === 'partial' ? 0 : args.bootstrapResamples,
   });
 }
 
@@ -705,6 +776,7 @@ async function runLongMemEvalCase({
   embedderClient,
   tap,
   cleanupFailures,
+  runFallbacks,
 }) {
   const scope = buildCaseScope({ runNonce, caseIdx: idx, caseId: c.id });
   const character = buildDefaultElizaCharacter({
@@ -713,6 +785,11 @@ async function runLongMemEvalCase({
     embedder: args.embedder,
   });
   const dbAdapter = createInMemoryVectorDatabaseAdapter();
+  const caseFallbacks = { writes: 0, searches: 0 };
+  const runtimeOpts = {
+    allowAdapterFallback: Boolean(args.allowAdapterFallback),
+    fallbackCounts: caseFallbacks,
+  };
 
   tap.startCase();
   let ingestLatencyMs = null;
@@ -753,7 +830,7 @@ async function runLongMemEvalCase({
         });
         for (const mem of memories) {
           const embedding = await computeEmbedding(embedderClient, args.embedder, mem.content.text);
-          await storeElizaMemory(runtime, dbAdapter, { ...mem, embedding }, args.memoryTable);
+          await storeElizaMemory(runtime, dbAdapter, { ...mem, embedding }, args.memoryTable, runtimeOpts);
         }
       }
     } finally {
@@ -764,15 +841,19 @@ async function runLongMemEvalCase({
     const tQuery = performance.now();
     try {
       const queryEmbedding = await computeEmbedding(embedderClient, args.embedder, c.question);
-      const rawHits = await queryElizaMemories(runtime, dbAdapter, {
-        tableName: args.memoryTable,
-        roomId: scope.roomId,
-        agentId: scope.agentId,
-        embedding: queryEmbedding,
-        query: c.question,
-        count: args.topK,
-        match_threshold: args.matchThreshold,
-      });
+      const rawHits = await queryElizaMemories(
+        runtime,
+        dbAdapter,
+        {
+          tableName: args.memoryTable,
+          roomId: scope.roomId,
+          agentId: scope.agentId,
+          embedding: queryEmbedding,
+          count: args.topK,
+          match_threshold: args.matchThreshold,
+        },
+        runtimeOpts,
+      );
       excerpts = normalizeElizaMemories(rawHits);
 
       const systemPrompt = buildV11ReaderPrompt({
@@ -818,6 +899,11 @@ async function runLongMemEvalCase({
     }
   }
 
+  if (runFallbacks) {
+    runFallbacks.writes += caseFallbacks.writes;
+    runFallbacks.searches += caseFallbacks.searches;
+  }
+
   const sdkUsage = tap.snapshot();
   const adapterUsd = readerUsd + sdkUsage.usd;
   const totalLatencyMs = (ingestLatencyMs ?? 0) + (queryLatencyMs ?? 0);
@@ -848,15 +934,27 @@ async function runLongMemEvalCase({
         maxTokens: 16,
         temperature: 0,
       });
-      const verdict = parseJudgeReply(judgeRes.text);
-      passed = verdict.correct;
-      score = verdict.score;
-      graded = true;
       judgeUsd = judgeRes.usd;
       judgeTokensIn = judgeRes.tokensIn;
       judgeTokensOut = judgeRes.tokensOut;
       judgeReasoning = judgeRes.text;
       judgeModelUsed = judgeRes.model;
+
+      const verdict = classifyJudgeReply(judgeRes.text);
+      if (verdict.valid) {
+        passed = verdict.correct;
+        score = verdict.score;
+        graded = true;
+      } else {
+        passed = null;
+        score = null;
+        graded = false;
+        judgeError = 'Judge returned empty or non-yes/no verdict';
+        judgeModelUsed = 'judge-invalid-reply';
+        process.stderr.write(
+          `[elizaos warn] Judge returned no valid yes/no verdict for case ${c.id}; preserving answer as ungraded.\n`,
+        );
+      }
     } catch (err) {
       judgeError = err instanceof Error ? err.message : String(err);
       passed = null;
@@ -917,6 +1015,8 @@ async function runLongMemEvalCase({
       agentId: scope.agentId,
       roomId: scope.roomId,
       memoryTable: args.memoryTable,
+      runtimeFallbackWrites: caseFallbacks.writes,
+      runtimeFallbackSearches: caseFallbacks.searches,
       cleanupStatus,
       ...(cleanupError ? { cleanupError } : {}),
       retrievedCount: excerpts.length,
@@ -940,6 +1040,7 @@ async function runPersonaScriptCase({
   embedderClient,
   tap,
   cleanupFailures,
+  runFallbacks,
 }) {
   const scope = buildCaseScope({ runNonce, caseIdx: idx, caseId: c.id });
   const character = mapPersonaCardToElizaCharacter(c.card, {
@@ -947,6 +1048,11 @@ async function runPersonaScriptCase({
     embedder: args.embedder,
   });
   const dbAdapter = createInMemoryVectorDatabaseAdapter();
+  const caseFallbacks = { writes: 0, searches: 0 };
+  const runtimeOpts = {
+    allowAdapterFallback: Boolean(args.allowAdapterFallback),
+    fallbackCounts: caseFallbacks,
+  };
 
   tap.startCase();
   let ingestLatencyMs = null;
@@ -993,6 +1099,7 @@ async function runPersonaScriptCase({
             embedding,
           },
           'knowledge',
+          runtimeOpts,
         );
       }
 
@@ -1033,6 +1140,7 @@ async function runPersonaScriptCase({
                 embedding,
               },
               args.memoryTable,
+              runtimeOpts,
             );
           }
         }
@@ -1058,27 +1166,40 @@ async function runPersonaScriptCase({
         const userMessage = c.turns[tIdx];
 
         const queryEmbedding = await computeEmbedding(embedderClient, args.embedder, userMessage);
-        const [msgHits, knowledgeHits] = await Promise.all([
-          queryElizaMemories(runtime, dbAdapter, {
-            tableName: args.memoryTable,
-            roomId: scope.roomId,
-            agentId: scope.agentId,
-            embedding: queryEmbedding,
-            query: userMessage,
-            count: args.topK,
-            match_threshold: args.matchThreshold,
-          }),
-          queryElizaMemories(runtime, dbAdapter, {
-            tableName: 'knowledge',
-            roomId: scope.roomId,
-            agentId: scope.agentId,
-            embedding: queryEmbedding,
-            query: userMessage,
-            count: Math.min(5, args.topK),
-            match_threshold: args.matchThreshold,
-          }),
-        ]);
-        const excerpts = normalizeElizaMemories([...msgHits, ...knowledgeHits]).slice(0, args.topK);
+        const searchPromises = [
+          queryElizaMemories(
+            runtime,
+            dbAdapter,
+            {
+              tableName: args.memoryTable,
+              roomId: scope.roomId,
+              agentId: scope.agentId,
+              embedding: queryEmbedding,
+              count: args.topK,
+              match_threshold: args.matchThreshold,
+            },
+            runtimeOpts,
+          ),
+        ];
+        if (args.memoryTable !== 'knowledge') {
+          searchPromises.push(
+            queryElizaMemories(
+              runtime,
+              dbAdapter,
+              {
+                tableName: 'knowledge',
+                roomId: scope.roomId,
+                agentId: scope.agentId,
+                embedding: queryEmbedding,
+                count: Math.min(5, args.topK),
+                match_threshold: args.matchThreshold,
+              },
+              runtimeOpts,
+            ),
+          );
+        }
+        const searchGroups = await Promise.all(searchPromises);
+        const excerpts = mergeRankedExcerpts(searchGroups, args.topK);
 
         const systemPrompt = buildElizaPersonaSystemPrompt(character, excerpts, { sessionDate });
         const turnPrompt =
@@ -1105,6 +1226,7 @@ async function runPersonaScriptCase({
         readerTokensOut += replyRes.tokensOut;
         readerUsd += replyRes.usd;
 
+        const styleCheck = evaluateStyleAdherence(reply, c.card?.styleRules);
         windowLines.push(`User: ${userMessage}`, `${character.name}: ${reply}`);
         transcript.push({
           turn: turnNumber,
@@ -1113,6 +1235,7 @@ async function runPersonaScriptCase({
           user: userMessage,
           reply,
           recalledCount: excerpts.length,
+          styleAdherence: styleCheck,
         });
 
         // Store the completed live exchange into ElizaOS memory for cross-session recall
@@ -1136,6 +1259,7 @@ async function runPersonaScriptCase({
             embedding: uEmb,
           },
           args.memoryTable,
+          runtimeOpts,
         );
         await storeElizaMemory(
           runtime,
@@ -1150,6 +1274,7 @@ async function runPersonaScriptCase({
             embedding: aEmb,
           },
           args.memoryTable,
+          runtimeOpts,
         );
 
         for (const probe of callbackProbes) {
@@ -1182,18 +1307,20 @@ async function runPersonaScriptCase({
     }
   }
 
+  if (runFallbacks) {
+    runFallbacks.writes += caseFallbacks.writes;
+    runFallbacks.searches += caseFallbacks.searches;
+  }
+
   const sdkUsage = tap.snapshot();
   const adapterUsd = readerUsd + sdkUsage.usd;
   const totalLatencyMs = (ingestLatencyMs ?? 0) + (queryLatencyMs ?? 0);
-  const questionSummary =
-    callbackProbes.length > 0
-      ? callbackProbes.map((p) => `T${p.turn} (${p.span}): ${c.turns[p.turn - 1] ?? ''}`).join(' | ')
-      : c.turns[c.turns.length - 1] || `Persona script ${c.id}`;
-  const expectedSummary = callbackProbes.map((p) => `T${p.turn}=${p.gold}`).join('; ');
-  const actualSummary =
-    callbackChecks.length > 0
-      ? callbackChecks.map((chk) => `T${chk.turn}: ${chk.reply}`).join('\n')
-      : transcript[transcript.length - 1]?.reply ?? '';
+  const probeEval = buildPersonaProbeJudgePrompt({
+    card: c.card,
+    turns: c.turns,
+    transcript,
+    probes: c.probes,
+  });
 
   let passed = null;
   let score = null;
@@ -1202,39 +1329,44 @@ async function runPersonaScriptCase({
   let judgeTokensIn = 0;
   let judgeTokensOut = 0;
   let judgeReasoning = '';
-  let judgeModelUsed = 'skipped';
+  let judgeModelUsed = c.dry ? 'skipped-dry' : 'skipped';
   let judgeError;
 
   if (errorMsg) {
-    passed = false;
-    score = 0;
+    passed = c.dry ? null : false;
+    score = c.dry ? null : 0;
     graded = false;
     judgeModelUsed = 'not-judged-error';
-  } else if (!args.skipJudge) {
+  } else if (!args.skipJudge && !c.dry) {
     tap.pause();
     try {
-      const judgePrompt = buildJudgePrompt(
-        'multi-session',
-        questionSummary,
-        expectedSummary || 'Maintain persona consistency across all turns.',
-        actualSummary,
-        false,
-      );
       const judgeRes = await invokeOpenAI(readerClient, {
         model: args.judgeModel,
-        user: judgePrompt,
+        user: probeEval.prompt,
         maxTokens: 16,
         temperature: 0,
       });
-      const verdict = parseJudgeReply(judgeRes.text);
-      passed = verdict.correct;
-      score = verdict.score;
-      graded = true;
       judgeUsd = judgeRes.usd;
       judgeTokensIn = judgeRes.tokensIn;
       judgeTokensOut = judgeRes.tokensOut;
       judgeReasoning = judgeRes.text;
       judgeModelUsed = judgeRes.model;
+
+      const verdict = classifyJudgeReply(judgeRes.text);
+      if (verdict.valid) {
+        passed = verdict.correct;
+        score = verdict.score;
+        graded = true;
+      } else {
+        passed = null;
+        score = null;
+        graded = false;
+        judgeError = 'Judge returned empty or non-yes/no verdict';
+        judgeModelUsed = 'judge-invalid-reply';
+        process.stderr.write(
+          `[elizaos warn] Judge returned no valid yes/no verdict for persona script ${c.id}; preserving transcript as ungraded.\n`,
+        );
+      }
     } catch (err) {
       judgeError = err instanceof Error ? err.message : String(err);
       passed = null;
@@ -1252,9 +1384,10 @@ async function runPersonaScriptCase({
   return {
     caseId: c.id,
     type: c.type,
-    question: questionSummary,
-    expected: expectedSummary,
-    actualOutput: actualSummary,
+    dry: Boolean(c.dry),
+    question: probeEval.probeSummary,
+    expected: probeEval.expectedSummary,
+    actualOutput: probeEval.actualSummary,
     score,
     passed,
     graded,
@@ -1280,24 +1413,30 @@ async function runPersonaScriptCase({
       judgeModel: judgeModelUsed,
       reasoning: judgeReasoning,
       rubricVersion: RUBRIC_VERSION,
-      ...(args.skipJudge && !errorMsg ? { skipped: true } : {}),
+      gradingScope: 'all-persona-probes',
+      ...(c.dry ? { dry: true } : {}),
+      ...(args.skipJudge && !errorMsg && !c.dry ? { skipped: true } : {}),
       ...(errorMsg ? { skippedDueToError: true } : {}),
       ...(judgeError ? { ungraded: true, judgeError } : {}),
     },
     metadata: {
       caseType: c.type,
       type: c.type,
+      dry: Boolean(c.dry),
       vendor: VENDOR_ID,
       benchmark: PERSONA_BENCHMARK_ID,
       cardId: c.card?.id,
       characterName: character.name,
       agentId: scope.agentId,
       roomId: scope.roomId,
+      runtimeFallbackWrites: caseFallbacks.writes,
+      runtimeFallbackSearches: caseFallbacks.searches,
       cleanupStatus,
       ...(cleanupError ? { cleanupError } : {}),
       callbackExactHits: callbackChecks.filter((chk) => chk.hit).length,
       callbackTotal: callbackChecks.length,
       callbackChecks,
+      probeTurns: probeEval.probeTurns,
       transcript,
       ingestLatencyMs,
       queryLatencyMs,
@@ -1313,6 +1452,7 @@ async function main() {
     benchmark: BENCHMARK_ID,
     memoryTable: 'messages',
     matchThreshold: 0,
+    allowAdapterFallback: false,
   });
 
   if (args.help) {
@@ -1353,6 +1493,7 @@ async function main() {
   const startedAt = new Date().toISOString();
   const casesOut = [];
   const cleanupFailures = [];
+  const runFallbacks = { writes: 0, searches: 0 };
 
   try {
     for (let idx = 0; idx < cases.length; idx += 1) {
@@ -1369,6 +1510,7 @@ async function main() {
               embedderClient,
               tap,
               cleanupFailures,
+              runFallbacks,
             })
           : await runLongMemEvalCase({
               c,
@@ -1380,16 +1522,18 @@ async function main() {
               embedderClient,
               tap,
               cleanupFailures,
+              runFallbacks,
             });
 
       casesOut.push(caseResult);
 
-      // Checkpoint atomically after each completed case so judge/network outages never lose paid answers.
+      // Checkpoint atomically after each completed case (bootstrapResamples=0 on partial writes).
       const checkpointPayload = buildRunPayload({
         args,
         runNonce,
         sdkVersions,
         cleanupFailures,
+        runFallbacks,
         casesOut,
         startedAt,
         completedAt: new Date().toISOString(),
@@ -1399,13 +1543,15 @@ async function main() {
 
       const statusLabel = caseResult.error
         ? 'ERROR'
-        : caseResult.judgeError
-          ? 'UNGRADED(judge-err)'
-          : args.skipJudge
-            ? 'answered'
-            : caseResult.passed
-              ? 'PASS'
-              : 'FAIL';
+        : caseResult.dry
+          ? 'DRY(calibration)'
+          : caseResult.judgeError
+            ? 'UNGRADED(judge-err)'
+            : args.skipJudge
+              ? 'answered'
+              : caseResult.passed
+                ? 'PASS'
+                : 'FAIL';
       const ingestLabel =
         caseResult.ingestLatencyMs !== null ? `${caseResult.ingestLatencyMs.toFixed(0)}ms` : 'n/a';
       const queryLabel =
@@ -1425,6 +1571,7 @@ async function main() {
     runNonce,
     sdkVersions,
     cleanupFailures,
+    runFallbacks,
     casesOut,
     startedAt,
     completedAt,
@@ -1436,11 +1583,11 @@ async function main() {
     payload.gradingStatus === 'graded'
       ? `  accuracy=${(payload.accuracy * 100).toFixed(1)}% ` +
         `[${(payload.accuracyCI.ciLo * 100).toFixed(1)}, ${(payload.accuracyCI.ciHi * 100).toFixed(1)}] ` +
-        `passed=${payload.passedCases}/${payload.totalCases} errors=${payload.errorCases}\n` +
+        `passed=${payload.passedCases}/${payload.scoredCases} (total=${payload.totalCases}, dry=${payload.dryCases}) errors=${payload.errorCases}\n` +
         `  totalUsd=$${payload.totalUsd.toFixed(4)} costPerCorrect=$${payload.costPerCorrect.toFixed(4)} ` +
         `(includes judge $${payload.totalJudgeUsd.toFixed(4)})\n`
       : `  gradingStatus=${payload.gradingStatus} totalCases=${payload.totalCases} ` +
-        `ungraded=${payload.ungradedCases} errors=${payload.errorCases} (regrade before bench compare)\n` +
+        `scored=${payload.scoredCases} dry=${payload.dryCases} ungraded=${payload.ungradedCases} errors=${payload.errorCases} (regrade before bench compare)\n` +
         `  totalUsd=$${payload.totalUsd.toFixed(4)} (includes judge $${payload.totalJudgeUsd.toFixed(4)})\n`;
 
   const fmtMs = (v) => (typeof v === 'number' ? `${v.toFixed(0)}ms` : 'n/a');
@@ -1449,7 +1596,7 @@ async function main() {
       gradeSummary +
       `  end-to-end latency avg=${fmtMs(payload.avgLatencyMs)} p50=${fmtMs(payload.p50LatencyMs)} p95=${fmtMs(payload.p95LatencyMs)}\n` +
       `  query latency avg=${fmtMs(payload.avgQueryLatencyMs)} p50=${fmtMs(payload.p50QueryLatencyMs)} p95=${fmtMs(payload.p95QueryLatencyMs)}\n` +
-      `  ingest latency avg=${fmtMs(payload.avgIngestLatencyMs)} p50=${fmtMs(payload.p50IngestLatencyMs)} p95=${fmtMs(payload.p50IngestLatencyMs)}\n`,
+      `  ingest latency avg=${fmtMs(payload.avgIngestLatencyMs)} p50=${fmtMs(payload.p50IngestLatencyMs)} p95=${fmtMs(payload.p95IngestLatencyMs)}\n`,
   );
 }
 

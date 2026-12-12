@@ -8,8 +8,8 @@
     "run": "node ./run-elizaos.mjs"
   },
   "dependencies": {
-    "@elizaos/core": "^1.7.2",
-    "openai": "^4.77.0"
+    "@elizaos/core": "1.7.2",
+    "openai": "4.77.0"
   },
   "engines": {
     "node": ">=22.13.0"

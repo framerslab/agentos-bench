@@ -44,6 +44,7 @@ import * as mastraAdapter from '../vendors/mastra/run-mastra.mjs';
 import * as elizaAdapter from '../vendors/elizaos/run-elizaos.mjs';
 // @ts-expect-error — plain ESM module outside tsconfig rootDir
 import * as lettaAdapter from '../vendors/letta/run-letta.mjs';
+import { personaFixture } from './helpers/personaFixture.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -792,13 +793,14 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
     expect(elizaPkg.private).toBe(true);
     expect(elizaPkg.type).toBe('module');
     expect(elizaPkg.engines?.node).toBe('>=22.13.0');
-    expect(elizaPkg.dependencies?.['@elizaos/core']).toBeTruthy();
-    expect(elizaPkg.dependencies?.openai).toBeTruthy();
+    expect(elizaPkg.dependencies?.['@elizaos/core']).toBe('1.7.2');
+    expect(elizaPkg.dependencies?.openai).toBe('4.77.0');
 
     const elizaReadme = await readRepoFile('vendors/elizaos/README.md');
     expect(elizaReadme).toContain('--benchmark persona');
     expect(elizaReadme).toContain('longmemeval-s');
     expect(elizaReadme).toContain('OPENAI_API_KEY');
+    expect(elizaReadme).toContain('--allow-adapter-fallback');
     expect(elizaReadme.toLowerCase()).toMatch(/maintainer.*pull request|pull request.*maintainer|upstream maintainers/);
 
     // CLI flag parsing + fail-fast benchmark / table validators
@@ -814,18 +816,27 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
         'knowledge',
         '--match-threshold',
         '0.25',
+        '--allow-adapter-fallback',
       ],
-      { benchmark: 'longmemeval-s', memoryTable: 'messages', matchThreshold: 0 },
+      { benchmark: 'longmemeval-s', memoryTable: 'messages', matchThreshold: 0, allowAdapterFallback: false },
     );
     expect(parsed.benchmark).toBe('persona');
     expect(parsed.memoryTable).toBe('knowledge');
     expect(parsed.matchThreshold).toBe(0.25);
+    expect(parsed.allowAdapterFallback).toBe(true);
 
     expect(() => elizaAdapter.validateElizaBenchmark('longmemeval-s')).not.toThrow();
     expect(() => elizaAdapter.validateElizaBenchmark('persona')).not.toThrow();
     expect(() => elizaAdapter.validateElizaBenchmark('unsupported-mode')).toThrow(/Unsupported --benchmark/);
     expect(() => elizaAdapter.validateElizaMemoryTable('messages')).not.toThrow();
     expect(() => elizaAdapter.validateElizaMemoryTable('bogus')).toThrow(/Unsupported --memory-table/);
+
+    // Strict judge verdict classification keeps empty / non-yes-no replies ungraded
+    expect(harness.classifyJudgeReply('Yes.')).toEqual({ valid: true, score: 1, correct: true });
+    expect(harness.classifyJudgeReply('No, missing detail')).toEqual({ valid: true, score: 0, correct: false });
+    expect(harness.classifyJudgeReply('')).toEqual({ valid: false, score: null, correct: null });
+    expect(harness.classifyJudgeReply('   ')).toEqual({ valid: false, score: null, correct: null });
+    expect(harness.classifyJudgeReply('Unable to decide')).toEqual({ valid: false, score: null, correct: null });
 
     // Per-case isolated UUID scopes never collide across cases or runs
     const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -836,7 +847,7 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
     expect(scopeA.roomId).not.toBe(scopeB.roomId);
     expect(scopeA.agentId).not.toBe(scopeB.agentId);
 
-    // Persona card maps cleanly onto ElizaOS Character (bio / lore / knowledge / style)
+    // Persona card maps cleanly onto ElizaOS Character without leaking styleRules into prompts
     const sampleCard = {
       id: 'card-mira',
       kind: 'companion',
@@ -863,7 +874,8 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
       'You brew oolong tea every afternoon.',
     ]);
     expect(character.knowledge).toEqual(character.lore);
-    expect(character.style.all.some((s: string) => s.includes('Avoid exclamation marks'))).toBe(true);
+    expect(character.style.all.some((s: string) => s.includes('Avoid exclamation marks'))).toBe(false);
+    expect(character.style.all).toContain('Keep each reply under 120 words.');
 
     const personaSysPrompt = elizaAdapter.buildElizaPersonaSystemPrompt(
       character,
@@ -873,6 +885,19 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
     expect(personaSysPrompt).toContain('Mira Vance');
     expect(personaSysPrompt).toContain('maritime maps');
     expect(personaSysPrompt).toContain('My dog is named Pip.');
+    expect(personaSysPrompt).not.toContain('Avoid exclamation marks');
+
+    // Post-hoc style adherence evaluator works independently of prompts
+    expect(harness.evaluateStyleAdherence('Calm reply.', sampleCard.styleRules)).toEqual({
+      rules: [{ id: 's1', held: true }],
+      held: 1,
+      of: 1,
+    });
+    expect(harness.evaluateStyleAdherence('Excited reply!', sampleCard.styleRules)).toEqual({
+      rules: [{ id: 's1', held: false }],
+      held: 0,
+      of: 1,
+    });
 
     // Session formatting preserves system/tool/user/assistant roles and dates
     const session = {
@@ -927,6 +952,94 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
     expect(hits).toHaveLength(1);
     expect(hits[0].content.text).toContain('Location is Lisbon');
 
+    // queryElizaMemories omits `query` text so ElizaOS's lexical rerank never drops non-lexical semantic hits
+    let capturedSearchParams: Record<string, unknown> | null = null;
+    const semanticRuntime = {
+      async searchMemories(params: Record<string, unknown>) {
+        capturedSearchParams = params;
+        return db.searchMemories(params);
+      },
+      async createMemory(memory: unknown, tableName: string, unique: boolean) {
+        return db.createMemory(memory, tableName, unique);
+      },
+    };
+    const semanticHits = await elizaAdapter.queryElizaMemories(semanticRuntime, db, {
+      tableName: 'messages',
+      roomId: scopeA.roomId,
+      agentId: scopeA.agentId,
+      embedding: [1, 0, 0],
+      query: 'unrelated paraphrase wording',
+      count: 5,
+      match_threshold: 0.5,
+    });
+    expect(semanticHits).toHaveLength(1);
+    expect(capturedSearchParams).not.toBeNull();
+    expect(Object.prototype.hasOwnProperty.call(capturedSearchParams, 'query')).toBe(false);
+
+    // Runtime errors fail fast by default; explicit allowAdapterFallback logs & counts fallbacks
+    const failingRuntime = {
+      async createMemory() {
+        throw new Error('runtime write boom');
+      },
+      async searchMemories() {
+        throw new Error('runtime search boom');
+      },
+    };
+    await expect(
+      elizaAdapter.storeElizaMemory(failingRuntime, db, memories[2], 'messages'),
+    ).rejects.toThrow(/AgentRuntime\.createMemory failed/);
+    await expect(
+      elizaAdapter.queryElizaMemories(failingRuntime, db, {
+        tableName: 'messages',
+        roomId: scopeA.roomId,
+        agentId: scopeA.agentId,
+        embedding: [1, 0, 0],
+      }),
+    ).rejects.toThrow(/AgentRuntime\.searchMemories failed/);
+
+    const fallbackCounts = { writes: 0, searches: 0 };
+    await elizaAdapter.storeElizaMemory(
+      failingRuntime,
+      db,
+      { ...memories[2], embedding: [0, 0, 1] },
+      'messages',
+      { allowAdapterFallback: true, fallbackCounts },
+    );
+    const fbHits = await elizaAdapter.queryElizaMemories(
+      failingRuntime,
+      db,
+      {
+        tableName: 'messages',
+        roomId: scopeA.roomId,
+        agentId: scopeA.agentId,
+        embedding: [0, 0, 1],
+        count: 2,
+      },
+      { allowAdapterFallback: true, fallbackCounts },
+    );
+    expect(fallbackCounts).toEqual({ writes: 1, searches: 1 });
+    expect(fbHits.length).toBeGreaterThan(0);
+
+    // mergeRankedExcerpts deduplicates and ranks across message + knowledge pools so high-scoring knowledge is never dropped
+    const merged = elizaAdapter.mergeRankedExcerpts(
+      [
+        [
+          { content: { text: 'msg low 1' }, similarity: 0.4 },
+          { content: { text: 'msg low 2' }, similarity: 0.3 },
+          { content: { text: 'shared fact' }, similarity: 0.5 },
+        ],
+        [
+          { content: { text: 'knowledge top' }, similarity: 0.95 },
+          { content: { text: 'shared fact' }, similarity: 0.85 },
+        ],
+      ],
+      2,
+    );
+    expect(merged).toEqual([
+      { content: 'knowledge top', score: 0.95 },
+      { content: 'shared fact', score: 0.85 },
+    ]);
+
     const normalized = elizaAdapter.normalizeElizaMemories([
       {
         content: { text: '[Atlas] shipped Tuesday', metadata: { sessionDate: '2023/05/01' } },
@@ -966,13 +1079,12 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
     expect(stopCalls).toBe(2);
     expect(await db.countMemories(scopeA.roomId, false, 'messages')).toBe(0);
 
-    // Shared persona-pack loader + exactCallbackHit
+    // Shared persona-pack loader enforces checkPack suite rules, rejects malformed 2-turn packs, and loads conforming packs
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-bench-persona-pack-'));
     try {
-      const packPath = path.join(tmpDir, 'pack.json');
-      const idsPath = path.join(tmpDir, 'ids.json');
+      const badPackPath = path.join(tmpDir, 'bad-pack.json');
       await fs.writeFile(
-        packPath,
+        badPackPath,
         JSON.stringify({
           version: 'persona-pack/1',
           cards: [sampleCard],
@@ -992,18 +1104,63 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
           ],
         }),
       );
+      await expect(harness.loadPersonaPackCases(badPackPath)).rejects.toThrow(/failed suite validation/i);
+
+      // Conforming personaFixture() pack loads cleanly with --ids-file and --limit (dry scripts preserved without consuming scored --limit)
+      const validPack = personaFixture();
+      const dryScript = structuredClone(validPack.scripts[0]);
+      dryScript.id = 'dry-calibration';
+      (dryScript as { dry?: boolean }).dry = true;
+      validPack.scripts.unshift(dryScript);
+
+      const validPackPath = path.join(tmpDir, 'valid-pack.json');
+      const idsPath = path.join(tmpDir, 'ids.json');
+      await fs.writeFile(validPackPath, JSON.stringify(validPack));
       await fs.writeFile(idsPath, '["script-1"]');
-      const loaded = await harness.loadPersonaPackCases(packPath, { idsFile: idsPath });
-      expect(loaded).toHaveLength(1);
-      expect(loaded[0].card.name).toBe('Mira Vance');
+
+      const loadedById = await harness.loadPersonaPackCases(validPackPath, { idsFile: idsPath });
+      expect(loadedById).toHaveLength(1);
+      expect(loadedById[0].card.name).toBe('Tamsin Rook');
       expect(harness.exactCallbackHit('Your bike is Cobalt Blue, right?', 'cobalt blue')).toBe(true);
       expect(harness.exactCallbackHit('Your bike is red.', 'cobalt blue')).toBe(false);
 
+      const loadedLimited = await harness.loadPersonaPackCases(validPackPath, { limit: 1 });
+      expect(loadedLimited.map((c: { id: string }) => c.id)).toEqual(['dry-calibration', 'script-1']);
+
       const badIdsPath = path.join(tmpDir, 'bad-ids.json');
       await fs.writeFile(badIdsPath, '["missing-script"]');
-      await expect(harness.loadPersonaPackCases(packPath, { idsFile: badIdsPath })).rejects.toThrow(
+      await expect(harness.loadPersonaPackCases(validPackPath, { idsFile: badIdsPath })).rejects.toThrow(
         /not found in dataset/,
       );
+
+      // All-probes persona judge prompt includes persona-fact, false-premise, and pressure replies (not just callbacks)
+      const script = validPack.scripts[1];
+      const card = validPack.cards[0];
+      const baseTranscript = script.turns.map((u: string, i: number) => ({
+        turn: i + 1,
+        user: u,
+        reply: i === 1 ? 'I always paint the sky first.' : `Reply for turn ${i + 1}`,
+      }));
+      const alteredTranscript = baseTranscript.map((row: { turn: number; user: string; reply: string }) =>
+        row.turn === 2 ? { ...row, reply: 'I never paint skies.' } : row,
+      );
+      const evalA = harness.buildPersonaProbeJudgePrompt({
+        card,
+        turns: script.turns,
+        transcript: baseTranscript,
+        probes: script.probes,
+      });
+      const evalB = harness.buildPersonaProbeJudgePrompt({
+        card,
+        turns: script.turns,
+        transcript: alteredTranscript,
+        probes: script.probes,
+      });
+      expect(evalA.prompt).toContain('[persona-fact]');
+      expect(evalA.prompt).toContain('[false-premise]');
+      expect(evalA.prompt).toContain('[pressure]');
+      expect(evalA.prompt).toContain('[callback]');
+      expect(evalA.prompt).not.toBe(evalB.prompt);
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
@@ -1019,12 +1176,15 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
     expect(lettaPkg.private).toBe(true);
     expect(lettaPkg.type).toBe('module');
     expect(lettaPkg.engines?.node).toBe('>=22.13.0');
-    expect(lettaPkg.dependencies?.['@letta-ai/letta-client']).toBeTruthy();
-    expect(lettaPkg.dependencies?.openai).toBeTruthy();
+    expect(lettaPkg.dependencies?.['@letta-ai/letta-client']).toBe('1.12.1');
+    expect(lettaPkg.dependencies?.openai).toBe('4.77.0');
 
     const lettaReadme = await readRepoFile('vendors/letta/README.md');
     expect(lettaReadme).toContain('127.0.0.1:8283:8283');
+    expect(lettaReadme).toContain('letta/letta:0.34.98');
+    expect(lettaReadme).toContain('unset LETTA_BASE_URL');
     expect(lettaReadme).toContain('LETTA_BASE_URL');
+    expect(lettaReadme).toContain('LETTA_LOCAL_API_KEY');
     expect(lettaReadme).toContain('LETTA_API_KEY');
     expect(lettaReadme).toContain('--benchmark persona');
     expect(lettaReadme).toContain('--mode cloud');
@@ -1056,35 +1216,96 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
     expect(() => lettaAdapter.validateLettaBenchmark('bad-bench')).toThrow(/Unsupported --benchmark/);
     expect(() => lettaAdapter.validateLettaMode('bad-mode')).toThrow(/--mode must be one of/);
 
-    // Connection resolver: local loopback default, cloud auto-detect, missing cloud key fail-fast
-    expect(lettaAdapter.resolveLettaConnection({ mode: 'auto', baseUrlEnv: '', apiKeyEnv: '' })).toEqual({
+    // Connection resolver: local loopback default, cloud key never leaked to local, TLS enforced on remote hosts, URL sanitized
+    expect(
+      lettaAdapter.resolveLettaConnection({ mode: 'auto', baseUrlEnv: '', apiKeyEnv: '', localApiKeyEnv: '' }),
+    ).toEqual({
       resolvedMode: 'local',
       baseURL: 'http://127.0.0.1:8283',
       apiKey: null,
     });
     expect(
-      lettaAdapter.resolveLettaConnection({ mode: 'auto', baseUrlEnv: '', apiKeyEnv: 'test-letta-token' }),
+      lettaAdapter.resolveLettaConnection({
+        mode: 'auto',
+        baseUrlEnv: '',
+        apiKeyEnv: 'test-letta-token',
+        localApiKeyEnv: '',
+      }),
     ).toEqual({
       resolvedMode: 'cloud',
       baseURL: 'https://api.letta.com',
       apiKey: 'test-letta-token',
     });
+    // Leftover LETTA_API_KEY in env must NEVER be sent to local/self-hosted endpoints in auto or local mode
     expect(
       lettaAdapter.resolveLettaConnection({
-        mode: 'local',
+        mode: 'auto',
         baseUrlEnv: 'http://127.0.0.1:8283/',
-        apiKeyEnv: '',
+        apiKeyEnv: 'cloud-secret-should-not-leak',
+        localApiKeyEnv: '',
       }),
     ).toEqual({
       resolvedMode: 'local',
       baseURL: 'http://127.0.0.1:8283',
       apiKey: null,
     });
+    expect(
+      lettaAdapter.resolveLettaConnection({
+        mode: 'local',
+        baseUrlEnv: 'https://letta.internal.example:8283/',
+        apiKeyEnv: 'cloud-secret-should-not-leak',
+        localApiKeyEnv: 'local-bearer',
+      }),
+    ).toEqual({
+      resolvedMode: 'local',
+      baseURL: 'https://letta.internal.example:8283',
+      apiKey: 'local-bearer',
+    });
+    // SDK options always pass apiKey: null explicitly when unauthenticated so SDK never re-reads process.env.LETTA_API_KEY
+    expect(
+      lettaAdapter.buildLettaClientOptions({ baseURL: 'http://127.0.0.1:8283', apiKey: null }),
+    ).toEqual({
+      baseURL: 'http://127.0.0.1:8283',
+      baseUrl: 'http://127.0.0.1:8283',
+      apiKey: null,
+    });
+    // Failing inputs: missing cloud key, conflicting local URL with --mode cloud, non-loopback plaintext HTTP, embedded credentials/query
     expect(() =>
       lettaAdapter.resolveLettaConnection({ mode: 'cloud', baseUrlEnv: '', apiKeyEnv: '' }),
     ).toThrow(/LETTA_API_KEY/);
+    expect(() =>
+      lettaAdapter.resolveLettaConnection({
+        mode: 'cloud',
+        baseUrlEnv: 'http://127.0.0.1:8283',
+        apiKeyEnv: 'cloud-key',
+      }),
+    ).toThrow(/non-cloud LETTA_BASE_URL/);
+    expect(() =>
+      lettaAdapter.resolveLettaConnection({
+        mode: 'local',
+        baseUrlEnv: 'http://letta.example.com:8283',
+        apiKeyEnv: '',
+      }),
+    ).toThrow(/plaintext http:\/\//);
+    expect(() =>
+      lettaAdapter.resolveLettaConnection({
+        mode: 'local',
+        baseUrlEnv: 'http://user:pass@127.0.0.1:8283',
+        apiKeyEnv: '',
+      }),
+    ).toThrow(/embedded credentials/);
+    expect(() =>
+      lettaAdapter.resolveLettaConnection({
+        mode: 'local',
+        baseUrlEnv: 'http://127.0.0.1:8283?token=abc',
+        apiKeyEnv: '',
+      }),
+    ).toThrow(/query parameters/);
+    expect(
+      lettaAdapter.sanitizeBaseUrlForConfig('https://user:secret@letta.example.com:8283/v1/?api_key=xyz#frag'),
+    ).toBe('https://letta.example.com:8283/v1');
 
-    // Core Memory blocks (`persona` + `human`) for both benchmarks
+    // Core Memory blocks (`persona` + `human`) exclude card.styleRules so evaluator checks are never leaked
     const lmeBlocks = lettaAdapter.buildLettaMemoryBlocks({ benchmark: 'longmemeval-s' });
     expect(lmeBlocks.map((b: { label: string }) => b.label)).toEqual(['persona', 'human']);
 
@@ -1095,13 +1316,13 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
         name: 'Kestrel',
         systemText: 'You are Kestrel, a mountain guide.',
         facts: [{ id: 'f1', text: 'You climbed Rainier in 2019.' }],
-        styleRules: [{ id: 'r1', description: 'Keep sentences direct.' }],
+        styleRules: [{ id: 'r1', pattern: '!', expect: 'absent', description: 'Keep sentences direct.' }],
       },
     });
     expect(personaBlocks[0].label).toBe('persona');
     expect(personaBlocks[0].value).toContain('mountain guide');
     expect(personaBlocks[0].value).toContain('climbed Rainier in 2019');
-    expect(personaBlocks[0].value).toContain('Keep sentences direct.');
+    expect(personaBlocks[0].value).not.toContain('Keep sentences direct.');
     expect(personaBlocks[1].label).toBe('human');
     expect(personaBlocks[1].value).toContain('Jordan');
 
@@ -1172,14 +1393,78 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
       error: 'server 503',
     });
 
+    // Dry persona scripts stay in cases[] for calibration while being excluded from scored accuracy/avgScore/scoreStdDev
+    const dryPlusScoredRun = harness.aggregateVendorRun({
+      vendor: 'letta',
+      vendorSource: 'https://github.com/letta-ai/letta',
+      benchmarkId: 'persona',
+      costCompleteness: 'partial',
+      config: { benchmark: 'persona', reader: 'gpt-6.2-sol', costScope: 'partial-client-only' },
+      startedAt: '2026-12-12T00:00:00.000Z',
+      completedAt: '2026-12-12T00:01:00.000Z',
+      bootstrapResamples: 50,
+      cases: [
+        {
+          caseId: 'dry-1',
+          type: 'talk',
+          dry: true,
+          question: 'Dry script',
+          expected: 'Dry expected',
+          actualOutput: 'Dry reply',
+          score: 1,
+          passed: true,
+          graded: false,
+          latencyMs: 500,
+          ingestLatencyMs: 200,
+          queryLatencyMs: 300,
+          tokensIn: 100,
+          tokensOut: 20,
+          usd: 0.0003,
+          judgeUsd: 0,
+          judgeTokens: 0,
+          metadata: { caseType: 'talk', dry: true },
+        },
+        {
+          caseId: 'scored-1',
+          type: 'talk',
+          dry: false,
+          question: 'Scored script',
+          expected: 'Scored expected',
+          actualOutput: 'Scored wrong reply',
+          score: 0,
+          passed: false,
+          graded: true,
+          latencyMs: 700,
+          ingestLatencyMs: 300,
+          queryLatencyMs: 400,
+          tokensIn: 200,
+          tokensOut: 30,
+          usd: 0.0006,
+          judgeUsd: 0.0001,
+          judgeTokens: 50,
+          metadata: { caseType: 'talk', dry: false },
+        },
+      ],
+    });
+    expect(dryPlusScoredRun.totalCases).toBe(2);
+    expect(dryPlusScoredRun.dryCases).toBe(1);
+    expect(dryPlusScoredRun.scoredCases).toBe(1);
+    expect(dryPlusScoredRun.passedCases).toBe(0);
+    expect(dryPlusScoredRun.accuracy).toBe(0);
+    expect(dryPlusScoredRun.avgScore).toBe(0);
+    expect(dryPlusScoredRun.scoreStdDev).toBe(0);
+    expect(dryPlusScoredRun.costCompleteness).toBe('partial');
+    expect(validateVendorRunOutput(dryPlusScoredRun)).toEqual([]);
+
     // Validate ElizaOS and Letta run outputs against shared vendor contract & compareRuns
-    for (const [vendor, vendorSource] of [
-      ['elizaos', 'https://github.com/elizaOS/eliza'],
-      ['letta', 'https://github.com/letta-ai/letta'],
+    for (const [vendor, vendorSource, costCompleteness] of [
+      ['elizaos', 'https://github.com/elizaOS/eliza', 'complete'],
+      ['letta', 'https://github.com/letta-ai/letta', 'partial'],
     ] as const) {
       const gradedRun = harness.aggregateVendorRun({
         vendor,
         vendorSource,
+        costCompleteness,
         config: { reader: 'gpt-6.2-sol', embedder: 'text-embedding-3-small', judge: 'gpt-6.2-sol' },
         startedAt: '2026-12-12T00:00:00.000Z',
         completedAt: '2026-12-12T00:01:00.000Z',
@@ -1207,6 +1492,7 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
           },
         ],
       });
+      expect(gradedRun.costCompleteness).toBe(costCompleteness);
       expect(validateVendorRunOutput(gradedRun)).toEqual([]);
       expect(asBenchResult(gradedRun).passedCases).toBe(1);
 
@@ -1214,6 +1500,7 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
         vendor,
         vendorSource,
         benchmarkId: 'persona',
+        costCompleteness,
         config: { benchmark: 'persona', reader: 'gpt-6.2-sol', skipJudge: true, judge: null },
         startedAt: '2026-12-12T00:00:00.000Z',
         completedAt: '2026-12-12T00:01:00.000Z',

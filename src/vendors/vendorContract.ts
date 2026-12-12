@@ -110,6 +110,7 @@ export interface VendorCaseOutput {
   question: string;
   expected: string;
   actualOutput: string;
+  dry?: boolean;
   score: number | null;
   passed: boolean | null;
   graded?: boolean;
@@ -135,8 +136,11 @@ export interface VendorRunOutput {
   vendorSource: string;
   gradingStatus?: 'graded' | 'partial' | 'ungraded';
   runStatus?: 'partial' | 'complete';
+  costCompleteness?: 'complete' | 'partial';
   config: Record<string, unknown>;
   totalCases: number;
+  scoredCases?: number;
+  dryCases?: number;
   passedCases: number | null;
   ungradedCases?: number;
   errorCases?: number;
@@ -303,12 +307,16 @@ export function validateVendorRunOutput(run: unknown): string[] {
 
   const seenIds = new Set<string>();
   let passedCount = 0;
+  let scoredCount = 0;
   for (let i = 0; i < cases.length; i += 1) {
     const c = cases[i];
     if (!c || typeof c !== 'object' || Array.isArray(c)) {
       errors.push(`cases[${i}] must be an object.`);
       continue;
     }
+    const isDry = c.dry === true || (c.metadata as Record<string, unknown> | undefined)?.dry === true;
+    if (!isDry) scoredCount += 1;
+
     if (typeof c.caseId !== 'string' || !c.caseId) {
       errors.push(`cases[${i}].caseId must be a non-empty string.`);
     } else if (seenIds.has(c.caseId)) {
@@ -329,7 +337,7 @@ export function validateVendorRunOutput(run: unknown): string[] {
       errors.push(`cases[${i}].actualOutput must be a string.`);
     }
 
-    const caseGraded = isFullyGraded || c.graded === true;
+    const caseGraded = !isDry && (isFullyGraded || c.graded === true);
     if (caseGraded) {
       if (typeof c.passed !== 'boolean') {
         errors.push(`cases[${i}].passed must be a boolean.`);
@@ -342,7 +350,7 @@ export function validateVendorRunOutput(run: unknown): string[] {
     } else {
       if (c.passed !== null && typeof c.passed !== 'boolean') {
         errors.push(`cases[${i}].passed must be a boolean or null for ungraded cases.`);
-      } else if (c.passed === true) {
+      } else if (!isDry && c.passed === true) {
         passedCount += 1;
       }
       if (c.score !== null && (typeof c.score !== 'number' || !Number.isFinite(c.score))) {
@@ -368,12 +376,11 @@ export function validateVendorRunOutput(run: unknown): string[] {
       errors.push(`passedCases (${r.passedCases}) does not match count of passed cases (${passedCount}).`);
     }
     if (
-      typeof r.totalCases === 'number' &&
-      r.totalCases > 0 &&
+      scoredCount > 0 &&
       typeof r.accuracy === 'number' &&
-      Math.abs(r.accuracy - passedCount / r.totalCases) > 1e-9
+      Math.abs(r.accuracy - passedCount / scoredCount) > 1e-9
     ) {
-      errors.push(`accuracy (${r.accuracy}) does not match passedCases / totalCases (${passedCount / r.totalCases}).`);
+      errors.push(`accuracy (${r.accuracy}) does not match passedCases / scoredCases (${passedCount / scoredCount}).`);
     }
   }
 

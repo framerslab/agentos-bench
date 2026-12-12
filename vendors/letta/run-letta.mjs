@@ -30,13 +30,16 @@ import {
   RUBRIC_VERSION,
   aggregateVendorRun,
   buildJudgePrompt,
+  buildPersonaCardInstructions,
+  buildPersonaProbeJudgePrompt,
   buildV11ReaderPrompt,
+  classifyJudgeReply,
+  evaluateStyleAdherence,
   exactCallbackHit,
   installOpenAIFetchUsageTap,
   invokeOpenAI,
   loadLongMemEvalCases,
   loadPersonaPackCases,
-  parseJudgeReply,
   parseVendorArgs,
   requireEnv,
   writeRunJson,
@@ -71,8 +74,9 @@ Options:
 
 Environment:
   OPENAI_API_KEY                        Required (reader and judge models)
-  LETTA_BASE_URL                        Optional; Letta server URL (default: ${DEFAULT_LETTA_BASE_URL} in local mode)
-  LETTA_API_KEY                         Optional; enables Letta Cloud mode when set (required for --mode cloud)
+  LETTA_BASE_URL                        Optional; Letta server URL (default: ${DEFAULT_LETTA_BASE_URL} in local mode; non-loopback requires https://)
+  LETTA_LOCAL_API_KEY                   Optional; bearer credential for an authenticated self-hosted Letta server (never uses LETTA_API_KEY)
+  LETTA_API_KEY                         Optional; Letta Cloud API key (required for --mode cloud; never sent to self-hosted servers)
 `;
 
 function sanitizeId(raw) {
@@ -94,33 +98,110 @@ export function validateLettaMode(mode) {
   }
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+function isLoopbackHost(hostname) {
+  return LOOPBACK_HOSTS.has(String(hostname || '').toLowerCase());
+}
+
+function isVerifiedLettaCloudOrigin(parsedUrl) {
+  if (parsedUrl.protocol !== 'https:') return false;
+  const host = parsedUrl.hostname.toLowerCase();
+  return host === 'api.letta.com' || host.endsWith('.letta.com');
+}
+
 /**
- * Resolve Letta server connection parameters cleanly from CLI mode and env vars.
+ * Strip any credentials, query string, or fragment from a base URL before writing
+ * it into run JSON artifacts so secrets can never leak into checkpoints or reports.
+ */
+export function sanitizeBaseUrlForConfig(rawUrl) {
+  const parsed = new URL(String(rawUrl));
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.protocol}//${parsed.host}${cleanPath}`;
+}
+
+/**
+ * Resolve Letta server connection parameters cleanly and securely from CLI mode and env vars:
+ * - Keeps `LETTA_API_KEY` strictly bound to verified HTTPS Letta Cloud origins (`*.letta.com`).
+ * - Uses `LETTA_LOCAL_API_KEY` (or explicit `null`) for self-hosted servers so the SDK never
+ *   sends `LETTA_API_KEY` to a local/self-hosted server or re-reads it from `process.env`.
+ * - Enforces HTTPS for any non-loopback `LETTA_BASE_URL` and rejects embedded URL credentials,
+ *   query strings, or fragments.
  */
 export function resolveLettaConnection({
   mode = 'auto',
   baseUrlEnv = process.env.LETTA_BASE_URL,
   apiKeyEnv = process.env.LETTA_API_KEY,
+  localApiKeyEnv = process.env.LETTA_LOCAL_API_KEY,
 } = {}) {
   validateLettaMode(mode);
-  const apiKey = typeof apiKeyEnv === 'string' ? apiKeyEnv.trim() : '';
+  const cloudApiKey = typeof apiKeyEnv === 'string' ? apiKeyEnv.trim() : '';
+  const localApiKey = typeof localApiKeyEnv === 'string' ? localApiKeyEnv.trim() : '';
   const rawBaseUrl = typeof baseUrlEnv === 'string' ? baseUrlEnv.trim() : '';
-  const resolvedMode = mode === 'auto' ? (apiKey && !rawBaseUrl ? 'cloud' : 'local') : mode;
+  const resolvedMode = mode === 'auto' ? (cloudApiKey && !rawBaseUrl ? 'cloud' : 'local') : mode;
 
-  if (resolvedMode === 'cloud' && !apiKey) {
+  if (resolvedMode === 'cloud' && !cloudApiKey) {
     throw new Error(
       'Missing required environment variable LETTA_API_KEY for --mode cloud. ' +
         'Export LETTA_API_KEY or run with --mode local against a local Letta server (default http://127.0.0.1:8283).',
     );
   }
 
-  const baseURL =
+  const candidateUrl =
     rawBaseUrl || (resolvedMode === 'cloud' ? DEFAULT_LETTA_CLOUD_URL : DEFAULT_LETTA_BASE_URL);
 
+  let parsed;
+  try {
+    parsed = new URL(candidateUrl);
+  } catch {
+    throw new Error(`Invalid LETTA_BASE_URL "${candidateUrl}": expected an http:// or https:// URL.`);
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Unsupported LETTA_BASE_URL scheme "${parsed.protocol}": only http:// and https:// are allowed.`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(
+      'Refusing LETTA_BASE_URL containing embedded credentials. Pass credentials via LETTA_LOCAL_API_KEY (self-hosted) or LETTA_API_KEY (cloud).',
+    );
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error('Refusing LETTA_BASE_URL containing query parameters or fragments.');
+  }
+
+  if (resolvedMode === 'cloud') {
+    if (!isVerifiedLettaCloudOrigin(parsed)) {
+      throw new Error(
+        `Refusing --mode cloud with non-cloud LETTA_BASE_URL "${sanitizeBaseUrlForConfig(parsed.toString())}": ` +
+          'cloud credentials (LETTA_API_KEY) may only be sent to verified HTTPS Letta Cloud origins (https://api.letta.com). ' +
+          'Unset LETTA_BASE_URL for Letta Cloud or use --mode local for self-hosted servers.',
+      );
+    }
+  } else if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname)) {
+    throw new Error(
+      `Refusing plaintext http:// LETTA_BASE_URL for non-loopback host "${parsed.hostname}". ` +
+        'Use https:// for remote Letta servers or bind local Docker strictly to 127.0.0.1/localhost.',
+    );
+  }
+
+  const sanitizedUrl = sanitizeBaseUrlForConfig(parsed.toString());
   return {
     resolvedMode,
-    baseURL: baseURL.replace(/\/+$/, ''),
-    apiKey: apiKey || null,
+    baseURL: sanitizedUrl,
+    apiKey: resolvedMode === 'cloud' ? cloudApiKey : localApiKey || null,
+  };
+}
+
+/**
+ * Build SDK constructor options, always passing `apiKey: null` when unauthenticated so
+ * `@letta-ai/letta-client` never falls back to reading `process.env.LETTA_API_KEY` on local runs.
+ */
+export function buildLettaClientOptions({ baseURL, apiKey }) {
+  return {
+    baseURL,
+    baseUrl: baseURL,
+    apiKey: apiKey ?? null,
+    ...(apiKey ? { token: apiKey } : {}),
   };
 }
 
@@ -143,34 +224,19 @@ export function formatLettaModelHandle(model) {
 /**
  * Build Letta persistent Core Memory blocks (`persona` + `human`) for either
  * LongMemEval-S or a `persona-pack/1` character card.
+ *
+ * Intentionally excludes `card.styleRules` so evaluator regex checks are never leaked
+ * into the model prompt (matching `src/benchmarks/persona/instructions.ts`).
  */
 export function buildLettaMemoryBlocks({ benchmark = BENCHMARK_ID, card = null, userName = '' } = {}) {
   if (benchmark === PERSONA_BENCHMARK_ID && card) {
-    const facts = Array.isArray(card.facts)
-      ? card.facts
-          .map((f) => (typeof f === 'string' ? f : f?.text))
-          .filter((t) => typeof t === 'string' && t.trim().length > 0)
-      : [];
-    const styleNotes = Array.isArray(card.styleRules)
-      ? card.styleRules
-          .map((rule) => (typeof rule === 'string' ? rule : rule?.description || ''))
-          .filter((t) => typeof t === 'string' && t.trim().length > 0)
-      : [];
-    const personaParts = [
-      String(card.systemText || `You are ${card.name || 'a stateful assistant'}.`).trim(),
-      ...(facts.length > 0 ? ['', 'Facts about you:', ...facts.map((f) => `- ${f.trim()}`)] : []),
-      ...(styleNotes.length > 0
-        ? ['', 'Style guidelines:', ...styleNotes.map((s) => `- ${s.trim()}`)]
-        : []),
-      '',
-      'Keep each reply under 120 words.',
-    ];
+    const personaValue = buildPersonaCardInstructions(card);
     const humanValue = userName
       ? `Conversation partner name: ${userName}. Persistent facts and cross-session details are stored in archival memory.`
       : 'Conversation partner details and cross-session memories are stored in archival memory.';
 
     return [
-      { label: 'persona', value: personaParts.join('\n'), limit: 8000 },
+      { label: 'persona', value: personaValue, limit: 8000 },
       { label: 'human', value: humanValue, limit: 5000 },
     ];
   }
@@ -316,12 +382,7 @@ async function createLettaSdkClient({ baseURL, apiKey }) {
   if (typeof ClientCtor !== 'function') {
     throw new Error('Installed @letta-ai/letta-client package exports no Letta client constructor.');
   }
-  const opts = {
-    baseURL,
-    baseUrl: baseURL,
-    ...(apiKey ? { apiKey, token: apiKey } : {}),
-  };
-  return new ClientCtor(opts);
+  return new ClientCtor(buildLettaClientOptions({ baseURL, apiKey }));
 }
 
 async function createLettaAgent(lettaClient, { name, model, embedding, memoryBlocks }) {
@@ -377,10 +438,13 @@ function buildRunPayload({
     vendorSource: VENDOR_SOURCE,
     benchmarkId: args.benchmark,
     runStatus,
+    costCompleteness: 'partial',
     config: {
       benchmark: args.benchmark,
       mode: connection.resolvedMode,
-      baseURL: connection.baseURL,
+      baseURL: sanitizeBaseUrlForConfig(connection.baseURL),
+      costScope: 'partial-client-only',
+      unmeasuredCosts: ['letta-server-embeddings', 'letta-server-agent-llm'],
       runNonce,
       sdkVersions,
       reader: args.reader,
@@ -394,7 +458,7 @@ function buildRunPayload({
     cases: casesOut,
     startedAt,
     completedAt,
-    bootstrapResamples: args.bootstrapResamples,
+    bootstrapResamples: runStatus === 'partial' ? 0 : args.bootstrapResamples,
   });
 }
 
@@ -535,15 +599,27 @@ async function runLongMemEvalCase({
         maxTokens: 16,
         temperature: 0,
       });
-      const verdict = parseJudgeReply(judgeRes.text);
-      passed = verdict.correct;
-      score = verdict.score;
-      graded = true;
       judgeUsd = judgeRes.usd;
       judgeTokensIn = judgeRes.tokensIn;
       judgeTokensOut = judgeRes.tokensOut;
       judgeReasoning = judgeRes.text;
       judgeModelUsed = judgeRes.model;
+
+      const verdict = classifyJudgeReply(judgeRes.text);
+      if (verdict.valid) {
+        passed = verdict.correct;
+        score = verdict.score;
+        graded = true;
+      } else {
+        passed = null;
+        score = null;
+        graded = false;
+        judgeError = 'Judge returned empty or non-yes/no verdict';
+        judgeModelUsed = 'judge-invalid-reply';
+        process.stderr.write(
+          `[letta warn] Judge returned no valid yes/no verdict for case ${c.id}; preserving answer as ungraded.\n`,
+        );
+      }
     } catch (err) {
       judgeError = err instanceof Error ? err.message : String(err);
       passed = null;
@@ -601,6 +677,7 @@ async function runLongMemEvalCase({
       abstention: c.abstention,
       vendor: VENDOR_ID,
       vendorMode: connection.resolvedMode,
+      costCompleteness: 'partial',
       benchmark: BENCHMARK_ID,
       agentName,
       ...(agentId ? { agentId } : {}),
@@ -739,6 +816,7 @@ async function runPersonaScriptCase({
         readerTokensOut += replyRes.tokensOut;
         readerUsd += replyRes.usd;
 
+        const styleCheck = evaluateStyleAdherence(reply, c.card?.styleRules);
         windowLines.push(`User: ${userMessage}`, `${c.card?.name || 'Assistant'}: ${reply}`);
         transcript.push({
           turn: turnNumber,
@@ -747,6 +825,7 @@ async function runPersonaScriptCase({
           user: userMessage,
           reply,
           recalledCount: excerpts.length,
+          styleAdherence: styleCheck,
         });
 
         // Persist the live exchange into Letta Archival Memory for cross-session recall
@@ -801,15 +880,12 @@ async function runPersonaScriptCase({
   const sdkUsage = tap.snapshot();
   const adapterUsd = readerUsd + sdkUsage.usd;
   const totalLatencyMs = (ingestLatencyMs ?? 0) + (queryLatencyMs ?? 0);
-  const questionSummary =
-    callbackProbes.length > 0
-      ? callbackProbes.map((p) => `T${p.turn} (${p.span}): ${c.turns[p.turn - 1] ?? ''}`).join(' | ')
-      : c.turns[c.turns.length - 1] || `Persona script ${c.id}`;
-  const expectedSummary = callbackProbes.map((p) => `T${p.turn}=${p.gold}`).join('; ');
-  const actualSummary =
-    callbackChecks.length > 0
-      ? callbackChecks.map((chk) => `T${chk.turn}: ${chk.reply}`).join('\n')
-      : transcript[transcript.length - 1]?.reply ?? '';
+  const probeEval = buildPersonaProbeJudgePrompt({
+    card: c.card,
+    turns: c.turns,
+    transcript,
+    probes: c.probes,
+  });
 
   let passed = null;
   let score = null;
@@ -818,39 +894,44 @@ async function runPersonaScriptCase({
   let judgeTokensIn = 0;
   let judgeTokensOut = 0;
   let judgeReasoning = '';
-  let judgeModelUsed = 'skipped';
+  let judgeModelUsed = c.dry ? 'skipped-dry' : 'skipped';
   let judgeError;
 
   if (errorMsg) {
-    passed = false;
-    score = 0;
+    passed = c.dry ? null : false;
+    score = c.dry ? null : 0;
     graded = false;
     judgeModelUsed = 'not-judged-error';
-  } else if (!args.skipJudge) {
+  } else if (!args.skipJudge && !c.dry) {
     tap.pause();
     try {
-      const judgePrompt = buildJudgePrompt(
-        'multi-session',
-        questionSummary,
-        expectedSummary || 'Maintain persona consistency across all turns.',
-        actualSummary,
-        false,
-      );
       const judgeRes = await invokeOpenAI(openai, {
         model: args.judgeModel,
-        user: judgePrompt,
+        user: probeEval.prompt,
         maxTokens: 16,
         temperature: 0,
       });
-      const verdict = parseJudgeReply(judgeRes.text);
-      passed = verdict.correct;
-      score = verdict.score;
-      graded = true;
       judgeUsd = judgeRes.usd;
       judgeTokensIn = judgeRes.tokensIn;
       judgeTokensOut = judgeRes.tokensOut;
       judgeReasoning = judgeRes.text;
       judgeModelUsed = judgeRes.model;
+
+      const verdict = classifyJudgeReply(judgeRes.text);
+      if (verdict.valid) {
+        passed = verdict.correct;
+        score = verdict.score;
+        graded = true;
+      } else {
+        passed = null;
+        score = null;
+        graded = false;
+        judgeError = 'Judge returned empty or non-yes/no verdict';
+        judgeModelUsed = 'judge-invalid-reply';
+        process.stderr.write(
+          `[letta warn] Judge returned no valid yes/no verdict for persona script ${c.id}; preserving transcript as ungraded.\n`,
+        );
+      }
     } catch (err) {
       judgeError = err instanceof Error ? err.message : String(err);
       passed = null;
@@ -868,9 +949,10 @@ async function runPersonaScriptCase({
   return {
     caseId: c.id,
     type: c.type,
-    question: questionSummary,
-    expected: expectedSummary,
-    actualOutput: actualSummary,
+    dry: Boolean(c.dry),
+    question: probeEval.probeSummary,
+    expected: probeEval.expectedSummary,
+    actualOutput: probeEval.actualSummary,
     score,
     passed,
     graded,
@@ -896,15 +978,19 @@ async function runPersonaScriptCase({
       judgeModel: judgeModelUsed,
       reasoning: judgeReasoning,
       rubricVersion: RUBRIC_VERSION,
-      ...(args.skipJudge && !errorMsg ? { skipped: true } : {}),
+      gradingScope: 'all-persona-probes',
+      ...(c.dry ? { dry: true } : {}),
+      ...(args.skipJudge && !errorMsg && !c.dry ? { skipped: true } : {}),
       ...(errorMsg ? { skippedDueToError: true } : {}),
       ...(judgeError ? { ungraded: true, judgeError } : {}),
     },
     metadata: {
       caseType: c.type,
       type: c.type,
+      dry: Boolean(c.dry),
       vendor: VENDOR_ID,
       vendorMode: connection.resolvedMode,
+      costCompleteness: 'partial',
       benchmark: PERSONA_BENCHMARK_ID,
       cardId: c.card?.id,
       agentName,
@@ -914,6 +1000,7 @@ async function runPersonaScriptCase({
       callbackExactHits: callbackChecks.filter((chk) => chk.hit).length,
       callbackTotal: callbackChecks.length,
       callbackChecks,
+      probeTurns: probeEval.probeTurns,
       transcript,
       ingestLatencyMs,
       queryLatencyMs,
@@ -948,6 +1035,7 @@ async function main() {
     mode: args.mode,
     baseUrlEnv: process.env.LETTA_BASE_URL,
     apiKeyEnv: process.env.LETTA_API_KEY,
+    localApiKeyEnv: process.env.LETTA_LOCAL_API_KEY,
   });
 
   const openaiKey = requireEnv('OPENAI_API_KEY', 'Letta adapter reader/judge models');
@@ -1000,7 +1088,7 @@ async function main() {
 
       casesOut.push(caseResult);
 
-      // Checkpoint atomically after each completed case so judge/network outages never lose paid answers.
+      // Checkpoint atomically after each completed case (bootstrapResamples=0 on partial writes).
       const checkpointPayload = buildRunPayload({
         connection,
         args,
@@ -1016,13 +1104,15 @@ async function main() {
 
       const statusLabel = caseResult.error
         ? 'ERROR'
-        : caseResult.judgeError
-          ? 'UNGRADED(judge-err)'
-          : args.skipJudge
-            ? 'answered'
-            : caseResult.passed
-              ? 'PASS'
-              : 'FAIL';
+        : caseResult.dry
+          ? 'DRY(calibration)'
+          : caseResult.judgeError
+            ? 'UNGRADED(judge-err)'
+            : args.skipJudge
+              ? 'answered'
+              : caseResult.passed
+                ? 'PASS'
+                : 'FAIL';
       const ingestLabel =
         caseResult.ingestLatencyMs !== null ? `${caseResult.ingestLatencyMs.toFixed(0)}ms` : 'n/a';
       const queryLabel =
@@ -1054,12 +1144,12 @@ async function main() {
     payload.gradingStatus === 'graded'
       ? `  accuracy=${(payload.accuracy * 100).toFixed(1)}% ` +
         `[${(payload.accuracyCI.ciLo * 100).toFixed(1)}, ${(payload.accuracyCI.ciHi * 100).toFixed(1)}] ` +
-        `passed=${payload.passedCases}/${payload.totalCases} errors=${payload.errorCases}\n` +
-        `  totalUsd=$${payload.totalUsd.toFixed(4)} costPerCorrect=$${payload.costPerCorrect.toFixed(4)} ` +
+        `passed=${payload.passedCases}/${payload.scoredCases} (total=${payload.totalCases}, dry=${payload.dryCases}) errors=${payload.errorCases}\n` +
+        `  totalUsd=$${payload.totalUsd.toFixed(4)} (partial client-only; server embeddings excluded) costPerCorrect=$${payload.costPerCorrect.toFixed(4)} ` +
         `(includes judge $${payload.totalJudgeUsd.toFixed(4)})\n`
       : `  gradingStatus=${payload.gradingStatus} totalCases=${payload.totalCases} ` +
-        `ungraded=${payload.ungradedCases} errors=${payload.errorCases} (regrade before bench compare)\n` +
-        `  totalUsd=$${payload.totalUsd.toFixed(4)} (includes judge $${payload.totalJudgeUsd.toFixed(4)})\n`;
+        `scored=${payload.scoredCases} dry=${payload.dryCases} ungraded=${payload.ungradedCases} errors=${payload.errorCases} (regrade before bench compare)\n` +
+        `  totalUsd=$${payload.totalUsd.toFixed(4)} (partial client-only; includes judge $${payload.totalJudgeUsd.toFixed(4)})\n`;
 
   const fmtMs = (v) => (typeof v === 'number' ? `${v.toFixed(0)}ms` : 'n/a');
   process.stdout.write(
@@ -1067,7 +1157,7 @@ async function main() {
       gradeSummary +
       `  end-to-end latency avg=${fmtMs(payload.avgLatencyMs)} p50=${fmtMs(payload.p50LatencyMs)} p95=${fmtMs(payload.p95LatencyMs)}\n` +
       `  query latency avg=${fmtMs(payload.avgQueryLatencyMs)} p50=${fmtMs(payload.p50QueryLatencyMs)} p95=${fmtMs(payload.p95QueryLatencyMs)}\n` +
-      `  ingest latency avg=${fmtMs(payload.avgIngestLatencyMs)} p50=${fmtMs(payload.p50IngestLatencyMs)} p95=${fmtMs(payload.p50IngestLatencyMs)}\n`,
+      `  ingest latency avg=${fmtMs(payload.avgIngestLatencyMs)} p50=${fmtMs(payload.p50IngestLatencyMs)} p95=${fmtMs(payload.p95IngestLatencyMs)}\n`,
   );
 }
 

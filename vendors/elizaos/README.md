@@ -45,6 +45,7 @@ Never hardcode keys in source files or commit `.env` files.
 | `--top-k <n>` | `20` | Maximum ElizaOS memories retrieved per query |
 | `--memory-table <messages\|facts\|knowledge\|documents>` | `messages` | ElizaOS memory table name |
 | `--match-threshold <n>` | `0` | Minimum cosine similarity threshold passed to `searchMemories` |
+| `--allow-adapter-fallback` | `false` | Allow falling back to direct `dbAdapter` calls if `AgentRuntime` throws (logged & counted in metadata/config) |
 | `--bootstrap-resamples <n>` | `10000` | Resamples for 95% bootstrap CI (seed 42) |
 
 ## Reproducing
@@ -79,4 +80,4 @@ node run-elizaos.mjs \
 ## Apples-to-Apples Notes
 
 - **Identical (`longmemeval-s`)**: dataset file, `--ids-file` case ordering, v11 reader prompt, reader model, embedder model (`text-embedding-3-small`), LongMemEval upstream judge rubric, OpenAI pricing table, and Mulberry32 bootstrap CI (seed 42).
-- **Vendor-specific**: ElizaOS delegates vector persistence and similarity search to a database adapter (`IDatabaseAdapter`). To stay self-contained without requiring an external PostgreSQL/pgvector service, this adapter wires an exact in-memory cosine-similarity `IDatabaseAdapter` into `AgentRuntime` so `createMemory` and `searchMemories` run with zero approximate-index recall loss and zero cross-case state bleed. In `--benchmark persona`, `skip-judge` is recommended when feeding transcripts into the blind multi-seat persona judge (`pnpm bench persona emit`).
+- **Vendor-specific**: ElizaOS delegates vector persistence and similarity search to a database adapter (`IDatabaseAdapter`). To stay self-contained without requiring an external PostgreSQL/pgvector service, this adapter wires an exact in-memory cosine-similarity `IDatabaseAdapter` into `AgentRuntime` so `createMemory` and `searchMemories` run with zero approximate-index recall loss and zero cross-case state bleed. In `--benchmark persona`, the pack is validated against the exact `persona-pack/1` layout/gold/cue rules, `card.styleRules` are evaluated post-hoc rather than shown to the model, dry scripts are preserved in `cases` without counting toward scored accuracy, and transcripts + probe metadata are written in the vendor run JSON schema (distinct from `persona-run/1` consumed by `pnpm bench persona emit`).
