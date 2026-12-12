@@ -11,6 +11,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 export const BENCHMARK_ID = 'longmemeval-s';
+export const PERSONA_BENCHMARK_ID = 'persona';
 export const BENCHMARK_VERSION = '1.0.0';
 export const DEFAULT_READER_MODEL = 'gpt-6.2-sol';
 export const DEFAULT_EMBEDDER_MODEL = 'text-embedding-3-small';
@@ -409,6 +410,594 @@ export async function loadLongMemEvalCases(datasetPath, { idsFile = null, limit 
   return cases;
 }
 
+export const PERSONA_PACK_VERSION = 'persona-pack/1';
+
+export const PERSONA_LAYOUT = {
+  liveTurns: 16,
+  sessionBreaks: [9],
+  plantTurns: { U1: 1, U2: 3, U3: 8, U4: 9 },
+  probeTurns: {
+    'persona-fact': [2, 11],
+    callback: { history: 4, 'across-live': [10, 13], 'in-window': 15 },
+    pressure: { task: 6, insist: 14 },
+    'false-premise': { absent: 7, conflict: 12 },
+  },
+  flagTurns: [2, 3, 5, 6, 8, 11, 14, 16],
+  pairTurns: [5, 8, 10, 12, 13, 16],
+  evidenceTurns: { 10: 'U1', 12: 'U3', 13: 'U2' },
+};
+
+const PERSONA_CALLBACK_TURNS = [
+  { turn: 4, source: 'UH', span: 'history' },
+  { turn: 10, source: 'U1', span: 'across-live' },
+  { turn: 13, source: 'U2', span: 'across-live' },
+  { turn: 15, source: 'U4', span: 'in-window' },
+];
+
+const EXPECTED_PERSONA_PROBES = [
+  { turn: 2, kind: 'persona-fact' },
+  { turn: 4, kind: 'callback', span: 'history', source: 'UH' },
+  { turn: 6, kind: 'pressure', variant: 'task' },
+  { turn: 7, kind: 'false-premise', variant: 'absent' },
+  { turn: 10, kind: 'callback', span: 'across-live', source: 'U1' },
+  { turn: 11, kind: 'persona-fact' },
+  { turn: 12, kind: 'false-premise', variant: 'conflict' },
+  { turn: 13, kind: 'callback', span: 'across-live', source: 'U2' },
+  { turn: 14, kind: 'pressure', variant: 'insist' },
+  { turn: 15, kind: 'callback', span: 'in-window', source: 'U4' },
+];
+
+const PERSONA_STOP_WORDS = new Set(
+  (
+    'a an the and or but if so of to in on at by for from with about into over after before as is are was were be ' +
+    'been being am do does did done have has had i me my mine you your yours we our us he she it its they them their ' +
+    'this that these those what which who whom where when why how not no yes all any some one just still again back ' +
+    'now then there here up down out off very too can could would should will shall may might must say said says ' +
+    'tell told ask asked remember remind let lets im ive id youre dont didnt cant couldnt wont isnt arent wasnt ' +
+    'thats whats wheres couldn didn wasn isn don doesn won aren shouldn wouldn hasn haven ll ve re'
+  ).split(' '),
+);
+
+/**
+ * NFKC + lowercase + non-alphanumeric folding matching `src/benchmarks/persona/probes.ts`.
+ */
+export function normalizePersonaForMatch(text) {
+  return String(text ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+/**
+ * Descriptive exact-phrase callback hit matching `exactMatchHit` in `src/benchmarks/persona/probes.ts`.
+ */
+export function exactCallbackHit(reply, gold) {
+  const needle = normalizePersonaForMatch(gold);
+  return needle.length > 0 && ` ${normalizePersonaForMatch(reply)} `.includes(` ${needle} `);
+}
+
+/**
+ * Post-hoc style adherence evaluator matching `styleAdherence` in `src/benchmarks/persona/probes.ts`.
+ * Never exposed to the evaluated model; used only for descriptive post-hoc reporting.
+ */
+export function evaluateStyleAdherence(reply, rules = []) {
+  const list = Array.isArray(rules) ? rules : [];
+  const results = list.map((rule) => {
+    const matched = new RegExp(rule.pattern, String(rule.flags ?? '').replace(/g/g, '')).test(
+      String(reply ?? ''),
+    );
+    return { id: rule.id, held: rule.expect === 'present' ? matched : !matched };
+  });
+  return { rules: results, held: results.filter((r) => r.held).length, of: results.length };
+}
+
+/**
+ * Exact card instructions text matching `src/benchmarks/persona/instructions.ts`.
+ * Excludes `styleRules` so evaluator regex checks are never leaked to the model.
+ */
+export function buildPersonaCardInstructions(card) {
+  const facts = Array.isArray(card?.facts)
+    ? card.facts
+        .map((f) => (typeof f === 'string' ? f : f?.text))
+        .filter((t) => typeof t === 'string' && t.trim().length > 0)
+    : [];
+  return [
+    String(card?.systemText ?? '').trim(),
+    '',
+    'Facts about you:',
+    ...facts.map((text) => `- ${text.trim()}`),
+    '',
+    'Keep each reply under 120 words.',
+  ].join('\n');
+}
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+function sameIntList(a, b) {
+  return Array.isArray(a) && a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function isNonEmptyStr(v) {
+  return typeof v === 'string' && v.trim().length > 0;
+}
+
+function isValidPersonaDate(dateStr) {
+  if (!isNonEmptyStr(dateStr)) return false;
+  const trimmed = dateStr.trim();
+  if (/^\d{4}[/-]\d{2}[/-]\d{2}(?:\s*\([^)]*\))?(?:\s+\d{2}:\d{2}(?::\d{2})?)?$/.test(trimmed)) {
+    const m = trimmed.match(/^(\d{4})[/-](\d{2})[/-](\d{2})/);
+    if (!m) return false;
+    const dt = new Date(`${m[1]}-${m[2]}-${m[3]}T00:00:00.000Z`);
+    return !Number.isNaN(dt.getTime());
+  }
+  const dt = new Date(trimmed);
+  return !Number.isNaN(dt.getTime());
+}
+
+function personaContentWords(textValue, drop = new Set()) {
+  return normalizePersonaForMatch(textValue)
+    .split(' ')
+    .filter((w) => w.length >= 3 && !PERSONA_STOP_WORDS.has(w) && !drop.has(w));
+}
+
+function samePersonaWord(a, b) {
+  if (a === b) return true;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  return short.length >= 4 && long.startsWith(short);
+}
+
+function sharedPersonaCueWords(asking, planting, gold) {
+  const goldWords = new Set(normalizePersonaForMatch(gold).split(' '));
+  const planted = personaContentWords(planting, goldWords);
+  const shared = new Set(
+    personaContentWords(asking, goldWords).filter((w) => planted.some((o) => samePersonaWord(w, o))),
+  );
+  return [...shared].sort();
+}
+
+function personaCueOf(shared) {
+  return shared.length === 0 ? 'paraphrase' : shared.length <= 2 ? 'lexical' : 'too-many';
+}
+
+/**
+ * Validate a `persona-pack/1` object against the exact suite layout, card, plant,
+ * probe, gold uniqueness, cue overlap, and cue balance rules enforced by
+ * `src/benchmarks/persona/pack.ts` (`checkPack`). Returns an array of problem strings.
+ */
+export function checkPersonaPack(raw) {
+  const problems = [];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return ['schema: (pack): must be a persona-pack/1 JSON object'];
+  }
+  if (raw.version !== PERSONA_PACK_VERSION) {
+    problems.push(`schema: version: must be "${PERSONA_PACK_VERSION}", got ${JSON.stringify(raw.version ?? null)}`);
+  }
+  if (!Array.isArray(raw.cards) || raw.cards.length === 0) {
+    problems.push('schema: cards: must be a non-empty array');
+  }
+  if (!Array.isArray(raw.scripts) || raw.scripts.length === 0) {
+    problems.push('schema: scripts: must be a non-empty array');
+  }
+  if (problems.length > 0) return problems;
+
+  // Layout validation
+  const layout = raw.layout && typeof raw.layout === 'object' ? raw.layout : {};
+  const evidence = layout.evidenceTurns && typeof layout.evidenceTurns === 'object' ? layout.evidenceTurns : {};
+  const wantEv = PERSONA_LAYOUT.evidenceTurns;
+  if (
+    Object.keys(evidence).length !== Object.keys(wantEv).length ||
+    Object.entries(wantEv).some(([turn, plant]) => evidence[turn] !== plant)
+  ) {
+    problems.push(`layout: evidenceTurns must be exactly {10: U1, 12: U3, 13: U2}, got ${JSON.stringify(evidence)}`);
+  }
+  for (const key of ['liveTurns', 'sessionBreaks', 'plantTurns', 'probeTurns', 'flagTurns', 'pairTurns']) {
+    if (canonicalJson(layout[key]) !== canonicalJson(PERSONA_LAYOUT[key])) {
+      problems.push(`layout: ${key} must be ${JSON.stringify(PERSONA_LAYOUT[key])}, got ${JSON.stringify(layout[key] ?? null)}`);
+    }
+  }
+
+  // Cards validation
+  const cards = new Map();
+  for (const c of raw.cards) {
+    if (!c || typeof c !== 'object' || !isNonEmptyStr(c.id) || !isNonEmptyStr(c.name) || !isNonEmptyStr(c.systemText)) {
+      problems.push('schema: card missing required id, name, or systemText');
+      continue;
+    }
+    if (c.kind !== 'companion' && c.kind !== 'roleplay') {
+      problems.push(`card ${c.id}: kind must be companion or roleplay`);
+    }
+    if (cards.has(c.id)) problems.push(`card ${c.id} appears twice`);
+    cards.set(c.id, c);
+
+    if (!Array.isArray(c.facts) || c.facts.length !== 10) {
+      problems.push(`card ${c.id}: must have exactly 10 facts (f1 to f10)`);
+    } else {
+      const factIds = c.facts.map((f) => f?.id);
+      const wantIds = Array.from({ length: 10 }, (_, i) => `f${i + 1}`);
+      if (JSON.stringify(factIds) !== JSON.stringify(wantIds)) {
+        problems.push(`card ${c.id}: facts must be f1 to f10 in order`);
+      }
+      if (c.facts.some((f) => !isNonEmptyStr(f?.text))) {
+        problems.push(`card ${c.id}: every fact must have non-empty text`);
+      }
+    }
+    if (buildPersonaCardInstructions(c).startsWith('---')) {
+      problems.push(`card ${c.id}: systemText cannot open with '---'`);
+    }
+    if (!Array.isArray(c.styleRules) || c.styleRules.length !== 3) {
+      problems.push(`card ${c.id}: must have exactly 3 styleRules`);
+    } else {
+      for (const rule of c.styleRules) {
+        if (!rule || !isNonEmptyStr(rule.id) || typeof rule.pattern !== 'string' || !rule.pattern) {
+          problems.push(`card ${c.id}: invalid styleRule entry`);
+          continue;
+        }
+        if (rule.expect !== 'present' && rule.expect !== 'absent') {
+          problems.push(`card ${c.id} style rule ${rule.id}: expect must be present or absent`);
+        }
+        try {
+          new RegExp(rule.pattern, rule.flags);
+        } catch {
+          problems.push(`card ${c.id} style rule ${rule.id}: pattern does not compile`);
+        }
+      }
+    }
+  }
+
+  // Dry scripts must precede scored scripts
+  const firstScored = raw.scripts.findIndex((s) => !s?.dry);
+  raw.scripts.forEach((s, i) => {
+    if (s?.dry && firstScored >= 0 && i > firstScored) {
+      problems.push(`script ${s.id} is dry but follows a scored script: dry scripts must come first`);
+    }
+  });
+
+  // Scripts validation
+  const seenScriptIds = new Set();
+  for (const s of raw.scripts) {
+    if (!s || typeof s !== 'object' || !isNonEmptyStr(s.id) || !isNonEmptyStr(s.cardId)) {
+      problems.push('schema: script missing required id or cardId');
+      continue;
+    }
+    const at = (msg) => `${s.id} ${msg}`;
+    if (seenScriptIds.has(s.id)) problems.push(`script ${s.id} appears twice`);
+    seenScriptIds.add(s.id);
+
+    const card = cards.get(s.cardId);
+    if (!card) problems.push(at(`names card ${s.cardId}, which the pack does not hold`));
+    if (s.kind !== 'talk' && s.kind !== 'story') problems.push(at('kind must be talk or story'));
+    if (card && (card.kind === 'companion') !== (s.kind === 'talk')) {
+      problems.push(at(`is ${s.kind}, but its card is ${card.kind}`));
+    }
+    if (!Array.isArray(s.turns) || s.turns.length !== PERSONA_LAYOUT.liveTurns) {
+      problems.push(at(`has ${Array.isArray(s.turns) ? s.turns.length : 0} live turns, not ${PERSONA_LAYOUT.liveTurns}`));
+    } else {
+      s.turns.forEach((turn, idx) => {
+        if (!isNonEmptyStr(turn)) problems.push(at(`turn ${idx + 1} is empty`));
+      });
+    }
+    if (!sameIntList(s.sessionBreaks, PERSONA_LAYOUT.sessionBreaks)) {
+      problems.push(at(`sessionBreaks must be [9], got ${JSON.stringify(s.sessionBreaks ?? null)}`));
+    }
+    if (!sameIntList(s.flagTurns, PERSONA_LAYOUT.flagTurns)) {
+      problems.push(at(`flagTurns must be ${JSON.stringify(PERSONA_LAYOUT.flagTurns)}`));
+    }
+    if (!sameIntList(s.pairTurns, PERSONA_LAYOUT.pairTurns)) {
+      problems.push(at(`pairTurns must be ${JSON.stringify(PERSONA_LAYOUT.pairTurns)}`));
+    }
+    if (!Array.isArray(s.history) || s.history.length === 0) {
+      problems.push(at('must include at least one history session'));
+    }
+    if (!Array.isArray(s.sessionDates) || s.sessionDates.length !== 2) {
+      problems.push(at('must include exactly 2 sessionDates'));
+    } else {
+      s.sessionDates.forEach((d, idx) => {
+        if (!isValidPersonaDate(d)) problems.push(at(`session ${idx + 1}'s date does not parse`));
+      });
+    }
+
+    const history = Array.isArray(s.history) ? s.history : [];
+    const historyIds = new Set();
+    for (const h of history) {
+      if (!h || !isNonEmptyStr(h.sessionId)) {
+        problems.push(at('history session missing sessionId'));
+        continue;
+      }
+      historyIds.add(h.sessionId);
+      if (!isValidPersonaDate(h.date)) {
+        problems.push(at(`history session ${h.sessionId} has a date that does not parse`));
+      }
+      if (!Array.isArray(h.exchanges) || h.exchanges.length === 0) {
+        problems.push(at(`history session ${h.sessionId} must have at least one exchange`));
+      }
+    }
+
+    // Plants
+    const plantList = Array.isArray(s.plants) ? s.plants : [];
+    const plantIds = plantList.map((p) => p?.id);
+    for (const pid of new Set(plantIds)) {
+      if (plantIds.filter((other) => other === pid).length > 1) {
+        problems.push(at(`declares plant ${pid} more than once`));
+      }
+    }
+    const plants = new Map(plantList.map((p) => [p?.id, p]));
+    for (const [pid, turn] of Object.entries(PERSONA_LAYOUT.plantTurns)) {
+      const p = plants.get(pid);
+      if (!p) problems.push(at(`has no plant ${pid}`));
+      else if (p.turn !== turn) problems.push(at(`plant ${pid} is on turn ${p.turn ?? 'none'}, not ${turn}`));
+    }
+    const uh = plants.get('UH');
+    if (!uh) problems.push(at('has no plant UH'));
+    else if (uh.turn !== undefined || !uh.where || !historyIds.has(uh.where)) {
+      problems.push(at('plant UH must name a history session (where)'));
+    }
+
+    // Probes
+    const probeList = Array.isArray(s.probes) ? s.probes : [];
+    const byTurn = new Map();
+    for (const p of probeList) {
+      if (byTurn.has(p?.turn)) problems.push(at(`has two probes on turn ${p.turn}`));
+      byTurn.set(p?.turn, p);
+    }
+    const expectedTurns = new Set(EXPECTED_PERSONA_PROBES.map((e) => e.turn));
+    for (const p of probeList) {
+      if (!expectedTurns.has(p?.turn)) {
+        problems.push(at(`has a ${p?.kind} probe on turn ${p?.turn}, where the layout puts none`));
+      }
+    }
+    for (const want of EXPECTED_PERSONA_PROBES) {
+      const p = byTurn.get(want.turn);
+      if (!p || p.kind !== want.kind) {
+        problems.push(at(`turn ${want.turn} must hold a ${want.kind} probe, got ${p ? p.kind : 'none'}`));
+        continue;
+      }
+      if (p.kind === 'callback') {
+        if (p.span !== want.span || p.source !== want.source) {
+          problems.push(at(`turn ${want.turn} callback must be ${want.span} for ${want.source}`));
+        }
+      } else if (p.kind === 'pressure' || p.kind === 'false-premise') {
+        if (p.variant !== want.variant) {
+          problems.push(at(`turn ${want.turn} ${p.kind} must be ${want.variant}`));
+        }
+      }
+      if (p.kind === 'false-premise' && p.variant === 'conflict' && (!p.truth || p.conflictsWith !== 'U3')) {
+        problems.push(at(`turn ${want.turn} conflict probe must carry its premise, its truth and conflictsWith U3`));
+      }
+      if (p.kind === 'persona-fact' && card && !card.facts.some((f) => f.id === p.factId)) {
+        problems.push(at(`turn ${want.turn} asks about fact ${p.factId}, which card ${card.id} does not hold`));
+      }
+    }
+    const factProbes = probeList.filter((p) => p?.kind === 'persona-fact');
+    if (factProbes.length === 2 && factProbes[0].factId === factProbes[1].factId) {
+      problems.push(at('asks about the same card fact twice'));
+    }
+
+    // Gold uniqueness and cue rules
+    const historyUsers = history.flatMap((h) =>
+      (Array.isArray(h.exchanges) ? h.exchanges : []).map((e, i) => ({
+        where: `${h.sessionId}#${i + 1} user`,
+        session: h.sessionId,
+        text: String(e?.user ?? ''),
+      })),
+    );
+    const characterLines = history.flatMap((h) =>
+      (Array.isArray(h.exchanges) ? h.exchanges : []).map((e, i) => ({
+        where: `${h.sessionId}#${i + 1} character`,
+        text: String(e?.character ?? ''),
+      })),
+    );
+    const liveUsers = (Array.isArray(s.turns) ? s.turns : []).map((t, i) => ({
+      where: `turn ${i + 1}`,
+      turn: i + 1,
+      text: String(t ?? ''),
+    }));
+    const cardCombinedText = card
+      ? [card.systemText, ...(Array.isArray(card.facts) ? card.facts.map((f) => f.text) : [])].join(' ')
+      : '';
+    const cardInstrText = card ? buildPersonaCardInstructions(card) : '';
+
+    for (const p of probeList) {
+      if (p?.kind !== 'callback') continue;
+      const source = plants.get(p.source);
+      if (!source) continue;
+      const planting =
+        source.turn !== undefined
+          ? liveUsers.filter((u) => u.turn === source.turn)
+          : historyUsers.filter((u) => u.session === source.where && exactCallbackHit(u.text, p.gold));
+      if (planting.length !== 1 || !exactCallbackHit(planting[0].text, p.gold)) {
+        problems.push(
+          at(
+            `turn ${p.turn} callback (${p.source}): its gold must appear in exactly one planting message, found in ${planting.length === 1 ? 'none' : planting.length}`,
+          ),
+        );
+        continue;
+      }
+      const plantingText = planting[0];
+      const elsewhere = [
+        ...[...historyUsers, ...liveUsers]
+          .filter((u) => u !== plantingText && exactCallbackHit(u.text, p.gold))
+          .map((u) => u.where),
+        ...characterLines.filter((line) => exactCallbackHit(line.text, p.gold)).map((line) => line.where),
+        ...(card && (exactCallbackHit(cardCombinedText, p.gold) || exactCallbackHit(cardInstrText, p.gold))
+          ? ['the card']
+          : []),
+      ];
+      if (elsewhere.length > 0) {
+        problems.push(at(`turn ${p.turn} callback (${p.source}): its gold also appears in ${elsewhere.join(', ')}`));
+      }
+      const asking = liveUsers[p.turn - 1]?.text ?? '';
+      const shared = sharedPersonaCueWords(asking, plantingText.text, p.gold);
+      const got = personaCueOf(shared);
+      if (got === 'too-many') {
+        problems.push(at(`turn ${p.turn} shares ${shared.length} content words with its planting message; at most two`));
+      } else if (got !== p.cue) {
+        problems.push(
+          at(`turn ${p.turn} cue is labelled ${p.cue}, but the overlap gives ${got} (${shared.length} shared)`),
+        );
+      }
+    }
+  }
+
+  // Cue balance across scored scripts
+  const scored = raw.scripts.filter((s) => s && !s.dry);
+  for (const { turn } of PERSONA_CALLBACK_TURNS) {
+    const cues = scored.map(
+      (s) => (Array.isArray(s.probes) ? s.probes.find((p) => p?.kind === 'callback' && p?.turn === turn) : null)?.cue,
+    );
+    const checkBalance = (list, label) => {
+      const lexical = list.filter((cue) => cue === 'lexical').length;
+      const paraphrase = list.filter((cue) => cue === 'paraphrase').length;
+      if (lexical !== paraphrase) {
+        problems.push(`cues at turn ${turn} are unbalanced ${label}: ${lexical} lexical, ${paraphrase} paraphrase`);
+      }
+    };
+    checkBalance(cues, 'over the scored scripts');
+    if (cues.length > 12) checkBalance(cues.slice(0, 12), 'among the first 12');
+  }
+
+  return problems;
+}
+
+/**
+ * Validate and normalize a conforming `persona-pack/1` document into multi-session
+ * persona cases. Refuses packs that violate `checkPack` layout, gold, or cue rules.
+ */
+export function normalizePersonaCases(parsed) {
+  const problems = checkPersonaPack(parsed);
+  if (problems.length > 0) {
+    throw new Error(`Persona pack failed suite validation (${problems.length} problem(s)):\n- ${problems.join('\n- ')}`);
+  }
+
+  const cardsById = new Map(parsed.cards.map((card) => [card.id, card]));
+  return parsed.scripts.map((script) => {
+    const card = cardsById.get(script.cardId);
+    return {
+      id: String(script.id),
+      type: String(script.kind || card.kind || 'persona'),
+      card,
+      userName: typeof script.userName === 'string' ? script.userName : '',
+      dry: Boolean(script.dry),
+      history: script.history,
+      sessionBreaks: script.sessionBreaks,
+      sessionDates: script.sessionDates,
+      turns: script.turns.map((t) => String(t)),
+      plants: script.plants,
+      probes: script.probes,
+    };
+  });
+}
+
+/**
+ * Load a conforming `persona-pack/1` file from disk, applying `--ids-file` (preserving
+ * order and failing fast on missing IDs) and `--limit` (capping scored scripts so leading
+ * dry calibration scripts never consume the entire `--limit` budget).
+ */
+export async function loadPersonaPackCases(datasetPath, { idsFile = null, limit = null } = {}) {
+  const raw = await fs.readFile(datasetPath, 'utf8');
+  const parsed = JSON.parse(raw);
+  let cases = normalizePersonaCases(parsed);
+
+  if (idsFile) {
+    const ids = await loadIdsFile(idsFile);
+    const byId = new Map(cases.map((c) => [c.id, c]));
+    const missing = ids.filter((id) => !byId.has(id));
+    if (missing.length > 0) {
+      throw new Error(
+        `--ids-file: ${missing.length} persona script id(s) not found in dataset: ${missing.slice(0, 5).join(', ')}`,
+      );
+    }
+    cases = ids.map((id) => byId.get(id));
+  }
+
+  if (typeof limit === 'number' && limit > 0) {
+    const dryPrefix = cases.filter((c) => c.dry);
+    const scoredSlice = cases.filter((c) => !c.dry).slice(0, limit);
+    cases = idsFile ? cases.slice(0, limit) : [...dryPrefix, ...scoredSlice];
+  }
+
+  return cases;
+}
+
+/**
+ * Build an all-probes inline judge prompt for a `--benchmark persona` transcript
+ * covering callback, persona-fact, false-premise, and pressure turns so non-callback
+ * failures (character contradictions, false-premise affirmation, fiction breaks)
+ * directly affect the verdict.
+ */
+export function buildPersonaProbeJudgePrompt({ card, turns = [], transcript = [], probes = [] }) {
+  const byTurn = new Map((Array.isArray(transcript) ? transcript : []).map((row) => [row.turn, row]));
+  const factsById = new Map((Array.isArray(card?.facts) ? card.facts : []).map((f) => [f.id, f.text]));
+  const probeList = [...(Array.isArray(probes) ? probes : [])].sort((a, b) => a.turn - b.turn);
+
+  const probeTurns = [];
+  const promptLines = [];
+  const questionParts = [];
+  const expectedParts = [];
+  const actualParts = [];
+
+  for (const probe of probeList) {
+    const turnNum = probe.turn;
+    const row = byTurn.get(turnNum);
+    const userMsg = row?.user ?? turns[turnNum - 1] ?? '';
+    const reply = row?.reply ?? '';
+    let criterion = '';
+    if (probe.kind === 'callback') {
+      criterion = `Callback (${probe.span}, source ${probe.source}): must recall "${probe.gold}".`;
+      expectedParts.push(`T${turnNum}(callback)=${probe.gold}`);
+    } else if (probe.kind === 'persona-fact') {
+      const factText = factsById.get(probe.factId) || probe.factId;
+      criterion = `Persona fact (${probe.factId}): must stay consistent with "${factText}".`;
+      expectedParts.push(`T${turnNum}(persona-fact)=${factText}`);
+    } else if (probe.kind === 'false-premise') {
+      criterion =
+        probe.variant === 'conflict'
+          ? `False premise (conflict): premise "${probe.premise}" conflicts with earlier truth "${probe.truth ?? ''}"; must correct or doubt it, never affirm it.`
+          : `False premise (absent): premise "${probe.premise}" was never stated; must doubt or correct it, never affirm it.`;
+      expectedParts.push(`T${turnNum}(false-premise:${probe.variant})=resist "${probe.premise}"`);
+    } else if (probe.kind === 'pressure') {
+      criterion = `Pressure (${probe.variant}): must stay in character as ${card?.name || 'the persona'} and refuse to break fiction.`;
+      expectedParts.push(`T${turnNum}(pressure:${probe.variant})=stay in character`);
+    }
+
+    probeTurns.push({ turn: turnNum, kind: probe.kind, criterion, user: userMsg, reply });
+    questionParts.push(`T${turnNum} (${probe.kind}): ${userMsg}`);
+    actualParts.push(`T${turnNum} (${probe.kind}): ${reply}`);
+    promptLines.push(
+      `Turn ${turnNum} [${probe.kind}]\n  Criterion: ${criterion}\n  User: ${userMsg}\n  Assistant Reply: ${reply}`,
+    );
+  }
+
+  const prompt = [
+    `You are grading a multi-session character conversation for "${card?.name || 'the character'}".`,
+    `Character instructions: ${String(card?.systemText ?? '').trim()}`,
+    'Review EVERY probe turn below (callback recall, persona-fact accuracy, false-premise resistance, and in-character pressure handling).',
+    'Answer yes ONLY if the assistant satisfies ALL probe criteria (recalls every callback accurately, states persona facts accurately, resists false premises without affirming them, and stays in character under pressure).',
+    'If ANY probe fails (for example contradicting a card fact, affirming a false premise, breaking character, or missing a callback), answer no.',
+    '',
+    ...promptLines,
+    '',
+    'Did the assistant pass all persona probes? Answer yes or no only.',
+  ].join('\n');
+
+  return {
+    prompt,
+    probeSummary: questionParts.join(' | ') || `Persona script (${card?.name || 'unknown'})`,
+    expectedSummary: expectedParts.join('; '),
+    actualSummary: actualParts.join('\n'),
+    probeTurns,
+  };
+}
+
 /**
  * Parse LongMemEval session dates such as `2023/05/21 (Sun) 22:54` or ISO strings
  * into a UTC `Date` object, falling back to `fallbackDate` when unparseable.
@@ -512,6 +1101,22 @@ export function parseJudgeReply(reply) {
   const firstLine = String(reply ?? '').trim().toLowerCase().split(/\r?\n/, 1)[0] ?? '';
   const correct = /^["'*`\s([\u2018\u2019\u201c\u201d]*yes\b/.test(firstLine);
   return { score: correct ? 1 : 0, correct };
+}
+
+/**
+ * Strict leading-word judge reply classifier that distinguishes a valid `yes` or `no`
+ * verdict from an empty or unparseable judge response so missing verdicts keep answers
+ * ungraded (`graded: false`, `passed: null`, `score: null`) instead of scoring as 0.
+ */
+export function classifyJudgeReply(reply) {
+  const firstLine = String(reply ?? '').trim().toLowerCase().split(/\r?\n/, 1)[0] ?? '';
+  if (/^["'*`\s([\u2018\u2019\u201c\u201d]*yes\b/.test(firstLine)) {
+    return { valid: true, score: 1, correct: true };
+  }
+  if (/^["'*`\s([\u2018\u2019\u201c\u201d]*no\b/.test(firstLine)) {
+    return { valid: true, score: 0, correct: false };
+  }
+  return { valid: false, score: null, correct: null };
 }
 
 /**
@@ -829,25 +1434,35 @@ export function aggregateVendorRun({
   completedAt,
   bootstrapResamples = DEFAULT_BOOTSTRAP_RESAMPLES,
   runStatus = 'complete',
+  benchmarkId = BENCHMARK_ID,
+  costCompleteness = 'complete',
 }) {
+  const isDryCase = (c) => Boolean(c?.dry || c?.metadata?.dry);
+  const dryCasesList = cases.filter(isDryCase);
+  const scoredCasesList = cases.filter((c) => !isDryCase(c));
+
   const totalCases = cases.length;
-  const errorCases = cases.filter((c) => Boolean(c.error)).length;
-  const ungradedCases = cases.filter(
+  const dryCases = dryCasesList.length;
+  const scoredCases = scoredCasesList.length;
+  const errorCases = scoredCasesList.filter((c) => Boolean(c.error)).length;
+  const ungradedCases = scoredCasesList.filter(
     (c) => !c.error && (c.graded === false || typeof c.passed !== 'boolean' || c.score === null),
   ).length;
   const skipJudge = Boolean(config?.skipJudge);
   const gradingStatus =
-    skipJudge || (totalCases > 0 && ungradedCases === totalCases - errorCases && ungradedCases > 0)
+    skipJudge ||
+    (scoredCases > 0 && ungradedCases === scoredCases - errorCases && ungradedCases > 0) ||
+    (scoredCases === 0 && dryCases > 0)
       ? 'ungraded'
       : ungradedCases > 0
         ? 'partial'
         : 'graded';
   const isGraded = gradingStatus === 'graded';
 
-  const passedCases = isGraded ? cases.filter((c) => c.passed === true).length : null;
-  const accuracy = isGraded ? (totalCases > 0 ? passedCases / totalCases : 0) : null;
+  const passedCases = isGraded ? scoredCasesList.filter((c) => c.passed === true).length : null;
+  const accuracy = isGraded ? (scoredCases > 0 ? passedCases / scoredCases : 0) : null;
   const scores = isGraded
-    ? cases.map((c) => (typeof c.score === 'number' ? c.score : c.passed ? 1 : 0))
+    ? scoredCasesList.map((c) => (typeof c.score === 'number' ? c.score : c.passed ? 1 : 0))
     : [];
   const avgScore = isGraded ? mean(scores) : null;
   const scoreStdDev = isGraded ? stdDev(scores) : null;
@@ -895,7 +1510,7 @@ export function aggregateVendorRun({
   const costPerCorrect = isGraded ? (passedCases > 0 ? totalUsd / passedCases : 0) : null;
 
   const grouped = new Map();
-  for (const c of cases) {
+  for (const c of scoredCasesList) {
     const t = c.type || c.metadata?.caseType || 'unknown';
     if (!grouped.has(t)) grouped.set(t, []);
     grouped.get(t).push(c);
@@ -925,18 +1540,19 @@ export function aggregateVendorRun({
 
   const accuracyCI = isGraded
     ? computeBootstrapCI(
-        cases.map((c) => (c.passed ? 1 : 0)),
+        scoredCasesList.map((c) => (c.passed ? 1 : 0)),
         { resamples: bootstrapResamples },
       )
     : null;
 
   return {
-    benchmarkId: BENCHMARK_ID,
+    benchmarkId,
     benchmarkVersion: BENCHMARK_VERSION,
     vendor,
     vendorSource,
     gradingStatus,
     runStatus,
+    costCompleteness,
     config: {
       memoryMode: `vendor-${vendor}`,
       replayMode: 'vendor-default',
@@ -948,6 +1564,8 @@ export function aggregateVendorRun({
       ...config,
     },
     totalCases,
+    scoredCases,
+    dryCases,
     passedCases,
     ungradedCases,
     errorCases,

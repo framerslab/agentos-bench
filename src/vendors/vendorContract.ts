@@ -3,7 +3,7 @@
  * @description Shared CLI, manifest, and run-JSON contract for external vendor
  * reproduction adapters under `vendors/`.
  *
- * Ensures every vendor adapter (Mem0, Mastra, Zep/Graphiti, and future additions)
+ * Ensures every vendor adapter (Mem0, Mastra, Zep/Graphiti, ElizaOS, Letta, and future additions)
  * exposes identical CLI flags, reads `--ids-file` identically, and emits run JSON
  * directly consumable by {@link compareRuns} and cross-grading scripts.
  *
@@ -33,7 +33,7 @@ export const REQUIRED_VENDOR_CLI_FLAGS = [
 
 /** Static manifest descriptor for a vendor reproduction adapter. */
 export interface VendorAdapterDescriptor {
-  id: 'mem0' | 'mastra' | 'zep-graphiti';
+  id: 'mem0' | 'mastra' | 'zep-graphiti' | 'elizaos' | 'letta';
   dir: string;
   runtime: 'node' | 'python';
   entrypoint: string;
@@ -44,7 +44,7 @@ export interface VendorAdapterDescriptor {
   optionalEnvVars: readonly string[];
 }
 
-/** Canonical registry of the three vendor reproduction adapters. */
+/** Canonical registry of the vendor reproduction adapters. */
 export const VENDOR_ADAPTERS: readonly VendorAdapterDescriptor[] = [
   {
     id: 'mem0',
@@ -79,6 +79,28 @@ export const VENDOR_ADAPTERS: readonly VendorAdapterDescriptor[] = [
     requiredEnvVars: ['OPENAI_API_KEY'],
     optionalEnvVars: ['NEO4J_URI', 'NEO4J_USER', 'NEO4J_PASSWORD', 'FALKORDB_HOST', 'FALKORDB_PORT'],
   },
+  {
+    id: 'elizaos',
+    dir: 'vendors/elizaos',
+    runtime: 'node',
+    entrypoint: 'vendors/elizaos/run-elizaos.mjs',
+    manifest: 'vendors/elizaos/package.json',
+    readme: 'vendors/elizaos/README.md',
+    requiredPackages: ['@elizaos/core', 'openai'],
+    requiredEnvVars: ['OPENAI_API_KEY'],
+    optionalEnvVars: [],
+  },
+  {
+    id: 'letta',
+    dir: 'vendors/letta',
+    runtime: 'node',
+    entrypoint: 'vendors/letta/run-letta.mjs',
+    manifest: 'vendors/letta/package.json',
+    readme: 'vendors/letta/README.md',
+    requiredPackages: ['@letta-ai/letta-client', 'openai'],
+    requiredEnvVars: ['OPENAI_API_KEY'],
+    optionalEnvVars: ['LETTA_BASE_URL', 'LETTA_API_KEY'],
+  },
 ] as const;
 
 /** Per-case output emitted by every vendor adapter. */
@@ -88,6 +110,7 @@ export interface VendorCaseOutput {
   question: string;
   expected: string;
   actualOutput: string;
+  dry?: boolean;
   score: number | null;
   passed: boolean | null;
   graded?: boolean;
@@ -113,8 +136,11 @@ export interface VendorRunOutput {
   vendorSource: string;
   gradingStatus?: 'graded' | 'partial' | 'ungraded';
   runStatus?: 'partial' | 'complete';
+  costCompleteness?: 'complete' | 'partial';
   config: Record<string, unknown>;
   totalCases: number;
+  scoredCases?: number;
+  dryCases?: number;
   passedCases: number | null;
   ungradedCases?: number;
   errorCases?: number;
@@ -281,12 +307,16 @@ export function validateVendorRunOutput(run: unknown): string[] {
 
   const seenIds = new Set<string>();
   let passedCount = 0;
+  let scoredCount = 0;
   for (let i = 0; i < cases.length; i += 1) {
     const c = cases[i];
     if (!c || typeof c !== 'object' || Array.isArray(c)) {
       errors.push(`cases[${i}] must be an object.`);
       continue;
     }
+    const isDry = c.dry === true || (c.metadata as Record<string, unknown> | undefined)?.dry === true;
+    if (!isDry) scoredCount += 1;
+
     if (typeof c.caseId !== 'string' || !c.caseId) {
       errors.push(`cases[${i}].caseId must be a non-empty string.`);
     } else if (seenIds.has(c.caseId)) {
@@ -307,7 +337,7 @@ export function validateVendorRunOutput(run: unknown): string[] {
       errors.push(`cases[${i}].actualOutput must be a string.`);
     }
 
-    const caseGraded = isFullyGraded || c.graded === true;
+    const caseGraded = !isDry && (isFullyGraded || c.graded === true);
     if (caseGraded) {
       if (typeof c.passed !== 'boolean') {
         errors.push(`cases[${i}].passed must be a boolean.`);
@@ -320,7 +350,7 @@ export function validateVendorRunOutput(run: unknown): string[] {
     } else {
       if (c.passed !== null && typeof c.passed !== 'boolean') {
         errors.push(`cases[${i}].passed must be a boolean or null for ungraded cases.`);
-      } else if (c.passed === true) {
+      } else if (!isDry && c.passed === true) {
         passedCount += 1;
       }
       if (c.score !== null && (typeof c.score !== 'number' || !Number.isFinite(c.score))) {
@@ -346,12 +376,11 @@ export function validateVendorRunOutput(run: unknown): string[] {
       errors.push(`passedCases (${r.passedCases}) does not match count of passed cases (${passedCount}).`);
     }
     if (
-      typeof r.totalCases === 'number' &&
-      r.totalCases > 0 &&
+      scoredCount > 0 &&
       typeof r.accuracy === 'number' &&
-      Math.abs(r.accuracy - passedCount / r.totalCases) > 1e-9
+      Math.abs(r.accuracy - passedCount / scoredCount) > 1e-9
     ) {
-      errors.push(`accuracy (${r.accuracy}) does not match passedCases / totalCases (${passedCount / r.totalCases}).`);
+      errors.push(`accuracy (${r.accuracy}) does not match passedCases / scoredCases (${passedCount / scoredCount}).`);
     }
   }
 

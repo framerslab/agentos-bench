@@ -1,0 +1,17 @@
+{
+  "name": "agentos-bench-vendor-elizaos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Fair, reproducible LongMemEval-S and persona benchmark vendor reproduction adapter for ElizaOS (@elizaos/core).",
+  "type": "module",
+  "scripts": {
+    "run": "node ./run-elizaos.mjs"
+  },
+  "dependencies": {
+    "@elizaos/core": "1.7.2",
+    "openai": "4.77.0"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

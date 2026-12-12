@@ -11,11 +11,13 @@ Each adapter lives in its own directory with an isolated `package.json` or `requ
 | **Mem0** | [`vendors/mem0/`](./mem0/) | Node (`mem0ai`) | `Memory` (`mem0ai/oss`) or `MemoryClient` (`MEM0_API_KEY`) | [mem0ai/mem0](https://github.com/mem0ai/mem0) |
 | **Mastra** | [`vendors/mastra/`](./mastra/) | Node >=22.13 (`@mastra/memory` + `@mastra/libsql`) | `Memory` + `LibSQLStore` + `LibSQLVector` (`semanticRecall`) | [mastra-ai/mastra](https://github.com/mastra-ai/mastra) |
 | **Zep / Graphiti** | [`vendors/zep-graphiti/`](./zep-graphiti/) | Python (`graphiti-core`) | `Graphiti.add_episode()` + `Graphiti.search()` (Neo4j or FalkorDB) | [getzep/graphiti](https://github.com/getzep/graphiti) |
+| **ElizaOS** | [`vendors/elizaos/`](./elizaos/) | Node >=22.13 (`@elizaos/core`) | `AgentRuntime` + `Character` (`bio`/`lore`/`style`) + `createMemory()` / `searchMemories()` (`longmemeval-s` & `persona`) | [elizaOS/eliza](https://github.com/elizaOS/eliza) |
+| **Letta** | [`vendors/letta/`](./letta/) | Node >=22.13 (`@letta-ai/letta-client`) | Stateful agent Core Memory blocks (`persona` + `human`) + Archival Memory passages (`passages.create`/`search`, local Docker or Cloud; `longmemeval-s` & `persona`) | [letta-ai/letta](https://github.com/letta-ai/letta) |
 | **EmergenceMem Simple Fast** | [`vendors/emergence-simple-fast/`](./emergence-simple-fast/) | Python (`sentence-transformers`) | Upstream `emergence_simple_fast` 2-call reader | [EmergenceAI/emergence_simple_fast](https://github.com/EmergenceAI/emergence_simple_fast) |
 
 ## Shared Head-to-Head Contract
 
-The Mem0, Mastra, and Zep/Graphiti adapters accept the exact same CLI flags and write run JSON in the exact `agentos-bench` shape (`{ totalCases, passedCases, accuracy, totalUsd, costPerCorrect, avgLatencyMs, p50LatencyMs, p95LatencyMs, byType, cases }`):
+The Mem0, Mastra, Zep/Graphiti, ElizaOS, and Letta adapters accept the exact same CLI flags and write run JSON in the exact `agentos-bench` shape (`{ totalCases, passedCases, accuracy, totalUsd, costPerCorrect, avgLatencyMs, p50LatencyMs, p95LatencyMs, byType, cases }`):
 
 - `--dataset <path>`: path to `longmemeval_s.json`
 - `--ids-file <path>`: optional JSON array, `{ "tuning": [...] }`, or newline-separated list of case IDs (exact order preserved; missing IDs fail fast)
@@ -58,7 +60,19 @@ pnpm bench run longmemeval-s \
   --ids-file ../../data/longmemeval/ids.json \
   --output ../../results/runs/head2head--zep-graphiti.json)
 
-# 5. Diff any vendor run directly against an AgentOS run (paired McNemar + by-type delta)
+# 5. ElizaOS (@elizaos/core; also supports --benchmark persona)
+(cd vendors/elizaos && npm install && node run-elizaos.mjs \
+  --dataset ../../data/longmemeval/longmemeval_s.json \
+  --ids-file ../../data/longmemeval/ids.json \
+  --output ../../results/runs/head2head--elizaos.json)
+
+# 6. Letta (@letta-ai/letta-client; local Docker at 127.0.0.1:8283 or Cloud via LETTA_API_KEY; also supports --benchmark persona)
+(cd vendors/letta && npm install && node run-letta.mjs \
+  --dataset ../../data/longmemeval/longmemeval_s.json \
+  --ids-file ../../data/longmemeval/ids.json \
+  --output ../../results/runs/head2head--letta.json)
+
+# 7. Diff any vendor run directly against an AgentOS run (paired McNemar + by-type delta)
 pnpm bench compare results/runs/<agentos-run>.json results/runs/head2head--mem0.json
 ```
 
@@ -68,4 +82,4 @@ Pass `--skip-judge` on each vendor run (or re-read any completed run JSON) to gr
 
 ## Invitation to Upstream Maintainers
 
-These adapters are meant to be fair, transparent, and open to scrutiny. If you maintain **Mem0**, **Mastra**, **Zep / Graphiti**, or another memory system and want to tune retrieval depth, extraction/observer models, search recipes, or add a new adapter, please open a pull request. Every adapter uses documented public APIs with per-case isolation and no vendor-specific prompt handicaps.
+These adapters are meant to be fair, transparent, and open to scrutiny. If you maintain **Mem0**, **Mastra**, **Zep / Graphiti**, **ElizaOS**, **Letta**, or another memory system and want to tune retrieval depth, extraction/observer models, search recipes, or add a new adapter, please open a pull request. Every adapter uses documented public APIs with per-case isolation and no vendor-specific prompt handicaps.

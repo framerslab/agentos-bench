@@ -124,6 +124,8 @@ Direct apples-to-apples reproductions of vendor-published memory systems, instru
 - [`vendors/mem0/`](vendors/mem0/) — Mem0 (`mem0ai`) OSS local and Cloud adapter (`run-mem0.mjs`, isolated `package.json`).
 - [`vendors/mastra/`](vendors/mastra/) — Mastra (`@mastra/core`, `@mastra/memory`, `@mastra/libsql`) semantic-recall and observational-memory adapter (`run-mastra.mjs`, isolated `package.json`).
 - [`vendors/zep-graphiti/`](vendors/zep-graphiti/) — Zep / Graphiti (`graphiti-core`) bi-temporal knowledge-graph adapter for Neo4j and FalkorDB (`run_graphiti.py`, isolated `requirements.txt`).
+- [`vendors/elizaos/`](vendors/elizaos/) — ElizaOS (`@elizaos/core`) LongMemEval-S and multi-session persona adapter (`run-elizaos.mjs`, isolated `package.json`).
+- [`vendors/letta/`](vendors/letta/) — Letta (`@letta-ai/letta-client`) stateful Core Memory + Archival Memory adapter for local Docker and Letta Cloud (`run-letta.mjs`, isolated `package.json`).
 - [`vendors/emergence-simple-fast/`](vendors/emergence-simple-fast/) — wraps [`EmergenceAI/emergence_simple_fast`](https://github.com/EmergenceAI/emergence_simple_fast) (their Simple Fast variant at 79% / 3.59 s median per their published numbers; we measure cost+latency in our harness so it can be compared apples-to-apples to AgentOS rows in the LEADERBOARD).
 - (queued) `vendors/supermemory/` — Supermemory TS SDK
 
@@ -222,7 +224,7 @@ Every public entrypoint has TSDoc; type-checked via `pnpm exec tsc --noEmit -p t
     --bootstrap-resamples 10000 \
     --seed 42
   ```
-- Vendor reproductions (Mem0, Mastra, Zep/Graphiti, EmergenceMem Simple Fast): see [`vendors/README.md`](vendors/README.md).
+- Vendor reproductions (Mem0, Mastra, Zep/Graphiti, ElizaOS, Letta, EmergenceMem Simple Fast): see [`vendors/README.md`](vendors/README.md).
 
 ## The GMI driver
 
