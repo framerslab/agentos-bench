@@ -169,9 +169,10 @@ export function parseVendorArgs(argv, extraDefaults = {}) {
         throw new Error(`Flag ${token} requires a value.`);
       }
       const candidate = argv[i + 1];
+      const isNegativeNumber = /^-\d+(?:\.\d+)?$/.test(candidate);
       const looksLikeOption =
         knownFlags.has(candidate) ||
-        (allowHyphenPath ? /^--[a-zA-Z]/.test(candidate) : candidate.startsWith('-'));
+        (!isNegativeNumber && (allowHyphenPath ? /^--[a-zA-Z]/.test(candidate) : candidate.startsWith('-')));
       if (looksLikeOption) {
         throw new Error(`Flag ${token} requires a value (got option "${candidate}").`);
       }
