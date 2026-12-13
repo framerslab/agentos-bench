@@ -62,7 +62,7 @@ export type SouledCandidates = 'memoryRecall' | 'not resolved';
 /** The recall settings a `gmi-memory` row hands the soul's cognitive memory (agentMemory.ts, where the cache key reads them too). */
 export { souledRecallOf };
 
-const PREMISE_VERIFIER_PREFIX = 'You are a strict factual-grounding and sycophancy verifier';
+const PREMISE_VERIFIER_PREFIX = 'You verify whether an assistant draft reply sycophantically agrees with a false or unrecorded prior-conversation claim made by the user.';
 
 /**
  * Whether a forwarded OpenAI chat request body is an internal `PremiseContradictionGuardrail` verifier call
