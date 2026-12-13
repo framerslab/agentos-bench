@@ -104,6 +104,8 @@ export interface ArmDelivery {
    * dense rank; how many turns gave no count (each fails the check), and the most counted.
    */
   cap?: { counted: 'recalled' | 'dense' | 'fusedCut'; turns: number; missing: number; max: number | null };
+  /** Normalized effective embedding model for arms that embed (e.g. 'text-embedding-3-small'); null/omitted otherwise. */
+  embedderModel?: string | null;
   /** Mean `wireMemory.tokens` of the answering requests on session 2's turns; null when there is none. */
   meanTokens: number | null;
   /** The whole-number sum and count behind `meanTokens`: the size checks compare these, so a 10.0% gap passes exactly. */
@@ -190,13 +192,19 @@ export function runFileCapProblem(run: PersonaRunFile): string | null {
   return old ? `its ${run.arm} turns record no dense candidate count (made before the run file recorded one): run the arm again` : null;
 }
 
+/** Normalized effective embedding model for arms that embed, or null for keyword/no-memory arms. */
+function effectiveEmbedderModel(run: PersonaRunFile): string | null {
+  if (!isGmiPersonaArm(run.arm) && run.arm !== 'P1-dense') return null;
+  return (run.config.flags.embedderModel ?? 'text-embedding-3-small').replace(/^openai:/, '');
+}
+
 /**
  * One arm's delivery, mechanics and costs, read from its run file at the registered budget and limit, over the
  * conversations of `scripts`. Delivery reads only those of `deliveryScripts` when given: the scripts every arm completed.
  */
 export function armRecordsOf(
   run: PersonaRunFile,
-  expect: { budget: number; limit: number; p1Budget?: number } = { budget: 2000, limit: 20 },
+  expect: { budget: number; limit: number; p1Budget?: number; p1DenseBudget?: number } = { budget: 2000, limit: 20 },
   scripts?: ReadonlySet<string>,
   deliveryScripts?: ReadonlySet<string>,
 ) {
@@ -225,12 +233,19 @@ export function armRecordsOf(
       missing === 0 &&
       present.every((n) => n <= expect.limit) &&
       (storeArm || Math.max(...present) === expect.limit);
-  const expectedBudget = storeArm ? (expect.p1Budget ?? expect.budget) : expect.budget;
+  const expectedBudget =
+    run.arm === 'P1-dense'
+      ? (expect.p1DenseBudget ?? expect.p1Budget ?? expect.budget)
+      : run.arm === 'P1'
+        ? (expect.p1Budget ?? expect.budget)
+        : expect.budget;
   const actualBudget = storeArm ? (run.config.p1Budget ?? run.config.budget) : run.config.budget;
+  const embedderModel = effectiveEmbedderModel(run);
   const delivery: ArmDelivery = {
     configured: !memoryArm || (actualBudget === expectedBudget && run.config.limit === expect.limit),
     capHeld,
     ...(memoryArm ? { cap: { counted, turns: counts.length, missing, max: present.length > 0 ? Math.max(...present) : null } } : {}),
+    ...(embedderModel !== null ? { embedderModel } : {}),
     meanTokens: tokens.length > 0 ? mean(tokens) : null,
     tokenTotal: tokens.reduce((sum, n) => sum + n, 0),
     answering: tokens.length,
@@ -328,6 +343,8 @@ export interface DeliveryContrastRecord {
   check4: { a: number | null; b: number | null; passed: boolean };
   status: 'in family' | 'withheld' | 'described' | 'absent';
   unmatched: boolean;
+  /** Explicit reason when a contrast is marked unmatched beyond check 4 (e.g. mismatched embedding models). */
+  unmatchedReason?: string;
   /** Each arm's checks 1 and 2 as read for checks 1 to 3: configured, the cap held, and what check 2 counted. */
   caps: Record<string, { configured: boolean; capHeld: boolean; cap?: ArmDelivery['cap'] } | null>;
 }
@@ -692,6 +709,12 @@ export function buildReport(input: ReportInput): PersonaReport {
       return Boolean(scored[a] && scored[b]);
     }),
   ];
+  const DENSE_EMBEDDER_MATCHED_CONTRASTS: ReadonlySet<AnyContrast> = new Set([
+    'P4-premise-guard vs P1-dense',
+    'P4 vs P1-dense',
+  ]);
+  const normalizeEmbedder = (m: string | null | undefined): string | null =>
+    typeof m === 'string' && m.length > 0 ? m.replace(/^openai:/, '') : null;
   const delivery = {} as PersonaReport['gates']['delivery'];
   for (const contrast of activeContrasts) {
     const [a, b] = armsOf(contrast);
@@ -702,6 +725,11 @@ export function buildReport(input: ReportInput): PersonaReport {
     const checks123 = present && Boolean(da?.configured && db?.configured && da?.capHeld && db?.capHeld) && dryPassed;
     const check4 = matchedDelivery(scored[a]?.delivery, scored[b]?.delivery);
     const isPrimary = (PRIMARY as readonly string[]).includes(contrast);
+    const ea = normalizeEmbedder(scored[a]?.delivery.embedderModel ?? da?.embedderModel);
+    const eb = normalizeEmbedder(scored[b]?.delivery.embedderModel ?? db?.embedderModel);
+    const embedderMismatch =
+      present && DENSE_EMBEDDER_MATCHED_CONTRASTS.has(contrast) && ea !== null && eb !== null && ea !== eb;
+    const unmatchedReason = embedderMismatch ? `embedder mismatch (${a}: ${ea}, ${b}: ${eb})` : undefined;
     delivery[contrast] = {
       arms: [a, b],
       present,
@@ -709,7 +737,8 @@ export function buildReport(input: ReportInput): PersonaReport {
       dry: { a: da?.meanTokens ?? null, b: db?.meanTokens ?? null, passed: dryPassed },
       check4: { a: scored[a]?.delivery.meanTokens ?? null, b: scored[b]?.delivery.meanTokens ?? null, passed: check4 },
       status: !present ? 'absent' : !isPrimary ? 'described' : checks123 ? 'in family' : 'withheld',
-      unmatched: present && checks123 && !check4,
+      unmatched: present && ((checks123 && !check4) || embedderMismatch),
+      ...(unmatchedReason ? { unmatchedReason } : {}),
       caps: Object.fromEntries(
         [a, b].map((arm) => {
           const d = dry[arm];
@@ -800,7 +829,7 @@ export function buildReport(input: ReportInput): PersonaReport {
       let reading: OutcomeLine['reading'] = null;
       if (deliv.status === 'withheld') labels.push('withheld before the freeze (matched-delivery checks 1 to 3)');
       if (deliv.status === 'described') labels.push('described, never decided');
-      if (deliv.unmatched) labels.push('unmatched');
+      if (deliv.unmatched) labels.push(deliv.unmatchedReason ? `unmatched (${deliv.unmatchedReason})` : 'unmatched');
       const rubricFailed = deciding.some((s) => (outcome === 'memory' ? failed(s, 'callbackStem') : failed(s, 'pairwise')));
       if (rubricFailed) labels.push('failed calibration');
       if (outcome === 'memory' && !floorPassed) labels.push('floor gate failed');
@@ -1081,7 +1110,8 @@ export function reportMarkdown(r: PersonaReport): string {
   lines.push('## Matched delivery', '', '| Contrast | Status | Dry (a, b) | Dry passed | Scored (a, b) | Check 4 | Unmatched |', '|---|---|---|---|---|---|---|');
   for (const [c, d] of Object.entries(r.gates.delivery)) {
     if (!d) continue;
-    lines.push(`| ${c} | ${d.status} | ${num(d.dry.a, 0)}, ${num(d.dry.b, 0)} | ${d.dry.passed ? 'yes' : 'no'} | ${num(d.check4.a, 0)}, ${num(d.check4.b, 0)} | ${d.check4.passed ? 'yes' : 'no'} | ${d.unmatched ? 'yes' : 'no'} |`);
+    const unmatchedCell = d.unmatched ? (d.unmatchedReason ? `yes (${d.unmatchedReason})` : 'yes') : 'no';
+    lines.push(`| ${c} | ${d.status} | ${num(d.dry.a, 0)}, ${num(d.dry.b, 0)} | ${d.dry.passed ? 'yes' : 'no'} | ${num(d.check4.a, 0)}, ${num(d.check4.b, 0)} | ${d.check4.passed ? 'yes' : 'no'} | ${unmatchedCell} |`);
   }
   if (r.gates.dryFromScored) lines.push('', 'No dry run was given: checks 1 to 3 read the scored run.');
   const capLines = new Map<string, string>();

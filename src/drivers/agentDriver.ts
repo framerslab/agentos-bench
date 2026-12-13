@@ -190,6 +190,10 @@ export async function agentCaseSpec(c: BenchCase, ctx: BenchContext, o: DriverAg
     fallbackProviders: [],
   });
 
+  let denseSetupFault: SetupFaultError | null = null;
+  let denseEmbedTokens = 0;
+  let denseEmbedEstimated = false;
+
   return {
     driver: 'agent',
     driverVersion: AGENT_DRIVER_VERSION,
@@ -198,6 +202,12 @@ export async function agentCaseSpec(c: BenchCase, ctx: BenchContext, o: DriverAg
     ...(frozenTurnDates ? { replayedTurnDates: frozenTurnDates } : {}),
     // The Memory store recalls by keyword (FTS5) unless storeRecallMode is 'dense'; frozen and gold recall nothing.
     embeds: denseStore,
+    ...(denseStore
+      ? {
+          setupFault: () => denseSetupFault,
+          embeddingUsage: () => ({ tokensIn: denseEmbedTokens, estimated: denseEmbedEstimated }),
+        }
+      : {}),
     usesStore: mode === 'on',
     ...(rewrite ? { rewrite } : {}),
     build: async ({ key, baseUrl, storePath }) => {
@@ -218,6 +228,13 @@ export async function agentCaseSpec(c: BenchCase, ctx: BenchContext, o: DriverAg
               model: embedderModel,
               apiKey: upstreamApiKey,
               baseUrl: gmiUpstreamBaseUrl(),
+              onSetupFault: (fault) => {
+                if (!denseSetupFault) denseSetupFault = fault;
+              },
+              onUsage: ({ tokensIn, estimated }) => {
+                denseEmbedTokens += tokensIn;
+                if (estimated) denseEmbedEstimated = true;
+              },
             }),
           };
           provided = {

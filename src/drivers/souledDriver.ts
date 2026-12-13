@@ -211,11 +211,11 @@ export function souledCaseSpec(_c: BenchCase, ctx: BenchContext, o: DriverAgentO
             if (messages) return { ...ctx, messages };
           }) satisfies Hook } : {}),
         };
+        // Disable built-in premiseGuard in both branches so unguarded baselines stay unguarded
+        // and guarded arms run only the explicitly configured PremiseContradictionGuardrail pack.
+        (souledOptions as unknown as Record<string, unknown>).premiseGuard = false;
         if (guardrailExtensions) {
           (souledOptions as unknown as Record<string, unknown>).extensions = guardrailExtensions;
-        } else {
-          // Keep unguarded P4 baseline unguarded even on @framers/agentos releases where PremiseContradictionGuardrail defaults on.
-          (souledOptions as unknown as Record<string, unknown>).premiseGuard = false;
         }
         built = await souledAgent(souledOptions);
       } catch (err: unknown) {

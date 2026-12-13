@@ -14,6 +14,7 @@
  */
 import type { AgentMemoryProvider } from '@framers/agentos';
 import type { BenchCase } from '../core/IBenchmark.js';
+import { SetupFaultError } from '../core/setupFault.js';
 
 /** How many traces a recall reads unless the run sets a limit (`--store-recall-limit`): the souled provider's `RECALL_LIMIT`. */
 export const STORE_RECALL_LIMIT = 8;
@@ -34,13 +35,15 @@ export function parseStoreRecallMode(value: string): StoreRecallMode {
 /** Computes a dense vector embedding for one piece of text. */
 export type DenseEmbedder = (text: string) => Promise<number[]>;
 
-/** Cosine similarity between two vectors; returns 0 if either vector has zero norm or is empty. */
+/** Cosine similarity between two equal-length vectors; returns 0 if either vector has zero norm or is empty. */
 export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
-  const len = Math.min(a.length, b.length);
+  if (a.length !== b.length) {
+    throw new Error(`cosineSimilarity: vector dimension mismatch (${a.length} vs ${b.length})`);
+  }
   let dot = 0;
   let normA = 0;
   let normB = 0;
-  for (let i = 0; i < len; i += 1) {
+  for (let i = 0; i < a.length; i += 1) {
     const av = a[i]!;
     const bv = b[i]!;
     dot += av * bv;
@@ -51,39 +54,144 @@ export function cosineSimilarity(a: readonly number[], b: readonly number[]): nu
   return denom > 0 ? dot / denom : 0;
 }
 
+const DEFAULT_EMBED_TIMEOUT_MS = 30_000;
+const DEFAULT_EMBED_MAX_RETRIES = 2;
+const DEFAULT_EMBED_RETRY_BASE_MS = 250;
+
+/** Usage reported (or estimated when omitted by an endpoint) for one dense embedding request. */
+export interface DenseEmbedUsage {
+  tokensIn: number;
+  estimated: boolean;
+}
+
 /**
  * Creates a {@link DenseEmbedder} backed by OpenAI's `/embeddings` endpoint at `baseUrl` under `apiKey`.
  * Sends directly to the real upstream (not the chat-only replay proxy), matching `gmiDriver` / `souledDriver`.
+ * Refuses redirects, enforces a finite deadline through response-body consumption, retries transient 429/5xx
+ * responses within the deadline, classifies auth/quota refusals as {@link SetupFaultError}, enforces consistent
+ * vector dimensions, and reports per-request token usage.
  */
-export function createOpenAiEmbedder(options: { model: string; apiKey: string; baseUrl: string }): DenseEmbedder {
+export function createOpenAiEmbedder(options: {
+  model: string;
+  apiKey: string;
+  baseUrl: string;
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+  onSetupFault?: (fault: SetupFaultError) => void;
+  onUsage?: (usage: DenseEmbedUsage) => void;
+}): DenseEmbedder {
   const url = `${options.baseUrl.replace(/\/+$/, '')}/embeddings`;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_EMBED_TIMEOUT_MS;
+  const maxRetries = Math.max(0, options.maxRetries ?? DEFAULT_EMBED_MAX_RETRIES);
+  const retryBaseDelayMs = Math.max(0, options.retryBaseDelayMs ?? DEFAULT_EMBED_RETRY_BASE_MS);
+  let expectedDimension: number | null = null;
+
+  const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
   return async (text: string): Promise<number[]> => {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${options.apiKey}`,
-      },
-      body: JSON.stringify({ model: options.model, input: text }),
-    });
-    if (!res.ok) {
-      let detail = `HTTP ${res.status}`;
-      try {
-        const errBody = (await res.json()) as { error?: { message?: unknown } };
-        if (typeof errBody?.error?.message === 'string' && errBody.error.message.length > 0) {
-          detail = `${detail}: ${errBody.error.message}`;
-        }
-      } catch {
-        // Ignore body parse errors on failed responses.
+    const deadline = Date.now() + timeoutMs;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        throw new Error(`dense store embedder timed out after ${timeoutMs}ms`);
       }
-      throw new Error(`dense store embedder failed (${detail})`);
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, remainingMs);
+
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          redirect: 'error',
+          signal: controller.signal,
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${options.apiKey}`,
+          },
+          body: JSON.stringify({ model: options.model, input: text }),
+        });
+
+        if (!res.ok) {
+          let detail = `HTTP ${res.status}`;
+          let code: string | null = null;
+          try {
+            const errBody = (await res.json()) as { error?: { message?: unknown; code?: unknown } };
+            if (typeof errBody?.error?.code === 'string' && errBody.error.code.length > 0) {
+              code = errBody.error.code;
+            }
+            if (typeof errBody?.error?.message === 'string' && errBody.error.message.length > 0) {
+              detail = `${detail}: ${errBody.error.message}`;
+            }
+          } catch {
+            // Ignore body parse errors on failed responses.
+          }
+          if (code === 'insufficient_quota') {
+            const fault = new SetupFaultError(
+              'the provider reports the organisation out of quota or credit (insufficient_quota)',
+            );
+            options.onSetupFault?.(fault);
+            throw fault;
+          }
+          if (res.status === 401 || res.status === 403) {
+            const fault = new SetupFaultError(`the provider refused the key (HTTP ${res.status})`);
+            options.onSetupFault?.(fault);
+            throw fault;
+          }
+          const retryable = res.status === 429 || (res.status >= 500 && res.status < 600);
+          if (retryable && attempt < maxRetries) {
+            const leftMs = deadline - Date.now();
+            if (leftMs > 0) {
+              const delay = Math.min(retryBaseDelayMs * 2 ** attempt, leftMs);
+              clearTimeout(timer);
+              if (delay > 0) await sleep(delay);
+              continue;
+            }
+          }
+          throw new Error(`dense store embedder failed (${detail})`);
+        }
+
+        const payload = (await res.json()) as {
+          data?: Array<{ embedding?: unknown }>;
+          usage?: { prompt_tokens?: unknown; total_tokens?: unknown };
+        };
+        const vector = payload?.data?.[0]?.embedding;
+        if (
+          !Array.isArray(vector) ||
+          vector.length === 0 ||
+          !vector.every((n) => typeof n === 'number' && Number.isFinite(n))
+        ) {
+          throw new Error('dense store embedder returned an invalid embedding vector');
+        }
+        if (expectedDimension === null) {
+          expectedDimension = vector.length;
+        } else if (vector.length !== expectedDimension) {
+          throw new Error(
+            `dense store embedder returned inconsistent vector dimension (expected ${expectedDimension}, got ${vector.length})`,
+          );
+        }
+        const reportedTokens = payload?.usage?.prompt_tokens ?? payload?.usage?.total_tokens;
+        if (typeof reportedTokens === 'number' && Number.isSafeInteger(reportedTokens) && reportedTokens >= 0) {
+          options.onUsage?.({ tokensIn: reportedTokens, estimated: false });
+        } else {
+          const estimatedTokens = text.length > 0 ? Math.max(1, Math.ceil(text.length / CHARS_PER_TOKEN)) : 0;
+          options.onUsage?.({ tokensIn: estimatedTokens, estimated: true });
+        }
+        return vector as number[];
+      } catch (err: unknown) {
+        if (timedOut || controller.signal.aborted) {
+          throw new Error(`dense store embedder timed out after ${timeoutMs}ms`);
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
     }
-    const payload = (await res.json()) as { data?: Array<{ embedding?: unknown }> };
-    const vector = payload?.data?.[0]?.embedding;
-    if (!Array.isArray(vector) || vector.length === 0 || !vector.every((n) => typeof n === 'number' && Number.isFinite(n))) {
-      throw new Error('dense store embedder returned an invalid embedding vector');
-    }
-    return vector as number[];
+    throw new Error(`dense store embedder failed after ${maxRetries + 1} attempts`);
   };
 }
 /** The hooks' default token budget (`DEFAULT_MEMORY_TOKEN_BUDGET`). */
@@ -276,10 +384,22 @@ export function storeProvider(
   const limit = options.recallLimit ?? STORE_RECALL_LIMIT;
   const calls = options.calls ?? { count: 0 };
   const denseEntries: Array<{ trace: StoreTrace; speaker?: 'user' | 'assistant'; embedding: number[] }> = [];
+  let denseDimension: number | null = null;
+  const checkDenseVector = (vec: number[]): number[] => {
+    if (vec.length === 0) {
+      throw new Error('dense store embedder returned an empty embedding vector');
+    }
+    if (denseDimension === null) {
+      denseDimension = vec.length;
+    } else if (vec.length !== denseDimension) {
+      throw new Error(`dense store vector dimension mismatch (expected ${denseDimension}, got ${vec.length})`);
+    }
+    return vec;
+  };
   return {
     observe: async (role, text, context) => {
       const at = context?.at;
-      const embedding = options.dense ? await options.dense.embed(text) : undefined;
+      const embedding = options.dense ? checkDenseVector(await options.dense.embed(text)) : undefined;
       const trace = await memory.remember(text, {
         type: 'episodic',
         scope: 'conversation',
@@ -309,7 +429,7 @@ export function storeProvider(
           scored = [];
           lines = [];
         } else {
-          const queryEmbedding = await options.dense.embed(text);
+          const queryEmbedding = checkDenseVector(await options.dense.embed(text));
           const ranked = denseEntries
             .map((entry) => ({
               entry,

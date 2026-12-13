@@ -16,10 +16,10 @@ export const AGENT_DRIVER_VERSION = 'agent-driver/2';
 
 /**
  * The souled-agent driver's (`run --driver souled`) version, as {@link GMI_DRIVER_VERSION} is the GMI driver's.
- * `souled-driver/3` hands a `gmi-memory` row's `--budget` and `--gmi-memory-layout` to the soul's cognitive memory;
- * `souled-driver/2` passed the embedder alone.
+ * `souled-driver/4` explicitly sets `premiseGuard: false` on `souledAgent()` so unguarded baselines stay unguarded
+ * and guarded arms run only the configured guardrail pack; `souled-driver/3` left `premiseGuard` unset.
  */
-export const SOULED_DRIVER_VERSION = 'souled-driver/3';
+export const SOULED_DRIVER_VERSION = 'souled-driver/4';
 
 /** The released GMI runtime's step limit, passed explicitly for the cognitive drivers. */
 export const COGNITIVE_MAX_STEPS = 5;

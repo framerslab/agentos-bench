@@ -1196,7 +1196,7 @@ describe('the souled-agent driver', () => {
       for (const which of ['runKeyParts', 'resultKeyParts'] as const) {
         expect(new Set(keys.map((k) => JSON.stringify(k[which]))).size).toBe(keys.length);
       }
-      expect(JSON.stringify(parts(undefined).runKeyParts)).toContain('souled-driver/3');
+      expect(JSON.stringify(parts(undefined).runKeyParts)).toContain('souled-driver/4');
       // The same settings in another order, or with an unset key, share the keys of the CLI's run.
       // Compared as the serialised keys, since an object comparison would pass whatever the order.
       const serialised = (gmiRecall: RunConfig['gmiRecall']) => JSON.stringify(parts(gmiRecall));

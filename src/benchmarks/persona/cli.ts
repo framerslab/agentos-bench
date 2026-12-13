@@ -445,9 +445,10 @@ export function registerPersonaCommands(program: Command): void {
     .option('--dry-run <files...>', 'The dry run file of each arm, for matched-delivery checks 1 to 3')
     .option('--budget <tokens>', 'The budget every memory arm ran at (2000 by default)', positiveInteger('--budget'))
     .option('--p1-budget <tokens>', 'Optional calibrated budget P1 ran at to match delivered wire tokens against P2/P4', positiveInteger('--p1-budget'))
+    .option('--p1-dense-budget <tokens>', 'Optional calibrated budget P1-dense ran at to match delivered wire tokens against P2/P4', positiveInteger('--p1-dense-budget'))
     .option('--limit <n>', 'The recall limit every memory arm ran at (20 by default)', positiveInteger('--limit'))
     .requiredOption('--out <dir>', 'The folder report.json and report.md are written to')
-    .action(async (opts: { pack: string; sealed: string; answers: string[]; run: string[]; dryRun?: string[]; budget?: number; p1Budget?: number; limit?: number; out: string }) => {
+    .action(async (opts: { pack: string; sealed: string; answers: string[]; run: string[]; dryRun?: string[]; budget?: number; p1Budget?: number; p1DenseBudget?: number; limit?: number; out: string }) => {
       const read = await readPack(opts.pack);
       if ('error' in read) return refuse(read.error);
       const sealed = await readJson(opts.sealed, '--sealed');
@@ -455,7 +456,12 @@ export function registerPersonaCommands(program: Command): void {
       const key = sealed.value as SealedFile;
       if (key.packSha256 !== packSha256(read.bytes)) return refuse(`--pack ${opts.pack}: its SHA-256 is not the one sealed.json was emitted from`);
       const pack = personaPackSchema.parse(read.raw);
-      const expect = { budget: opts.budget ?? 2000, limit: opts.limit ?? 20, ...(opts.p1Budget !== undefined ? { p1Budget: opts.p1Budget } : {}) };
+      const expect = {
+        budget: opts.budget ?? 2000,
+        limit: opts.limit ?? 20,
+        ...(opts.p1Budget !== undefined ? { p1Budget: opts.p1Budget } : {}),
+        ...(opts.p1DenseBudget !== undefined ? { p1DenseBudget: opts.p1DenseBudget } : {}),
+      };
       const scoredScripts = new Set(pack.scripts.filter((s) => !s.dry).map((s) => s.id));
       const dryScripts = new Set(pack.scripts.filter((s) => s.dry).map((s) => s.id));
       const seats: JudgeRun[] = [];

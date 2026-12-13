@@ -243,6 +243,10 @@ export interface DriverCaseSpec {
   }) => { selection?: DeliveredItem[]; request?: DeliveredItem[] } | undefined;
   /** Called once the agent is closed, whatever happened. */
   done?: () => Promise<void>;
+  /** First provider/setup refusal captured directly by the driver (e.g. dense embeddings outside the replay proxy). */
+  setupFault?: () => SetupFaultError | null;
+  /** Actual embedding token usage recorded directly by the driver, replacing the generic character estimate when present. */
+  embeddingUsage?: () => { tokensIn: number; estimated: boolean } | null;
 }
 
 /** The forwarded requests a case keeps with --keep-prompts: each request's body and the model its response named. */
@@ -353,7 +357,7 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     }
     // The snapshot each forwarded response named. A run that pins one (--reader-snapshot, or a dated --reader) stops
     // here, before the answer is graded, when a response names none or another.
-    const refused = replayRefusalFault(script.refusals());
+    const refused = replayRefusalFault(script.refusals()) ?? spec.setupFault?.() ?? null;
     if (refused) throw refused;
     const returnedModels = script.models();
     const pinned = pinnedSnapshot(ctx.config.reader, ctx.config.readerSnapshot);
@@ -418,18 +422,31 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
   } catch (err: unknown) {
     failed = true;
     // A failed case whose forwarded requests the provider refused for the key or the organisation is a setup fault.
-    throw replayRefusalFault(script.refusals()) ?? err;
+    throw replayRefusalFault(script.refusals()) ?? spec.setupFault?.() ?? err;
   } finally {
     // Every filed line is embedded once and every send embeds its query once: about four characters a token. Booked
     // whether or not the case got as far as its question, so a case that fails while filing still counts.
-    if (embedderModel !== undefined && (ingest.filedChars > 0 || question.length > 0)) {
-      ctx.costTracker.record({
-        category: 'embedding',
-        model: embedderModel,
-        tokensIn: Math.ceil((ingest.filedChars * 1.5 + question.length) / 4),
-        tokensOut: 0,
-        tag: `${c.id}:${spec.driver}-embedding-estimate`,
-      });
+    if (embedderModel !== undefined) {
+      const actual = spec.embeddingUsage?.();
+      if (actual !== undefined && actual !== null) {
+        if (actual.tokensIn > 0) {
+          ctx.costTracker.record({
+            category: 'embedding',
+            model: embedderModel,
+            tokensIn: actual.tokensIn,
+            tokensOut: 0,
+            tag: `${c.id}:${spec.driver}-embedding${actual.estimated ? '-estimate' : ''}`,
+          });
+        }
+      } else if (ingest.filedChars > 0 || question.length > 0) {
+        ctx.costTracker.record({
+          category: 'embedding',
+          model: embedderModel,
+          tokensIn: Math.ceil((ingest.filedChars * 1.5 + question.length) / 4),
+          tokensOut: 0,
+          tag: `${c.id}:${spec.driver}-embedding-estimate`,
+        });
+      }
     }
     try {
       await a?.close();
