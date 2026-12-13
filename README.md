@@ -4,7 +4,7 @@ Open benchmark harness for [`@framers/agentos`](https://github.com/framerslab/ag
 
 > **85.6% on LongMemEval-S** with a per-category reader router (84.2% with `gpt-4o` alone) and **70.2% on LongMemEval-M**, the 1.5M-token variant.
 >
-> **[Read the write-up: AgentOS on LongMemEval →](https://agentos.sh/blog/agentos-memory-sota-longmemeval/)**
+> **[Explore the live Evals & Benchmarks Hub (charts, methodology & citations) →](https://agentos.sh/evals)** · [LongMemEval write-up →](https://agentos.sh/blog/agentos-memory-sota-longmemeval/)
 
 [Leaderboard](results/LEADERBOARD.md) · [Methodology and negative findings](results/eval-matrix-v1/) · [Run it yourself](#quickstart--rerun-the-856-headline-configuration) · [Benchmark docs](https://docs.agentos.sh/benchmarks) · [Why memory benchmark numbers don't compare](https://agentos.sh/blog/memory-benchmark-transparency-audit/)
 
