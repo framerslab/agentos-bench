@@ -474,7 +474,7 @@ describe('selectivity dual-judge seat guards (model identity, setup faults, retr
     expect(openaiCalls).toBe(1);
     expect(judgements.seats[0]!.stopped).toEqual({
       reason: 'setup-fault',
-      message: 'HTTP 401 invalid api key',
+      message: 'setup fault: HTTP 401 invalid api key',
     });
   });
 
