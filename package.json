@@ -38,6 +38,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "bench": "node ./dist/cli.js",
+    "selectivity": "tsx src/benchmarks/selectivity/cli.ts",
     "leaderboard": "node ./dist/cli.js leaderboard",
     "setup": "node ./dist/cli.js setup",
     "clean": "rimraf dist"
