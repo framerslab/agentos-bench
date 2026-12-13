@@ -184,6 +184,7 @@ export async function runSelectivityCase(
       apiKey: key,
       baseUrl: proxy.url,
       fallbackProviders: [],
+      learning: { agentKey: `selectivity-${arm}-${c.id}`, mode: 'off' },
       memory: {
         embedding: { provider: 'openai', model: ctx.embedderModel },
         recall: { capture: gmiRecallCapture() },
