@@ -113,6 +113,7 @@ const SAMPLES: Record<(typeof OPTIONAL_RUN_CONFIG_KEYS)[number], unknown> = {
   turnDates: 'filed',
   memoryFraming: 'strip-datamark',
   storeRecallLimit: 12,
+  storeRecallMode: 'dense',
   agentMemoryBudget: 3000,
 };
 

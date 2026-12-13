@@ -40,6 +40,7 @@ export const PERSONA_RUN_VERSION = 'persona-run/1';
 export type PersonaArm =
   | 'P0'
   | 'P1'
+  | 'P1-dense'
   | 'P2'
   | 'P4'
   | 'P4-hybrid'
@@ -50,6 +51,7 @@ export type PersonaArm =
 export const PERSONA_ARMS: readonly PersonaArm[] = [
   'P0',
   'P1',
+  'P1-dense',
   'P2',
   'P4',
   'P4-hybrid',
@@ -58,6 +60,11 @@ export const PERSONA_ARMS: readonly PersonaArm[] = [
   'P4-hybrid-graphrag',
   'P4-premise-guard',
 ];
+
+/** Whether `arm` runs `agent()` with a store memory provider (`P1` or `P1-dense`). */
+export function isStorePersonaArm(arm: PersonaArm): boolean {
+  return arm === 'P1' || arm === 'P1-dense';
+}
 
 /** Whether `arm` runs cognitive memory through a GMI or souled driver. */
 export function isGmiPersonaArm(arm: PersonaArm): boolean {
@@ -129,6 +136,15 @@ export function armRunConfig(request: PersonaRunRequest): RunConfig {
         agentMemoryBudget: request.p1Budget ?? request.budget,
         storeRecallLimit: request.limit,
       } as RunConfig;
+    case 'P1-dense':
+      return {
+        ...base,
+        driver: 'agent',
+        agentMemory: 'on',
+        storeRecallMode: 'dense',
+        agentMemoryBudget: request.p1Budget ?? request.budget,
+        storeRecallLimit: request.limit,
+      } as RunConfig;
     case 'P2':
       return { ...base, driver: 'gmi', agentMemory: 'on', gmiRecall: { budgetTokens: request.budget, layout: 'split' } } as RunConfig;
     case 'P4':
@@ -171,7 +187,7 @@ export function armRunConfig(request: PersonaRunRequest): RunConfig {
 export async function armProblem(request: PersonaRunRequest): Promise<string | null> {
   if (!Number.isSafeInteger(request.budget) || request.budget < 1) return `--budget must be a positive integer, got ${request.budget}`;
   if (request.p1Budget !== undefined) {
-    if (request.arm !== 'P1') return `--p1-budget applies only to --arm P1, got --arm ${request.arm}`;
+    if (!isStorePersonaArm(request.arm)) return `--p1-budget applies only to --arm P1 or --arm P1-dense, got --arm ${request.arm}`;
     if (!Number.isSafeInteger(request.p1Budget) || request.p1Budget < 1) return `--p1-budget must be a positive integer, got ${request.p1Budget}`;
   }
   if (!Number.isSafeInteger(request.limit) || request.limit < 1) return `--limit must be a positive integer, got ${request.limit}`;
@@ -184,9 +200,12 @@ export async function armProblem(request: PersonaRunRequest): Promise<string | n
   if (request.spendStop !== undefined) {
     const model = request.readerSnapshot ?? request.reader;
     if (!hasModelPrice(model)) return `--spend-stop: there is no price for ${model}, so its spend could not reach the stop`;
-    if (isGmiPersonaArm(request.arm) && request.embedderModel && !hasModelPrice(request.embedderModel.replace(/^openai:/, ''))) {
+    if ((isGmiPersonaArm(request.arm) || request.arm === 'P1-dense') && request.embedderModel && !hasModelPrice(request.embedderModel.replace(/^openai:/, ''))) {
       return `--spend-stop: there is no price for ${request.embedderModel}, so its spend could not reach the stop`;
     }
+  }
+  if (request.arm === 'P1-dense' && !request.embedderModel) {
+    return '--arm P1-dense embeds what it files: name --embedder-model';
   }
   if (isGmiPersonaArm(request.arm)) {
     if (request.limit !== DENSE_CANDIDATE_LIMIT) {
@@ -245,7 +264,7 @@ export function scriptDatesProblem(script: PersonaScript, now: number): string |
 
 /** The driver case spec an arm's conversation runs on, with the card's instructions, the model id and the cap. */
 export async function armCaseSpec(arm: PersonaArm, c: BenchCase, ctx: BenchContext, o: DriverAgentOptions): Promise<DriverCaseSpec> {
-  if (arm === 'P0' || arm === 'P1') return (await import('../../drivers/agentDriver.js')).agentCaseSpec(c, ctx, o);
+  if (arm === 'P0' || isStorePersonaArm(arm)) return (await import('../../drivers/agentDriver.js')).agentCaseSpec(c, ctx, o);
   if (arm === 'P2') return (await import('../../drivers/gmiDriver.js')).gmiCaseSpec(c, ctx, o);
   return (await import('../../drivers/souledDriver.js')).souledCaseSpec(c, ctx, o);
 }

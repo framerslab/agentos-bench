@@ -21,7 +21,7 @@
  *   false-premise items keep the judge's class. Every arm's leak count is given beside every primary outcome.
  */
 import type { PersonaPack } from './pack.js';
-import { isGmiPersonaArm, type PersonaRunFile } from './run.js';
+import { isGmiPersonaArm, isStorePersonaArm, type PersonaRunFile } from './run.js';
 import type { SealedFile, SealedItem } from './judging.js';
 import type { JudgeRun } from './seat.js';
 import {
@@ -55,7 +55,10 @@ export type RagContrast =
   | 'P4-graphrag vs P1'
   | 'P4-hybrid-graphrag vs P1'
   | 'P4-premise-guard vs P4'
-  | 'P4-premise-guard vs P1';
+  | 'P4-premise-guard vs P1'
+  | 'P4-premise-guard vs P1-dense'
+  | 'P4 vs P1-dense'
+  | 'P1-dense vs P1';
 export const RAG_CONTRASTS: readonly RagContrast[] = [
   'P4-hybrid vs P4',
   'P4-graph-act vs P4',
@@ -68,6 +71,9 @@ export const RAG_CONTRASTS: readonly RagContrast[] = [
   'P4-hybrid-graphrag vs P1',
   'P4-premise-guard vs P4',
   'P4-premise-guard vs P1',
+  'P4-premise-guard vs P1-dense',
+  'P4 vs P1-dense',
+  'P1-dense vs P1',
 ];
 export type AnyContrast = Contrast | RagContrast;
 export type Outcome = 'memory' | 'persona' | 'quality';
@@ -159,8 +165,8 @@ export function dryRunProblem(dry: PersonaRunFile, scored: PersonaRunFile, packS
   for (const setting of ['model', 'maxTokens', 'limit'] as const) {
     if (dry.config[setting] !== scored.config[setting]) return `its ${setting} is ${dry.config[setting]}, the scored ${scored.arm} run's ${scored.config[setting]}`;
   }
-  const dryBudget = scored.arm === 'P1' ? (dry.config.p1Budget ?? dry.config.budget) : dry.config.budget;
-  const scoredBudget = scored.arm === 'P1' ? (scored.config.p1Budget ?? scored.config.budget) : scored.config.budget;
+  const dryBudget = isStorePersonaArm(scored.arm) ? (dry.config.p1Budget ?? dry.config.budget) : dry.config.budget;
+  const scoredBudget = isStorePersonaArm(scored.arm) ? (scored.config.p1Budget ?? scored.config.budget) : scored.config.budget;
   if (dryBudget !== scoredBudget) {
     return `its effective budget is ${dryBudget}, the scored ${scored.arm} run's ${scoredBudget}`;
   }
@@ -205,7 +211,8 @@ export function armRecordsOf(
   // Check 2 reads P1's recalled traces, hybrid GMI's fusedCut (ranked candidates that reached prompt assembly
   // after the retrieval cutoff, excluding over-fetched candidates, deduped drops, reserves, and unranked graph
   // associations), and dense P2/P4's dense candidates. A turn with no count fails the check.
-  const counted: 'recalled' | 'dense' | 'fusedCut' = run.arm === 'P1' ? 'recalled' : hybridGmi ? 'fusedCut' : 'dense';
+  const storeArm = isStorePersonaArm(run.arm);
+  const counted: 'recalled' | 'dense' | 'fusedCut' = storeArm ? 'recalled' : hybridGmi ? 'fusedCut' : 'dense';
   const counts = turns.map((t) => {
     const n = counted === 'recalled' ? t.candidates?.recalled : counted === 'fusedCut' ? t.candidates?.fusedCut : t.candidates?.dense;
     return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : null;
@@ -217,9 +224,9 @@ export function armRecordsOf(
     : counts.length > 0 &&
       missing === 0 &&
       present.every((n) => n <= expect.limit) &&
-      (run.arm === 'P1' || Math.max(...present) === expect.limit);
-  const expectedBudget = run.arm === 'P1' ? (expect.p1Budget ?? expect.budget) : expect.budget;
-  const actualBudget = run.arm === 'P1' ? (run.config.p1Budget ?? run.config.budget) : run.config.budget;
+      (storeArm || Math.max(...present) === expect.limit);
+  const expectedBudget = storeArm ? (expect.p1Budget ?? expect.budget) : expect.budget;
+  const actualBudget = storeArm ? (run.config.p1Budget ?? run.config.budget) : run.config.budget;
   const delivery: ArmDelivery = {
     configured: !memoryArm || (actualBudget === expectedBudget && run.config.limit === expect.limit),
     capHeld,

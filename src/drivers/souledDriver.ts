@@ -213,6 +213,9 @@ export function souledCaseSpec(_c: BenchCase, ctx: BenchContext, o: DriverAgentO
         };
         if (guardrailExtensions) {
           (souledOptions as unknown as Record<string, unknown>).extensions = guardrailExtensions;
+        } else {
+          // Keep unguarded P4 baseline unguarded even on @framers/agentos releases where PremiseContradictionGuardrail defaults on.
+          (souledOptions as unknown as Record<string, unknown>).premiseGuard = false;
         }
         built = await souledAgent(souledOptions);
       } catch (err: unknown) {

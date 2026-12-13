@@ -17,6 +17,75 @@ import type { BenchCase } from '../core/IBenchmark.js';
 
 /** How many traces a recall reads unless the run sets a limit (`--store-recall-limit`): the souled provider's `RECALL_LIMIT`. */
 export const STORE_RECALL_LIMIT = 8;
+
+/** How the store memory provider recalls traces (`--store-recall-mode`). */
+export type StoreRecallMode = 'keyword' | 'dense';
+
+export const STORE_RECALL_MODES: readonly StoreRecallMode[] = ['keyword', 'dense'];
+
+/** `--store-recall-mode <mode>`. */
+export function parseStoreRecallMode(value: string): StoreRecallMode {
+  if (!(STORE_RECALL_MODES as readonly string[]).includes(value)) {
+    throw new Error(`--store-recall-mode must be 'keyword' | 'dense', got '${value}'`);
+  }
+  return value as StoreRecallMode;
+}
+
+/** Computes a dense vector embedding for one piece of text. */
+export type DenseEmbedder = (text: string) => Promise<number[]>;
+
+/** Cosine similarity between two vectors; returns 0 if either vector has zero norm or is empty. */
+export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
+  const len = Math.min(a.length, b.length);
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < len; i += 1) {
+    const av = a[i]!;
+    const bv = b[i]!;
+    dot += av * bv;
+    normA += av * av;
+    normB += bv * bv;
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  return denom > 0 ? dot / denom : 0;
+}
+
+/**
+ * Creates a {@link DenseEmbedder} backed by OpenAI's `/embeddings` endpoint at `baseUrl` under `apiKey`.
+ * Sends directly to the real upstream (not the chat-only replay proxy), matching `gmiDriver` / `souledDriver`.
+ */
+export function createOpenAiEmbedder(options: { model: string; apiKey: string; baseUrl: string }): DenseEmbedder {
+  const url = `${options.baseUrl.replace(/\/+$/, '')}/embeddings`;
+  return async (text: string): Promise<number[]> => {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${options.apiKey}`,
+      },
+      body: JSON.stringify({ model: options.model, input: text }),
+    });
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const errBody = (await res.json()) as { error?: { message?: unknown } };
+        if (typeof errBody?.error?.message === 'string' && errBody.error.message.length > 0) {
+          detail = `${detail}: ${errBody.error.message}`;
+        }
+      } catch {
+        // Ignore body parse errors on failed responses.
+      }
+      throw new Error(`dense store embedder failed (${detail})`);
+    }
+    const payload = (await res.json()) as { data?: Array<{ embedding?: unknown }> };
+    const vector = payload?.data?.[0]?.embedding;
+    if (!Array.isArray(vector) || vector.length === 0 || !vector.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+      throw new Error('dense store embedder returned an invalid embedding vector');
+    }
+    return vector as number[];
+  };
+}
 /** The hooks' default token budget (`DEFAULT_MEMORY_TOKEN_BUDGET`). */
 const DEFAULT_TOKEN_BUDGET = 2000;
 /** Characters a token is estimated at, as the library's `estimateTokens` counts them. */
@@ -194,14 +263,23 @@ function speakerIn(metadata: unknown): 'user' | 'assistant' | undefined {
  */
 export function storeProvider(
   memory: StoreMemory,
-  options: { scopeId: string; recalls: StoreRecall[]; now?: () => number; calls?: { count: number }; recallLimit?: number },
+  options: {
+    scopeId: string;
+    recalls: StoreRecall[];
+    now?: () => number;
+    calls?: { count: number };
+    recallLimit?: number;
+    dense?: { embed: DenseEmbedder };
+  },
 ): AgentMemoryProvider {
   const now = options.now ?? Date.now;
   const limit = options.recallLimit ?? STORE_RECALL_LIMIT;
   const calls = options.calls ?? { count: 0 };
+  const denseEntries: Array<{ trace: StoreTrace; speaker?: 'user' | 'assistant'; embedding: number[] }> = [];
   return {
     observe: async (role, text, context) => {
       const at = context?.at;
+      const embedding = options.dense ? await options.dense.embed(text) : undefined;
       const trace = await memory.remember(text, {
         type: 'episodic',
         scope: 'conversation',
@@ -209,34 +287,71 @@ export function storeProvider(
         metadata: { [SPEAKER_KEY]: role },
         ...(at !== undefined ? { createdAt: at } : {}),
       });
+      if (embedding !== undefined) {
+        const speaker = role === 'user' || role === 'assistant' ? role : undefined;
+        denseEntries.push({
+          trace: { id: trace.id, content: text, createdAt: at ?? now() },
+          ...(speaker ? { speaker } : {}),
+          embedding,
+        });
+      }
       return { role, outcome: 'written', traceId: trace.id };
     },
     getContext: async (text, opts) => {
       const call = calls.count;
       calls.count += 1;
       const turnAt = opts?.context?.at;
-      const recalled = await memory.recall(text, {
-        scope: 'conversation',
-        scopeId: options.scopeId,
-        limit,
-        ...(turnAt !== undefined ? { at: turnAt } : {}),
-      });
-      const rank = (score: unknown): number => (typeof score === 'number' && Number.isFinite(score) ? score : 0);
-      const scored = [...recalled].sort((a, b) => rank(b.score) - rank(a.score));
       const at = turnAt ?? now();
-      const lines: Line[] = await Promise.all(
-        scored.map(async ({ trace }) => {
-          const speaker = speakerIn((await memory.readTrace(trace.id))?.metadata);
-          const when = formatMemoryAge(trace.createdAt, at);
-          return {
-            prefix: speaker ? `[${speaker}, ${when}] ` : `[${when}] `,
-            content: onOneLine(trace.content),
-            id: trace.id,
-            ...(speaker ? { speaker } : {}),
-            when,
-          };
-        }),
-      );
+      let scored: Array<{ trace: StoreTrace; score?: number }>;
+      let lines: Line[];
+      if (options.dense) {
+        if (denseEntries.length === 0) {
+          scored = [];
+          lines = [];
+        } else {
+          const queryEmbedding = await options.dense.embed(text);
+          const ranked = denseEntries
+            .map((entry) => ({
+              entry,
+              score: cosineSimilarity(queryEmbedding, entry.embedding),
+            }))
+            .sort((a, b) => b.score - a.score)
+            .slice(0, limit);
+          scored = ranked.map(({ entry, score }) => ({ trace: entry.trace, score }));
+          lines = ranked.map(({ entry }) => {
+            const when = formatMemoryAge(entry.trace.createdAt, at);
+            return {
+              prefix: entry.speaker ? `[${entry.speaker}, ${when}] ` : `[${when}] `,
+              content: onOneLine(entry.trace.content),
+              id: entry.trace.id,
+              ...(entry.speaker ? { speaker: entry.speaker } : {}),
+              when,
+            };
+          });
+        }
+      } else {
+        const recalled = await memory.recall(text, {
+          scope: 'conversation',
+          scopeId: options.scopeId,
+          limit,
+          ...(turnAt !== undefined ? { at: turnAt } : {}),
+        });
+        const rank = (score: unknown): number => (typeof score === 'number' && Number.isFinite(score) ? score : 0);
+        scored = [...recalled].sort((a, b) => rank(b.score) - rank(a.score));
+        lines = await Promise.all(
+          scored.map(async ({ trace }) => {
+            const speaker = speakerIn((await memory.readTrace(trace.id))?.metadata);
+            const when = formatMemoryAge(trace.createdAt, at);
+            return {
+              prefix: speaker ? `[${speaker}, ${when}] ` : `[${when}] `,
+              content: onOneLine(trace.content),
+              id: trace.id,
+              ...(speaker ? { speaker } : {}),
+              when,
+            };
+          }),
+        );
+      }
       const kept = fitLines(lines, opts?.tokenBudget ?? DEFAULT_TOKEN_BUDGET);
       const keptIds = new Set(kept.map((line) => line.id));
       const recall: StoreRecall = {

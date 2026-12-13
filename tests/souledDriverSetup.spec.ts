@@ -231,4 +231,24 @@ describe('a driver case whose setup fails', () => {
     expect(souledAgentosProblem('0.21.7')).toBeNull();
     expect(souledAgentosProblem('0.21.8')).toBeNull();
   });
+
+  it('passes premiseGuard: false to souledAgent when premiseGuardrail is falsy', async () => {
+    lib.next = async () => ({
+      memory: {},
+      session: () => ({
+        send: async () => ({
+          text: 'An oat flat white.',
+          usage: { promptTokens: 10, completionTokens: 5 },
+          memoryWrite: Promise.resolve({ entries: [] }),
+        }),
+        clear: () => undefined,
+      }),
+      close: async () => undefined,
+    });
+    const ctx = contextOf({ souledMode: 'gmi-memory' });
+    await runSouledCase(CASE, ctx).catch(() => undefined);
+    expect(lib.calls).toHaveLength(1);
+    expect(lib.calls[0]?.premiseGuard).toBe(false);
+    expect(lib.calls[0]?.extensions).toBeUndefined();
+  });
 });

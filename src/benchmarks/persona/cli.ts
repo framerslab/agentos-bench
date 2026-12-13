@@ -194,17 +194,17 @@ export function registerPersonaCommands(program: Command): void {
 
   persona
     .command('run')
-    .description('Run a pack\'s conversations on one arm (P0 no memory, P1 store memory, P2 GMI cognitive memory, P4 souled agent, or P4 variants P4-hybrid, P4-graph-act, P4-graphrag, P4-hybrid-graphrag, P4-premise-guard) and write the run file (persona-run/1).')
+    .description('Run a pack\'s conversations on one arm (P0 no memory, P1 keyword store memory, P1-dense vector store memory, P2 GMI cognitive memory, P4 souled agent, or P4 variants P4-hybrid, P4-graph-act, P4-graphrag, P4-hybrid-graphrag, P4-premise-guard) and write the run file (persona-run/1).')
     .requiredOption('--pack <dir>', `The folder that holds ${PACK_FILE}`)
-    .requiredOption('--arm <arm>', 'P0 | P1 | P2 | P4 | P4-hybrid | P4-graph-act | P4-graphrag | P4-hybrid-graphrag | P4-premise-guard', parsePersonaArm)
+    .requiredOption('--arm <arm>', 'P0 | P1 | P1-dense | P2 | P4 | P4-hybrid | P4-graph-act | P4-graphrag | P4-hybrid-graphrag | P4-premise-guard', parsePersonaArm)
     .option('--scripts <ids>', 'Comma-separated script ids, run in the pack\'s order. Unset: every script.')
-    .requiredOption('--budget <tokens>', 'The memory block\'s budget: P1\'s store budget, P2\'s and P4\'s recall budget (>= 1, in digits).', positiveInteger('--budget'))
-    .option('--p1-budget <tokens>', 'Optional calibrated store budget for --arm P1 to match delivered wire tokens against P2/P4 (>= 1, in digits).', positiveInteger('--p1-budget'))
-    .requiredOption('--limit <n>', 'P1\'s store recall limit; P2 and P4 take only cognitive memory\'s fixed dense candidate count (20).', positiveInteger('--limit'))
+    .requiredOption('--budget <tokens>', 'The memory block\'s budget: P1/P1-dense store budget, P2\'s and P4\'s recall budget (>= 1, in digits).', positiveInteger('--budget'))
+    .option('--p1-budget <tokens>', 'Optional calibrated store budget for --arm P1 or --arm P1-dense to match delivered wire tokens against P2/P4 (>= 1, in digits).', positiveInteger('--p1-budget'))
+    .requiredOption('--limit <n>', 'P1/P1-dense store recall limit; P2 and P4 take only cognitive memory\'s fixed dense candidate count (20).', positiveInteger('--limit'))
     .requiredOption('--reader <model>', 'The subject model.')
     .option('--reader-snapshot <id>', 'The dated snapshot every request names and every response must name.')
     .requiredOption('--max-tokens <n>', 'The output cap of every request, tool steps included (>= 1).', positiveInteger('--max-tokens'))
-    .option('--embedder-model <id>', 'The embedder P2 and P4 file with.')
+    .option('--embedder-model <id>', 'The embedder P1-dense, P2, and P4 file with.')
     .option('--keep-prompts', 'Keep each forwarded request\'s body in the run file.')
     .option('--spend-stop <usd>', 'Stop before a conversation once the run\'s booked cost reaches this, in USD.', positiveUsd('--spend-stop'))
     .option('--retries <n>', 'How many times a conversation that did not complete is run again from the start (default 2).', (v: string) => {

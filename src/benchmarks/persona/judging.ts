@@ -284,6 +284,9 @@ export const DEFAULT_PAIRS: readonly PairSpec[] = [
   { a: 'P4-hybrid-graphrag', b: 'P1', turns: 'all' },
   { a: 'P4-premise-guard', b: 'P4', turns: 'all' },
   { a: 'P4-premise-guard', b: 'P1', turns: 'all' },
+  { a: 'P4-premise-guard', b: 'P1-dense', turns: 'all' },
+  { a: 'P4', b: 'P1-dense', turns: 'all' },
+  { a: 'P1-dense', b: 'P1', turns: 'all' },
 ];
 
 /** The arm label an A/A run is emitted under, beside P1. */

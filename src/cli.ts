@@ -71,6 +71,7 @@ import { AGENT_MEMORY_MODES, parseAgentMemory, parseSouledMode, type AgentMemory
 import { parseTurnDates, turnDatesAgentosProblem, turnDatesOf, type TurnDatesMode } from './drivers/turnDates.js';
 import { TURN_DATES_AGENTOS_VERSION } from './drivers/constants.js';
 import { parseMemoryFraming, type MemoryFraming } from './drivers/memoryFraming.js';
+import { parseStoreRecallMode, type StoreRecallMode } from './drivers/storeProvider.js';
 import { agentMemoryControlProblem } from './core/BenchmarkRunner.js';
 
 /** The recall options a souled agent's cognitive memory takes (`--souled-mode gmi-memory`), by attribute name. */
@@ -116,6 +117,7 @@ const GMI_DRIVER_OPTIONS: ReadonlySet<string> = new Set([
   'turnDates',
   'memoryFraming',
   'storeRecallLimit',
+  'storeRecallMode',
   'agentMemoryBudget',
   'keepPrompts',
   'spendStop',
@@ -936,6 +938,11 @@ export function buildCli(): Command {
       strictPositiveInteger('--store-recall-limit')
     )
     .option(
+      '--store-recall-mode <mode>',
+      "With --driver agent --agent-memory on: how the memory store recalls traces. 'keyword' (the default): FTS5 keyword recall; 'dense': OpenAI /embeddings cosine-similarity retrieval using --embedder-model.",
+      parseStoreRecallMode
+    )
+    .option(
       '--agent-memory-budget <tokens>',
       "With --driver agent --agent-memory on: the memory provider's token budget, memoryProviderOptions.tokenBudget, a whole number >= 1. Unset: the library default.",
       strictPositiveInteger('--agent-memory-budget')
@@ -1372,6 +1379,7 @@ export function buildCli(): Command {
           agentMemory,
           memoryFraming: opts.memoryFraming as MemoryFraming | undefined,
           storeRecallLimit: opts.storeRecallLimit as number | undefined,
+          storeRecallMode: opts.storeRecallMode as StoreRecallMode | undefined,
           agentMemoryBudget: opts.agentMemoryBudget as number | undefined,
         });
         if (controlProblem) return refuse(controlProblem);
@@ -1441,10 +1449,11 @@ export function buildCli(): Command {
         opts.turnDates !== undefined ||
         opts.memoryFraming !== undefined ||
         opts.storeRecallLimit !== undefined ||
+        opts.storeRecallMode !== undefined ||
         opts.agentMemoryBudget !== undefined
       ) {
         console.error(
-          '[cli] --budget, --gmi-store, --recall, --rerank-max-candidates, --rerank-timeout-ms, --gmi-memory-layout, --graphrag, --reader-snapshot, --agent-memory, --souled-mode, --frozen-from, --turn-dates, --memory-framing, --store-recall-limit and --agent-memory-budget take effect only with --driver gmi, --driver agent or --driver souled.'
+          '[cli] --budget, --gmi-store, --recall, --rerank-max-candidates, --rerank-timeout-ms, --gmi-memory-layout, --graphrag, --reader-snapshot, --agent-memory, --souled-mode, --frozen-from, --turn-dates, --memory-framing, --store-recall-limit, --store-recall-mode and --agent-memory-budget take effect only with --driver gmi, --driver agent or --driver souled.'
         );
         process.exitCode = 2;
         return;
@@ -1608,6 +1617,7 @@ export function buildCli(): Command {
         turnDates: opts.turnDates as TurnDatesMode | undefined,
         memoryFraming: opts.memoryFraming as MemoryFraming | undefined,
         storeRecallLimit: opts.storeRecallLimit as number | undefined,
+        storeRecallMode: opts.storeRecallMode as StoreRecallMode | undefined,
         agentMemoryBudget: opts.agentMemoryBudget as number | undefined,
         keepPrompts: opts.keepPrompts ? true : undefined,
         spendStop: opts.spendStop as number | undefined,
