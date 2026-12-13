@@ -57,10 +57,10 @@ describe('the pinned @framers/agentos release', () => {
 
   it('is inside the peer range the package declares', () => {
     const [major, minor] = pinned.split('.').map(Number);
-    expect(manifest.peerDependencies['@framers/agentos']).toBe('>=0.19.0 <0.22.0');
+    expect(manifest.peerDependencies['@framers/agentos']).toBe('>=0.19.0 <0.25.0');
     expect(major).toBe(0);
     expect(minor).toBeGreaterThanOrEqual(19);
-    expect(minor).toBeLessThan(22);
+    expect(minor).toBeLessThan(25);
   });
 
   it('exports agent, gmi, souledAgent and Memory from its root', async () => {
