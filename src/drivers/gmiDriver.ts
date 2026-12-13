@@ -219,6 +219,10 @@ export interface DriverCaseSpec {
   metadata?: (o: { answeringBody?: string }) => Record<string, unknown>;
   /** Called once the haystack is filed, just before the question is sent. */
   asking?: (question: string) => void;
+  /** Called right when `script.forward()` switches from seeded history filing to live turns. */
+  onForward?: () => void;
+  /** Identifies internal guardrail verifier LLM requests sent through the proxy on live turns. */
+  isGuardrailExchange?: (body: string) => boolean;
   /** Cognitive rows have a dedicated wire seat and a known tool-step limit. */
   cognitive?: boolean;
   verifyReplay?: (exchanges: number) => string;
@@ -316,6 +320,7 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     }
 
     script.forward();
+    spec.onForward?.();
     const asked = Date.now();
     question = c.questionDate ? `(Today is ${c.questionDate}.)\n${c.question}` : c.question;
     // Under `all` the question goes at its planned date, or with no time; under `filed` and `off`, with none.

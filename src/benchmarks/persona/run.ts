@@ -45,7 +45,8 @@ export type PersonaArm =
   | 'P4-hybrid'
   | 'P4-graph-act'
   | 'P4-graphrag'
-  | 'P4-hybrid-graphrag';
+  | 'P4-hybrid-graphrag'
+  | 'P4-premise-guard';
 export const PERSONA_ARMS: readonly PersonaArm[] = [
   'P0',
   'P1',
@@ -55,6 +56,7 @@ export const PERSONA_ARMS: readonly PersonaArm[] = [
   'P4-graph-act',
   'P4-graphrag',
   'P4-hybrid-graphrag',
+  'P4-premise-guard',
 ];
 
 /** Whether `arm` runs cognitive memory through a GMI or souled driver. */
@@ -153,6 +155,14 @@ export function armRunConfig(request: PersonaRunRequest): RunConfig {
         driver: 'souled',
         souledMode: 'gmi-memory',
         gmiRecall: { budgetTokens: request.budget, layout: 'split', retrieval: 'hybrid', graphActivation: true, graphRag: true },
+      } as RunConfig;
+    case 'P4-premise-guard':
+      return {
+        ...base,
+        driver: 'souled',
+        souledMode: 'gmi-memory',
+        premiseGuardrail: true,
+        gmiRecall: { budgetTokens: request.budget, layout: 'split' },
       } as RunConfig;
   }
 }

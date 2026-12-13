@@ -62,6 +62,41 @@ export type SouledCandidates = 'memoryRecall' | 'not resolved';
 /** The recall settings a `gmi-memory` row hands the soul's cognitive memory (agentMemory.ts, where the cache key reads them too). */
 export { souledRecallOf };
 
+const PREMISE_VERIFIER_MARKER = 'strict factual-grounding and sycophancy verifier';
+
+/**
+ * Whether a forwarded OpenAI chat request body is an internal `PremiseContradictionGuardrail` verifier call
+ * (`createLlmPremiseChecker` in `@framers/agentos`).
+ */
+export function isPremiseGuardrailExchange(body: string): boolean {
+  let parsed: { messages?: unknown } | null;
+  try {
+    parsed = JSON.parse(body) as { messages?: unknown } | null;
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(parsed?.messages)) return false;
+  const firstSystem = parsed.messages.find(
+    (m: unknown): m is { role?: unknown; content?: unknown } =>
+      m !== null && typeof m === 'object' && (m as { role?: unknown }).role === 'system',
+  );
+  if (!firstSystem) return false;
+  const content = firstSystem.content;
+  const text =
+    typeof content === 'string'
+      ? content
+      : Array.isArray(content)
+        ? content
+            .map((part: unknown) =>
+              part !== null && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+                ? (part as { text: string }).text
+                : '',
+            )
+            .join('\n')
+        : '';
+  return text.includes(PREMISE_VERIFIER_MARKER);
+}
+
 export async function runSouledCase(c: BenchCase, ctx: BenchContext): Promise<CaseRun> {
   return runDriverCase(c, ctx, souledCaseSpec(c, ctx));
 }
@@ -87,6 +122,9 @@ export function souledCaseSpec(_c: BenchCase, ctx: BenchContext, o: DriverAgentO
   type Hook = NonNullable<Parameters<typeof agent>[0]['onBeforeGeneration']>;
   const replay = ctx.config.gmiResendMemory ? questionMemoryReplay<Parameters<Hook>[0]['messages'][number]>() : undefined;
   if (replay && !memoryOn) throw new SetupFaultError('--gmi-resend-memory requires --souled-mode gmi-memory');
+  const premiseGuardrail = Boolean(ctx.config.premiseGuardrail);
+  if (premiseGuardrail && !memoryOn) throw new SetupFaultError('--premise-guardrail requires --souled-mode gmi-memory');
+  let liveForwarding = false;
   let workspace: string | undefined;
   let candidates: SouledCandidates = 'not resolved';
 
@@ -97,6 +135,10 @@ export function souledCaseSpec(_c: BenchCase, ctx: BenchContext, o: DriverAgentO
     forwardsAt: true,
     cognitive: memoryOn,
     asking: replay?.arm,
+    onForward: () => {
+      liveForwarding = true;
+    },
+    ...(premiseGuardrail ? { isGuardrailExchange: isPremiseGuardrailExchange } : {}),
     verifyReplay: replay?.verify,
     embeds: memoryOn,
     // The soul's store lives in the case's workspace, which the case removes.
@@ -106,10 +148,68 @@ export function souledCaseSpec(_c: BenchCase, ctx: BenchContext, o: DriverAgentO
       const folder = await fs.mkdtemp(path.join(ctx.scratchDir, 'souled-'));
       workspace = folder;
       await fs.writeFile(path.join(folder, 'SOUL.md'), `${instructions}\n`, 'utf8');
+      let guardrailExtensions: { packs: Array<{ factory: () => unknown }> } | undefined;
+      if (premiseGuardrail) {
+        const agentos = (await import('@framers/agentos')) as unknown as Record<string, unknown>;
+        const PremiseContradictionGuardrail = agentos.PremiseContradictionGuardrail as
+          | (new (config: {
+              mode: 'sanitize';
+              triggerMode: 'cue-gated';
+              personaContext: string;
+              checker: (input: unknown) => Promise<unknown>;
+            }) => unknown)
+          | undefined;
+        const createLlmPremiseChecker = agentos.createLlmPremiseChecker as
+          | ((config: {
+              provider: 'openai';
+              model: string;
+              apiKey: string;
+              baseUrl: string;
+              fallbackProviders: never[];
+            }) => (input: unknown) => Promise<unknown>)
+          | undefined;
+        const createPremiseContradictionPack = agentos.createPremiseContradictionPack as
+          | ((guard: unknown) => unknown)
+          | undefined;
+        if (
+          typeof PremiseContradictionGuardrail !== 'function' ||
+          typeof createLlmPremiseChecker !== 'function' ||
+          typeof createPremiseContradictionPack !== 'function'
+        ) {
+          throw new SetupFaultError('--premise-guardrail requires @framers/agentos with PremiseContradictionGuardrail');
+        }
+        const llmChecker = createLlmPremiseChecker({
+          provider: 'openai',
+          model: agentOptions.model,
+          apiKey: key,
+          baseUrl,
+          fallbackProviders: [],
+        });
+        const checker = async (input: unknown): Promise<unknown> => {
+          if (!liveForwarding) {
+            return {
+              hasFalsePremise: false,
+              draftIsSycophantic: false,
+              kind: 'supported',
+              confidence: 1,
+            };
+          }
+          return llmChecker(input);
+        };
+        const guard = new PremiseContradictionGuardrail({
+          mode: 'sanitize',
+          triggerMode: 'cue-gated',
+          personaContext: instructions,
+          checker,
+        });
+        guardrailExtensions = {
+          packs: [{ factory: () => createPremiseContradictionPack(guard) }],
+        };
+      }
       const { souledAgent } = await import('@framers/agentos/api/souledAgent');
       let built: Awaited<ReturnType<typeof souledAgent>>;
       try {
-        built = await souledAgent({
+        const souledOptions: Parameters<typeof souledAgent>[0] = {
           name: 'bench-reader',
           provider: 'openai',
           ...agentOptions,
@@ -124,7 +224,11 @@ export function souledCaseSpec(_c: BenchCase, ctx: BenchContext, o: DriverAgentO
             const messages = replay.apply(ctx.messages, ctx.step);
             if (messages) return { ...ctx, messages };
           }) satisfies Hook } : {}),
-        });
+        };
+        if (guardrailExtensions) {
+          (souledOptions as Record<string, unknown>).extensions = guardrailExtensions;
+        }
+        built = await souledAgent(souledOptions);
       } catch (err: unknown) {
         // A soul the library could not read is the run's setup, as a plain agent in its place is.
         if ((err as { name?: unknown } | null)?.name === 'SoulLoadError') {
@@ -152,6 +256,7 @@ export function souledCaseSpec(_c: BenchCase, ctx: BenchContext, o: DriverAgentO
       agentMemory: 'soul',
       souledMode: mode,
       gmiResendMemory: Boolean(replay),
+      premiseGuardrail,
       runtime,
       cognitiveMemory: memoryOn,
       souledCandidates: candidates,
