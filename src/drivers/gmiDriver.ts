@@ -219,6 +219,10 @@ export interface DriverCaseSpec {
   metadata?: (o: { answeringBody?: string }) => Record<string, unknown>;
   /** Called once the haystack is filed, just before the question is sent. */
   asking?: (question: string) => void;
+  /** Called right when `script.forward()` switches from seeded history filing to live turns. */
+  onForward?: () => void;
+  /** Identifies internal guardrail verifier LLM requests sent through the proxy on live turns. */
+  isGuardrailExchange?: (body: string) => boolean;
   /** Cognitive rows have a dedicated wire seat and a known tool-step limit. */
   cognitive?: boolean;
   verifyReplay?: (exchanges: number) => string;
@@ -316,15 +320,37 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     }
 
     script.forward();
+    spec.onForward?.();
     const asked = Date.now();
     question = c.questionDate ? `(Today is ${c.questionDate}.)\n${c.question}` : c.question;
     // Under `all` the question goes at its planned date, or with no time; under `filed` and `off`, with none.
     const questionAt = plan.questionAt;
     spec.asking?.(question);
     const result = await (questionAt !== undefined ? session.send(question, { at: questionAt }) : session.send(question));
-    const tokensIn = result.usage.promptTokens;
-    const tokensOut = result.usage.completionTokens;
-    const usd = ctx.costTracker.record({ category: 'reader', model: ctx.config.reader, tokensIn, tokensOut, tag: c.id });
+    let tokensIn = result.usage.promptTokens;
+    let tokensOut = result.usage.completionTokens;
+    let usd = ctx.costTracker.record({ category: 'reader', model: ctx.config.reader, tokensIn, tokensOut, tag: c.id });
+    const exchanges = script.forwardedExchanges();
+    const guardrailExchanges = spec.isGuardrailExchange
+      ? exchanges.filter((e) => spec.isGuardrailExchange!(e.body))
+      : [];
+    const subjectExchanges = spec.isGuardrailExchange
+      ? exchanges.filter((e) => !spec.isGuardrailExchange!(e.body))
+      : exchanges;
+    for (const exchange of guardrailExchanges) {
+      if (!exchange.usage) continue;
+      const gIn = exchange.usage.promptTokens;
+      const gOut = exchange.usage.completionTokens;
+      tokensIn += gIn;
+      tokensOut += gOut;
+      usd += ctx.costTracker.record({
+        category: 'reader',
+        model: ctx.config.reader,
+        tokensIn: gIn,
+        tokensOut: gOut,
+        tag: `${c.id}:premise-guardrail`,
+      });
+    }
     // The snapshot each forwarded response named. A run that pins one (--reader-snapshot, or a dated --reader) stops
     // here, before the answer is graded, when a response names none or another.
     const refused = replayRefusalFault(script.refusals());
@@ -334,16 +360,15 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
     for (const returned of returnedModels) checkReturnedSnapshot(pinned, returned, 'subject');
     // What the answering request carried, read from the forwarded request whose reply is the answer (the question's
     // own words left out of its message), and what recall ranked.
-    const exchanges = script.forwardedExchanges();
-    const replayCapture = spec.verifyReplay?.(exchanges.length);
+    const replayCapture = spec.verifyReplay?.(subjectExchanges.length);
     const toolCalls = (result.toolCalls ?? []).map((call) => ({ name: call.name, failed: call.error !== undefined }));
-    const successful = exchanges.filter((e) => e.ok);
-    const last = exchanges[exchanges.length - 1];
+    const successful = subjectExchanges.filter((e) => e.ok);
+    const last = subjectExchanges[subjectExchanges.length - 1];
     const limited = spec.cognitive && successful.length >= COGNITIVE_MAX_STEPS && last?.ok &&
       last.calledTools && toolCalls.length > 0;
-    const answeringBody = limited ? undefined : answeringExchange(exchanges, result.text)?.body;
-    const pieces = spec.cognitive ? cognitiveWirePieces(exchanges[0]?.body, answeringBody, question) : undefined;
-    const requestText = pieces ? pieces.join('\n') : answeringRequestText(exchanges, result.text, c.question);
+    const answeringBody = limited ? undefined : answeringExchange(subjectExchanges, result.text)?.body;
+    const pieces = spec.cognitive ? cognitiveWirePieces(subjectExchanges[0]?.body, answeringBody, question) : undefined;
+    const requestText = pieces ? pieces.join('\n') : answeringRequestText(subjectExchanges, result.text, c.question);
     const stages: { selection?: DeliveredItem[]; request?: DeliveredItem[] } =
       spec.evidence?.({ filedTurns, filingMap, sent, memoryRecall: result.memoryRecall, memoryShown: result.memoryShown, requestText }) ?? {};
     const evidenceDelivery = recordEvidenceDelivery(c, {
@@ -379,7 +404,7 @@ export async function runDriverCase(c: BenchCase, ctx: BenchContext, spec: Drive
         turnDates,
         evidenceDelivery,
         wireMemory,
-        ...(spec.cognitive ? { questionTurn: { modelCalls: exchanges.length, toolCalls, outcome: limited ? 'step_limit' : 'answered' } } : {}),
+        ...(spec.cognitive ? { questionTurn: { modelCalls: subjectExchanges.length, toolCalls, outcome: limited ? 'step_limit' : 'answered' } } : {}),
         ...(replayCapture ? { replayCapture } : {}),
         questionMs,
         forwardedRequests: script.counts().forwarded,

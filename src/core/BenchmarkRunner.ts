@@ -221,6 +221,7 @@ export function resolveRunConfig(cfg: RunConfig): BenchContext['config'] {
     // The souled driver's row (--souled-mode).
     souledMode: cfg.souledMode,
     gmiResendMemory: cfg.gmiResendMemory ?? false,
+    premiseGuardrail: cfg.premiseGuardrail ?? false,
     gmiRecall: cfg.gmiRecall,
     gmiUpstream:
       cfg.gmiUpstream !== undefined
@@ -513,6 +514,10 @@ export function computeCaseRunKeyParts(
       if (config.gmiResendMemory) {
         runKeyParts.push('resend-memory');
         resultKeyParts.push('resend-memory');
+      }
+      if (config.premiseGuardrail) {
+        runKeyParts.push('premise-guardrail');
+        resultKeyParts.push('premise-guardrail');
       }
       runKeyParts.push(`souled-mode:${souledModeOf(config)}`);
       resultKeyParts.push(`souled-mode:${souledModeOf(config)}`);
@@ -1563,6 +1568,9 @@ export class BenchmarkRunner {
     if (workingConfig.gmiResendMemory && (workingConfig.driver !== 'souled' || workingConfig.souledMode !== 'gmi-memory')) {
       throw new Error('--gmi-resend-memory requires --driver souled --souled-mode gmi-memory');
     }
+    if (workingConfig.premiseGuardrail && (workingConfig.driver !== 'souled' || workingConfig.souledMode !== 'gmi-memory')) {
+      throw new Error('--premise-guardrail requires --driver souled --souled-mode gmi-memory');
+    }
     if (workingConfig.souledMode !== undefined && workingConfig.driver !== 'souled') {
       throw new Error(`--souled-mode picks a souled agent's row: it takes effect only with --driver souled`);
     }
@@ -1667,6 +1675,7 @@ export class BenchmarkRunner {
             ? {
                 ...materializedConfig,
                 ...(materializedConfig.gmiResendMemory ? { gmiResendMemory: true } : {}),
+                ...(materializedConfig.premiseGuardrail ? { premiseGuardrail: true } : {}),
                 ...(materializedConfig.souledMode !== undefined ? { souledMode: materializedConfig.souledMode } : {}),
                 gmiUpstream: ctx.config.gmiUpstream,
               }

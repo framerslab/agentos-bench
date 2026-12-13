@@ -168,7 +168,11 @@ export function requestOutputCap(body: unknown): number | undefined {
  * Why a forwarded request does not go as the conversation expects, or null: it names another model id, or carries no
  * output cap or another one. Read from the body as sent.
  */
-export function outboundProblem(body: string, expect: ConversationExpectations): string | null {
+export function outboundProblem(
+  body: string,
+  expect: ConversationExpectations,
+  options?: { isGuardrailExchange?: boolean },
+): string | null {
   let parsed: { model?: unknown } | null;
   try {
     parsed = JSON.parse(body) as { model?: unknown } | null;
@@ -179,6 +183,12 @@ export function outboundProblem(body: string, expect: ConversationExpectations):
     return `a forwarded request named model ${JSON.stringify(parsed?.model ?? null)}, not ${expect.model}`;
   }
   const cap = requestOutputCap(parsed);
+  if (options?.isGuardrailExchange) {
+    if (cap === undefined || !Number.isInteger(cap) || cap < 600 || cap > 2048) {
+      return `a forwarded guardrail request carried output cap ${cap === undefined ? 'none' : cap}, outside [600, 2048]`;
+    }
+    return null;
+  }
   if (cap !== expect.maxTokens) {
     return `a forwarded request carried output cap ${cap === undefined ? 'none' : cap}, not ${expect.maxTokens}`;
   }
@@ -327,6 +337,7 @@ export async function runDriverConversation(
       throw new Error(`${label}: ${ingest.writes.failed} side(s) of the seeded history failed to write to the agent's memory`);
     }
     script.forward();
+    spec.onForward?.();
     let sessionNumber = 1;
     for (const [index, turn] of conversation.turns.entries()) {
       currentTurn = index + 1;
@@ -363,15 +374,20 @@ export async function runDriverConversation(
         turnRecord.toolCalls = (result.toolCalls ?? []).map((call) => ({ name: call.name, failed: call.error !== undefined }));
         // Each request as sent, checked before the turn is recorded: another model id or another cap stops the run.
         for (const exchange of exchanges) {
-          const problem = outboundProblem(exchange.body, expect);
+          const problem = outboundProblem(exchange.body, expect, {
+            isGuardrailExchange: spec.isGuardrailExchange?.(exchange.body) ?? false,
+          });
           if (problem) throw new SetupFaultError(`${label}: ${problem}`);
         }
         const refused = replayRefusalFault(script.refusals());
         if (refused) throw refused;
         turnRecord.returnedModels = script.models().slice(modelsBefore);
         for (const model of turnRecord.returnedModels) checkReturnedSnapshot(expect.snapshot, model, 'subject');
-        const last = exchanges[exchanges.length - 1];
-        if (exchanges.length === 0 || !last?.ok) {
+        const subjectExchanges = spec.isGuardrailExchange
+          ? exchanges.filter((e) => !spec.isGuardrailExchange!(e.body))
+          : exchanges;
+        const last = subjectExchanges[subjectExchanges.length - 1];
+        if (subjectExchanges.length === 0 || !last?.ok) {
           throw new Error(`${label}: turn ${currentTurn} was not answered (its last forwarded attempt failed)`);
         }
         // A last answer that asks for a tool is the step limit, not a reply.
@@ -384,7 +400,7 @@ export async function runDriverConversation(
         if (turnRecord.memoryWrites.failed > 0) {
           throw new Error(`${label}: ${turnRecord.memoryWrites.failed} side(s) of turn ${currentTurn} failed to write to the agent's memory`);
         }
-        const answering = answeringExchange(exchanges, result.text)?.body ?? last.body;
+        const answering = answeringExchange(subjectExchanges, result.text)?.body ?? last.body;
         turnRecord.wireMemory = await wireMemoryOf(answering);
         turnRecord.candidates = candidatesOf(result.memoryRecall, spec.metadata?.({})?.storeRecalls, recallsBefore);
         turnRecord.reply = result.text;
@@ -395,7 +411,9 @@ export async function runDriverConversation(
         // A request that went out under another model or cap, or a response under another snapshot, is checked on a
         // failed turn too: it is a setup fault, never an ordinary failure to retry.
         for (const exchange of script.forwardedExchanges().slice(before)) {
-          const problem = outboundProblem(exchange.body, expect);
+          const problem = outboundProblem(exchange.body, expect, {
+            isGuardrailExchange: spec.isGuardrailExchange?.(exchange.body) ?? false,
+          });
           if (problem) throw new SetupFaultError(`${label}: ${problem}`);
         }
         turnRecord.returnedModels = script.models().slice(modelsBefore);

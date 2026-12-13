@@ -280,6 +280,8 @@ export interface RunConfig {
   souledMode?: 'legacy' | 'gmi' | 'gmi-memory';
   /** Restore the cognitive block at the original question on continuation requests. */
   gmiResendMemory?: boolean;
+  /** Enable PremiseContradictionGuardrail on live turns (`--premise-guardrail`). */
+  premiseGuardrail?: boolean;
 
   /**
    * Driver runs only: what the agent remembers at the question (`--agent-memory`; drivers/agentMemory.ts).
@@ -1091,6 +1093,7 @@ export const OPTIONAL_RUN_CONFIG_KEYS = [
   'driver',
   'souledMode',
   'gmiResendMemory',
+  'premiseGuardrail',
   'gmiRecall',
   'gmiUpstream',
   'caseIdsFile',

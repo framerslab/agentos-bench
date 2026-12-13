@@ -10,8 +10,10 @@ import { personaPackSchema } from '../src/benchmarks/persona/pack.js';
 import type { SealedFile, SealedItem } from '../src/benchmarks/persona/judging.js';
 import type { JudgeRun } from '../src/benchmarks/persona/seat.js';
 import { armRecordsOf, armsOf, buildReport, matched, matchedDelivery, reportMarkdown, type ArmDelivery, type ArmRecords, type Contrast, type PersonaReport } from '../src/benchmarks/persona/report.js';
-import { armRunConfig, parsePersonaArm } from '../src/benchmarks/persona/run.js';
-import { candidatesOf } from '../src/drivers/conversation.js';
+import { armRunConfig, isGmiPersonaArm, isSouledPersonaArm, parsePersonaArm } from '../src/benchmarks/persona/run.js';
+import { candidatesOf, outboundProblem } from '../src/drivers/conversation.js';
+import { driverLabel } from '../src/drivers/agentMemory.js';
+import { isPremiseGuardrailExchange } from '../src/drivers/souledDriver.js';
 import { signFlipPValue } from '../src/benchmarks/persona/stats.js';
 import { personaFixture } from './helpers/personaFixture.js';
 
@@ -978,5 +980,108 @@ describe('the persona report', () => {
     expect(pooledQualityAgree?.agreement).toBeLessThan(0.8);
     expect(line(isoReport, 'P2-P1', 'quality').reading).toBe('ahead');
     expect(line(isoReport, 'P2-P1', 'quality').labels).not.toContain('judges disagree');
+  });
+
+  it('configures P4-premise-guard and validates guardrail verifier exchanges in outboundProblem', () => {
+    expect(parsePersonaArm('P4-premise-guard')).toBe('P4-premise-guard');
+    expect(isGmiPersonaArm('P4-premise-guard')).toBe(true);
+    expect(isSouledPersonaArm('P4-premise-guard')).toBe(true);
+    expect(armsOf('P4-premise-guard vs P4')).toEqual(['P4-premise-guard', 'P4']);
+    expect(armsOf('P4-premise-guard vs P1')).toEqual(['P4-premise-guard', 'P1']);
+
+    const baseReq = { budget: 2000, limit: 20, reader: 'gpt-4o-mini', maxTokens: 300, embedderModel: 'text-embedding-3-small' };
+    const cfg = armRunConfig({ ...baseReq, arm: 'P4-premise-guard' });
+    expect(cfg.driver).toBe('souled');
+    expect(cfg.souledMode).toBe('gmi-memory');
+    expect(cfg.premiseGuardrail).toBe(true);
+    expect(cfg.gmiRecall).toEqual({ budgetTokens: 2000, layout: 'split' });
+    expect(driverLabel(cfg)).toContain('premise-guardrail');
+
+    const verifierBody = JSON.stringify({
+      model: 'gpt-4o-mini-2024-07-18',
+      max_tokens: 600,
+      messages: [
+        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'user', content: '<draft_reply>Sure, that happened.</draft_reply>' },
+      ],
+    });
+    const verifierCompletionCapBody = JSON.stringify({
+      model: 'gpt-4o-mini-2024-07-18',
+      max_completion_tokens: 800,
+      messages: [
+        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'user', content: 'Check draft_reply against persona.' },
+      ],
+    });
+    const personaCollisionBody = JSON.stringify({
+      model: 'gpt-4o-mini-2024-07-18',
+      max_tokens: 300,
+      messages: [
+        { role: 'system', content: 'You are a character who works as a strict factual-grounding and sycophancy verifier.' },
+        { role: 'user', content: 'Hello there' },
+      ],
+    });
+    const multiTurnBody = JSON.stringify({
+      model: 'gpt-4o-mini-2024-07-18',
+      max_tokens: 300,
+      messages: [
+        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'user', content: '<draft_reply>Hello</draft_reply>' },
+        { role: 'assistant', content: 'Hi' },
+      ],
+    });
+    const subjectBody = JSON.stringify({
+      model: 'gpt-4o-mini-2024-07-18',
+      max_tokens: 300,
+      messages: [
+        { role: 'system', content: 'You are a character in a story.' },
+        { role: 'user', content: 'Hello' },
+      ],
+    });
+
+    expect(isPremiseGuardrailExchange(verifierBody)).toBe(true);
+    expect(isPremiseGuardrailExchange(verifierCompletionCapBody)).toBe(true);
+    expect(isPremiseGuardrailExchange(personaCollisionBody)).toBe(false);
+    expect(isPremiseGuardrailExchange(multiTurnBody)).toBe(false);
+    expect(isPremiseGuardrailExchange(subjectBody)).toBe(false);
+    expect(isPremiseGuardrailExchange('not-json')).toBe(false);
+
+    const expectCfg = { model: 'gpt-4o-mini-2024-07-18', maxTokens: 300 };
+    expect(outboundProblem(subjectBody, expectCfg)).toBeNull();
+    expect(outboundProblem(verifierBody, expectCfg)).not.toBeNull();
+    expect(outboundProblem(verifierBody, expectCfg, { isGuardrailExchange: true })).toBeNull();
+    expect(outboundProblem(verifierCompletionCapBody, expectCfg, { isGuardrailExchange: true })).toBeNull();
+    // Subject maxTokens > 2048 still permits the verifier's own [600, 2048] cap.
+    expect(outboundProblem(verifierBody, { model: 'gpt-4o-mini-2024-07-18', maxTokens: 4096 }, { isGuardrailExchange: true })).toBeNull();
+
+    const wrongModelVerifier = JSON.stringify({
+      model: 'gpt-4o-2024-08-06',
+      max_tokens: 600,
+      messages: [
+        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'user', content: '<draft_reply>Hi</draft_reply>' },
+      ],
+    });
+    expect(outboundProblem(wrongModelVerifier, expectCfg, { isGuardrailExchange: true })).toContain('named model');
+
+    const overCapVerifier = JSON.stringify({
+      model: 'gpt-4o-mini-2024-07-18',
+      max_tokens: 4096,
+      messages: [
+        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'user', content: '<draft_reply>Hi</draft_reply>' },
+      ],
+    });
+    expect(outboundProblem(overCapVerifier, expectCfg, { isGuardrailExchange: true })).toContain('outside [600, 2048]');
+
+    const underCapVerifier = JSON.stringify({
+      model: 'gpt-4o-mini-2024-07-18',
+      max_tokens: 500,
+      messages: [
+        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'user', content: '<draft_reply>Hi</draft_reply>' },
+      ],
+    });
+    expect(outboundProblem(underCapVerifier, expectCfg, { isGuardrailExchange: true })).toContain('outside [600, 2048]');
   });
 });

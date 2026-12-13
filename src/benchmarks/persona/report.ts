@@ -53,7 +53,9 @@ export type RagContrast =
   | 'P4-hybrid vs P1'
   | 'P4-graph-act vs P1'
   | 'P4-graphrag vs P1'
-  | 'P4-hybrid-graphrag vs P1';
+  | 'P4-hybrid-graphrag vs P1'
+  | 'P4-premise-guard vs P4'
+  | 'P4-premise-guard vs P1';
 export const RAG_CONTRASTS: readonly RagContrast[] = [
   'P4-hybrid vs P4',
   'P4-graph-act vs P4',
@@ -64,6 +66,8 @@ export const RAG_CONTRASTS: readonly RagContrast[] = [
   'P4-graph-act vs P1',
   'P4-graphrag vs P1',
   'P4-hybrid-graphrag vs P1',
+  'P4-premise-guard vs P4',
+  'P4-premise-guard vs P1',
 ];
 export type AnyContrast = Contrast | RagContrast;
 export type Outcome = 'memory' | 'persona' | 'quality';

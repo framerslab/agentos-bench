@@ -172,6 +172,7 @@ export function driverLabel(config: {
   agentMemory?: AgentMemoryMode;
   souledMode?: SouledMode;
   gmiResendMemory?: boolean;
+  premiseGuardrail?: boolean;
   turnDates?: 'all' | 'filed' | 'off';
   memoryFraming?: MemoryFraming;
   storeRecallLimit?: number;
@@ -195,6 +196,7 @@ export function driverLabel(config: {
         : `${config.driver}-${mode}`,
   ];
   if (config.gmiResendMemory) parts.push('resend-memory');
+  if (config.premiseGuardrail) parts.push('premise-guardrail');
   // A souled row's recall settings: two runs of one mode at different budgets, layouts, retrieval modes, or rerankers
   // never share a file or a row. `--driver gmi` rows keep the labels they always had unless rerank window/timeout
   // limits are configured, in which case a deterministic reranker suffix separates sweep rows in the summary.

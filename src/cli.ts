@@ -109,6 +109,7 @@ const GMI_DRIVER_OPTIONS: ReadonlySet<string> = new Set([
   'driver',
   'souledMode',
   'gmiResendMemory',
+  'premiseGuardrail',
   'readerSnapshot',
   'agentMemory',
   'frozenFrom',
@@ -904,6 +905,7 @@ export function buildCli(): Command {
       }
     )
     .option('--gmi-resend-memory', "Restore the original cognitive block on each continuation with --driver souled --souled-mode gmi-memory.")
+    .option('--premise-guardrail', "Enable PremiseContradictionGuardrail on live turns with --driver souled --souled-mode gmi-memory.")
     .option(
       '--souled-mode <mode>',
       "With --driver souled: the row. 'legacy': souledAgent({ runtime: 'legacy' }), the soul's store recalled by keyword; 'gmi' (the default, the library's own): souledAgent({ runtime: 'gmi' }) with cognitive memory off, the soul's store recalled by keyword; 'gmi-memory': souledAgent({ runtime: 'gmi', memory }), cognitive memory over the soul's store, embedding with --embedder-model.",
@@ -1287,6 +1289,11 @@ export function buildCli(): Command {
         process.exitCode = 2;
         return;
       }
+      if (opts.premiseGuardrail && (opts.driver !== 'souled' || opts.souledMode !== 'gmi-memory')) {
+        console.error('[cli] --premise-guardrail requires --driver souled --souled-mode gmi-memory');
+        process.exitCode = 2;
+        return;
+      }
       let gmiRerank: GmiRerank | undefined;
       if (opts.driver === 'gmi' || opts.driver === 'agent' || opts.driver === 'souled') {
         const driver = opts.driver as DriverName;
@@ -1594,6 +1601,7 @@ export function buildCli(): Command {
         // --driver gmi and its recall settings; --case-ids for any run.
         driver: opts.driver as DriverName | undefined,
         gmiResendMemory: Boolean(opts.gmiResendMemory),
+        premiseGuardrail: Boolean(opts.premiseGuardrail),
         souledMode: opts.souledMode as SouledMode | undefined,
         agentMemory: opts.agentMemory as AgentMemoryMode | undefined,
         frozenFrom: typeof opts.frozenFrom === 'string' ? path.resolve(opts.frozenFrom) : undefined,
