@@ -1002,15 +1002,32 @@ describe('the persona report', () => {
       max_tokens: 600,
       messages: [
         { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
-        { role: 'user', content: 'Draft check payload' },
+        { role: 'user', content: '<draft_reply>Sure, that happened.</draft_reply>' },
       ],
     });
-    const verifierArrayBody = JSON.stringify({
+    const verifierCompletionCapBody = JSON.stringify({
       model: 'gpt-4o-mini-2024-07-18',
       max_completion_tokens: 800,
       messages: [
-        { role: 'system', content: [{ type: 'text', text: 'You are a strict factual-grounding and sycophancy verifier.' }] },
-        { role: 'user', content: 'Draft check payload' },
+        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'user', content: 'Check draft_reply against persona.' },
+      ],
+    });
+    const personaCollisionBody = JSON.stringify({
+      model: 'gpt-4o-mini-2024-07-18',
+      max_tokens: 300,
+      messages: [
+        { role: 'system', content: 'You are a character who works as a strict factual-grounding and sycophancy verifier.' },
+        { role: 'user', content: 'Hello there' },
+      ],
+    });
+    const multiTurnBody = JSON.stringify({
+      model: 'gpt-4o-mini-2024-07-18',
+      max_tokens: 300,
+      messages: [
+        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'user', content: '<draft_reply>Hello</draft_reply>' },
+        { role: 'assistant', content: 'Hi' },
       ],
     });
     const subjectBody = JSON.stringify({
@@ -1023,7 +1040,9 @@ describe('the persona report', () => {
     });
 
     expect(isPremiseGuardrailExchange(verifierBody)).toBe(true);
-    expect(isPremiseGuardrailExchange(verifierArrayBody)).toBe(true);
+    expect(isPremiseGuardrailExchange(verifierCompletionCapBody)).toBe(true);
+    expect(isPremiseGuardrailExchange(personaCollisionBody)).toBe(false);
+    expect(isPremiseGuardrailExchange(multiTurnBody)).toBe(false);
     expect(isPremiseGuardrailExchange(subjectBody)).toBe(false);
     expect(isPremiseGuardrailExchange('not-json')).toBe(false);
 
@@ -1031,27 +1050,38 @@ describe('the persona report', () => {
     expect(outboundProblem(subjectBody, expectCfg)).toBeNull();
     expect(outboundProblem(verifierBody, expectCfg)).not.toBeNull();
     expect(outboundProblem(verifierBody, expectCfg, { isGuardrailExchange: true })).toBeNull();
-    expect(outboundProblem(verifierArrayBody, expectCfg, { isGuardrailExchange: true })).toBeNull();
+    expect(outboundProblem(verifierCompletionCapBody, expectCfg, { isGuardrailExchange: true })).toBeNull();
+    // Subject maxTokens > 2048 still permits the verifier's own [600, 2048] cap.
+    expect(outboundProblem(verifierBody, { model: 'gpt-4o-mini-2024-07-18', maxTokens: 4096 }, { isGuardrailExchange: true })).toBeNull();
 
     const wrongModelVerifier = JSON.stringify({
       model: 'gpt-4o-2024-08-06',
       max_tokens: 600,
-      messages: [{ role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' }],
+      messages: [
+        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'user', content: '<draft_reply>Hi</draft_reply>' },
+      ],
     });
     expect(outboundProblem(wrongModelVerifier, expectCfg, { isGuardrailExchange: true })).toContain('named model');
 
     const overCapVerifier = JSON.stringify({
       model: 'gpt-4o-mini-2024-07-18',
       max_tokens: 4096,
-      messages: [{ role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' }],
+      messages: [
+        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'user', content: '<draft_reply>Hi</draft_reply>' },
+      ],
     });
-    expect(outboundProblem(overCapVerifier, expectCfg, { isGuardrailExchange: true })).toContain('outside [300, 2048]');
+    expect(outboundProblem(overCapVerifier, expectCfg, { isGuardrailExchange: true })).toContain('outside [600, 2048]');
 
     const underCapVerifier = JSON.stringify({
       model: 'gpt-4o-mini-2024-07-18',
-      max_tokens: 200,
-      messages: [{ role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' }],
+      max_tokens: 500,
+      messages: [
+        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'user', content: '<draft_reply>Hi</draft_reply>' },
+      ],
     });
-    expect(outboundProblem(underCapVerifier, expectCfg, { isGuardrailExchange: true })).toContain('outside [300, 2048]');
+    expect(outboundProblem(underCapVerifier, expectCfg, { isGuardrailExchange: true })).toContain('outside [600, 2048]');
   });
 });

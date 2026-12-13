@@ -184,8 +184,8 @@ export function outboundProblem(
   }
   const cap = requestOutputCap(parsed);
   if (options?.isGuardrailExchange) {
-    if (cap === undefined || !Number.isInteger(cap) || cap < expect.maxTokens || cap > 2048) {
-      return `a forwarded guardrail request carried output cap ${cap === undefined ? 'none' : cap}, outside [${expect.maxTokens}, 2048]`;
+    if (cap === undefined || !Number.isInteger(cap) || cap < 600 || cap > 2048) {
+      return `a forwarded guardrail request carried output cap ${cap === undefined ? 'none' : cap}, outside [600, 2048]`;
     }
     return null;
   }
@@ -383,8 +383,11 @@ export async function runDriverConversation(
         if (refused) throw refused;
         turnRecord.returnedModels = script.models().slice(modelsBefore);
         for (const model of turnRecord.returnedModels) checkReturnedSnapshot(expect.snapshot, model, 'subject');
-        const last = exchanges[exchanges.length - 1];
-        if (exchanges.length === 0 || !last?.ok) {
+        const subjectExchanges = spec.isGuardrailExchange
+          ? exchanges.filter((e) => !spec.isGuardrailExchange!(e.body))
+          : exchanges;
+        const last = subjectExchanges[subjectExchanges.length - 1];
+        if (subjectExchanges.length === 0 || !last?.ok) {
           throw new Error(`${label}: turn ${currentTurn} was not answered (its last forwarded attempt failed)`);
         }
         // A last answer that asks for a tool is the step limit, not a reply.
@@ -397,11 +400,7 @@ export async function runDriverConversation(
         if (turnRecord.memoryWrites.failed > 0) {
           throw new Error(`${label}: ${turnRecord.memoryWrites.failed} side(s) of turn ${currentTurn} failed to write to the agent's memory`);
         }
-        const subjectExchanges = spec.isGuardrailExchange
-          ? exchanges.filter((e) => !spec.isGuardrailExchange!(e.body))
-          : exchanges;
-        const answeringPool = subjectExchanges.length > 0 ? subjectExchanges : exchanges;
-        const answering = answeringExchange(answeringPool, result.text)?.body ?? answeringPool[answeringPool.length - 1]!.body;
+        const answering = answeringExchange(subjectExchanges, result.text)?.body ?? last.body;
         turnRecord.wireMemory = await wireMemoryOf(answering);
         turnRecord.candidates = candidatesOf(result.memoryRecall, spec.metadata?.({})?.storeRecalls, recallsBefore);
         turnRecord.reply = result.text;

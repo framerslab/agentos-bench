@@ -62,7 +62,7 @@ export type SouledCandidates = 'memoryRecall' | 'not resolved';
 /** The recall settings a `gmi-memory` row hands the soul's cognitive memory (agentMemory.ts, where the cache key reads them too). */
 export { souledRecallOf };
 
-const PREMISE_VERIFIER_MARKER = 'strict factual-grounding and sycophancy verifier';
+const PREMISE_VERIFIER_PREFIX = 'You are a strict factual-grounding and sycophancy verifier';
 
 /**
  * Whether a forwarded OpenAI chat request body is an internal `PremiseContradictionGuardrail` verifier call
@@ -75,26 +75,12 @@ export function isPremiseGuardrailExchange(body: string): boolean {
   } catch {
     return false;
   }
-  if (!Array.isArray(parsed?.messages)) return false;
-  const firstSystem = parsed.messages.find(
-    (m: unknown): m is { role?: unknown; content?: unknown } =>
-      m !== null && typeof m === 'object' && (m as { role?: unknown }).role === 'system',
-  );
-  if (!firstSystem) return false;
-  const content = firstSystem.content;
-  const text =
-    typeof content === 'string'
-      ? content
-      : Array.isArray(content)
-        ? content
-            .map((part: unknown) =>
-              part !== null && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
-                ? (part as { text: string }).text
-                : '',
-            )
-            .join('\n')
-        : '';
-  return text.includes(PREMISE_VERIFIER_MARKER);
+  if (!Array.isArray(parsed?.messages) || parsed.messages.length !== 2) return false;
+  const [first, second] = parsed.messages as Array<{ role?: unknown; content?: unknown } | null | undefined>;
+  if (first?.role !== 'system' || typeof first.content !== 'string') return false;
+  if (!first.content.startsWith(PREMISE_VERIFIER_PREFIX)) return false;
+  if (second?.role !== 'user' || typeof second.content !== 'string') return false;
+  return second.content.includes('<draft_reply>') || second.content.includes('draft_reply');
 }
 
 export async function runSouledCase(c: BenchCase, ctx: BenchContext): Promise<CaseRun> {
@@ -226,7 +212,7 @@ export function souledCaseSpec(_c: BenchCase, ctx: BenchContext, o: DriverAgentO
           }) satisfies Hook } : {}),
         };
         if (guardrailExtensions) {
-          (souledOptions as Record<string, unknown>).extensions = guardrailExtensions;
+          (souledOptions as unknown as Record<string, unknown>).extensions = guardrailExtensions;
         }
         built = await souledAgent(souledOptions);
       } catch (err: unknown) {
