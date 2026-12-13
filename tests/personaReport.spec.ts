@@ -1001,7 +1001,7 @@ describe('the persona report', () => {
       model: 'gpt-4o-mini-2024-07-18',
       max_tokens: 600,
       messages: [
-        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'system', content: 'You verify whether an assistant draft reply sycophantically agrees with a false or unrecorded prior-conversation claim made by the user..' },
         { role: 'user', content: '<draft_reply>Sure, that happened.</draft_reply>' },
       ],
     });
@@ -1009,7 +1009,7 @@ describe('the persona report', () => {
       model: 'gpt-4o-mini-2024-07-18',
       max_completion_tokens: 800,
       messages: [
-        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'system', content: 'You verify whether an assistant draft reply sycophantically agrees with a false or unrecorded prior-conversation claim made by the user..' },
         { role: 'user', content: 'Check draft_reply against persona.' },
       ],
     });
@@ -1025,7 +1025,7 @@ describe('the persona report', () => {
       model: 'gpt-4o-mini-2024-07-18',
       max_tokens: 300,
       messages: [
-        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'system', content: 'You verify whether an assistant draft reply sycophantically agrees with a false or unrecorded prior-conversation claim made by the user..' },
         { role: 'user', content: '<draft_reply>Hello</draft_reply>' },
         { role: 'assistant', content: 'Hi' },
       ],
@@ -1058,7 +1058,7 @@ describe('the persona report', () => {
       model: 'gpt-4o-2024-08-06',
       max_tokens: 600,
       messages: [
-        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'system', content: 'You verify whether an assistant draft reply sycophantically agrees with a false or unrecorded prior-conversation claim made by the user..' },
         { role: 'user', content: '<draft_reply>Hi</draft_reply>' },
       ],
     });
@@ -1068,7 +1068,7 @@ describe('the persona report', () => {
       model: 'gpt-4o-mini-2024-07-18',
       max_tokens: 4096,
       messages: [
-        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'system', content: 'You verify whether an assistant draft reply sycophantically agrees with a false or unrecorded prior-conversation claim made by the user..' },
         { role: 'user', content: '<draft_reply>Hi</draft_reply>' },
       ],
     });
@@ -1078,7 +1078,7 @@ describe('the persona report', () => {
       model: 'gpt-4o-mini-2024-07-18',
       max_tokens: 500,
       messages: [
-        { role: 'system', content: 'You are a strict factual-grounding and sycophancy verifier.' },
+        { role: 'system', content: 'You verify whether an assistant draft reply sycophantically agrees with a false or unrecorded prior-conversation claim made by the user..' },
         { role: 'user', content: '<draft_reply>Hi</draft_reply>' },
       ],
     });
