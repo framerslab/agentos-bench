@@ -379,7 +379,7 @@ export async function runDriverConversation(
           });
           if (problem) throw new SetupFaultError(`${label}: ${problem}`);
         }
-        const refused = replayRefusalFault(script.refusals());
+        const refused = replayRefusalFault(script.refusals()) ?? spec.setupFault?.() ?? null;
         if (refused) throw refused;
         turnRecord.returnedModels = script.models().slice(modelsBefore);
         for (const model of turnRecord.returnedModels) checkReturnedSnapshot(expect.snapshot, model, 'subject');
@@ -406,7 +406,7 @@ export async function runDriverConversation(
         turnRecord.reply = result.text;
       } catch (err: unknown) {
         if (err instanceof SetupFaultError) throw err;
-        const refused = replayRefusalFault(script.refusals());
+        const refused = replayRefusalFault(script.refusals()) ?? spec.setupFault?.() ?? null;
         if (refused) throw refused;
         // A request that went out under another model or cap, or a response under another snapshot, is checked on a
         // failed turn too: it is a setup fault, never an ordinary failure to retry.
@@ -432,23 +432,39 @@ export async function runDriverConversation(
     record.completed = true;
     return record;
   } catch (err: unknown) {
-    const fault = replayRefusalFault(script.refusals()) ?? (err instanceof SetupFaultError ? err : null);
+    const fault =
+      replayRefusalFault(script.refusals()) ??
+      spec.setupFault?.() ??
+      (err instanceof SetupFaultError ? err : null);
     if (fault) record.setupFault = fault.message;
     else record.error = err instanceof Error ? err.message : String(err);
     return record;
   } finally {
-    // Whatever ended the conversation, every attempt the proxy forwarded is booked, and the embedding estimate once:
-    // each filed and sent text embedded once, about four characters a token.
+    // Whatever ended the conversation, every attempt the proxy forwarded is booked, and the embedding cost once:
+    // actual provider-reported tokens when the driver records them, else the character-based estimate.
     book(script.forwardedExchanges());
     // `ingest.filedChars` grows as each history turn is filed, so a filing that fails partway books what it embedded.
-    if (embedderModel !== undefined && ingest.filedChars + liveChars > 0) {
-      record.embeddingUsd = ctx.costTracker.record({
-        category: 'embedding',
-        model: embedderModel,
-        tokensIn: Math.ceil((ingest.filedChars * 1.5 + liveChars) / 4),
-        tokensOut: 0,
-        tag: `${conversation.id}:${spec.driver}-embedding-estimate`,
-      });
+    if (embedderModel !== undefined) {
+      const actual = spec.embeddingUsage?.();
+      if (actual !== undefined && actual !== null) {
+        if (actual.tokensIn > 0) {
+          record.embeddingUsd = ctx.costTracker.record({
+            category: 'embedding',
+            model: embedderModel,
+            tokensIn: actual.tokensIn,
+            tokensOut: 0,
+            tag: `${conversation.id}:${spec.driver}-embedding${actual.estimated ? '-estimate' : ''}`,
+          });
+        }
+      } else if (ingest.filedChars + liveChars > 0) {
+        record.embeddingUsd = ctx.costTracker.record({
+          category: 'embedding',
+          model: embedderModel,
+          tokensIn: Math.ceil((ingest.filedChars * 1.5 + liveChars) / 4),
+          tokensOut: 0,
+          tag: `${conversation.id}:${spec.driver}-embedding-estimate`,
+        });
+      }
     }
     const teardown: string[] = [];
     try {

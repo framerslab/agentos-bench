@@ -34,6 +34,7 @@ import { AGENTOS_VERSION, AGENT_DRIVER_VERSION, GMI_DRIVER_VERSION, SOULED_DRIVE
 import { AGENT_MEMORY_MODES, SOULED_MODES, agentMemoryOf, canonicalGmiRerank, namedStoreRecallLimit, souledAgentosProblem, souledModeOf, souledRecallOf } from '../drivers/agentMemory.js';
 import { TURN_DATES_MODES, turnDatesAgentosProblem, turnDatesOf } from '../drivers/turnDates.js';
 import { MEMORY_FRAMINGS, memoryFramingOf } from '../drivers/memoryFraming.js';
+import { STORE_RECALL_MODES } from '../drivers/storeProvider.js';
 import { WIRE_MEMORY_VERSION } from '../drivers/wireMemory.js';
 import { GMI_MEMORY_LAYOUTS, MAX_RERANK_INT32, gmiMemoryLayoutProblem, gmiRerankOptionsProblem, isValidPositiveInt32, type GmiRerank } from '../drivers/recall.js';
 import { SetupFaultError, setupFaultOf } from './setupFault.js';
@@ -239,9 +240,10 @@ export function resolveRunConfig(cfg: RunConfig): BenchContext['config'] {
     spendStop: cfg.spendStop,
     // The time each driver turn is sent at (--turn-dates).
     turnDates: cfg.turnDates,
-    // The agent driver's memory controls (--memory-framing, --store-recall-limit, --agent-memory-budget).
+    // The agent driver's memory controls (--memory-framing, --store-recall-limit, --store-recall-mode, --agent-memory-budget).
     memoryFraming: cfg.memoryFraming,
     storeRecallLimit: cfg.storeRecallLimit,
+    storeRecallMode: cfg.storeRecallMode,
     agentMemoryBudget: cfg.agentMemoryBudget,
     // Per-category reader-tier router preset. Loadbearing for cache
     // fingerprint partitioning - different reader presets dispatch
@@ -316,7 +318,7 @@ const CASE_RUN_SCHEMA_VERSION = 'v8';
  * is a whole number of 1 or more.
  */
 export function agentMemoryControlProblem(
-  config: Pick<RunConfig, 'driver' | 'agentMemory' | 'memoryFraming' | 'storeRecallLimit' | 'agentMemoryBudget'>,
+  config: Pick<RunConfig, 'driver' | 'agentMemory' | 'memoryFraming' | 'storeRecallLimit' | 'storeRecallMode' | 'agentMemoryBudget'>,
 ): string | null {
   if (config.memoryFraming !== undefined) {
     if (!MEMORY_FRAMINGS.includes(config.memoryFraming)) {
@@ -325,6 +327,14 @@ export function agentMemoryControlProblem(
     if (config.driver !== 'agent') return '--memory-framing sets how the agent driver sends its memory: it takes effect only with --driver agent';
     if (config.memoryFraming === 'strip-datamark' && agentMemoryOf(config) === 'default') {
       return '--memory-framing strip-datamark rewrites the memory block, which only --agent-memory on, frozen or gold sends';
+    }
+  }
+  if (config.storeRecallMode !== undefined) {
+    if (!STORE_RECALL_MODES.includes(config.storeRecallMode)) {
+      return `--store-recall-mode must be 'keyword' | 'dense', got '${String(config.storeRecallMode)}'`;
+    }
+    if (config.driver !== 'agent' || agentMemoryOf(config) !== 'on') {
+      return "--store-recall-mode sets how the memory store recalls, which only --driver agent --agent-memory on has";
     }
   }
   for (const [flag, value] of [
@@ -537,6 +547,7 @@ export function computeCaseRunKeyParts(
     const recallLimit = namedStoreRecallLimit(config);
     const controls = [
       ...(memoryFramingOf(config) === 'strip-datamark' ? ['memory-framing:strip-datamark/2'] : []),
+      ...(config.storeRecallMode === 'dense' ? ['store-recall-mode:dense'] : []),
       ...(recallLimit !== undefined ? [`store-recall-limit:${recallLimit}`] : []),
       ...(config.agentMemoryBudget !== undefined ? [`agent-memory-budget:${config.agentMemoryBudget}`] : []),
     ];

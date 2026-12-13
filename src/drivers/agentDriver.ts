@@ -20,15 +20,17 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { agent } from '@framers/agentos/api/agent';
 import type { BenchCase, BenchContext, CaseRun } from '../core/IBenchmark.js';
+import { SetupFaultError } from '../core/setupFault.js';
 import { agentMemoryOf } from './agentMemory.js';
 import { AGENT_DRIVER_VERSION, APPLICATION_NOTE_FRAME } from './constants.js';
-import { driverAgentOptions, runDriverCase, type DriverAgent, type DriverAgentOptions, type DriverCaseSpec } from './gmiDriver.js';
+import { driverAgentOptions, embedderModelOf, runDriverCase, type DriverAgent, type DriverAgentOptions, type DriverCaseSpec } from './gmiDriver.js';
 import { turnDatesRecordOf, type TurnDatesRecord } from './turnDates.js';
 import { goldRequestItems, storeRecallStages } from './evidence.js';
 import { memoryFramingOf, stripDatamark } from './memoryFraming.js';
 import type { GmiMemoryLayout } from './recall.js';
 import {
   STORE_RECALL_LIMIT,
+  createOpenAiEmbedder,
   frozenProvider,
   goldProvider,
   goldText,
@@ -36,6 +38,7 @@ import {
   type StoreMemory,
   type StoreRecall,
 } from './storeProvider.js';
+import { gmiUpstreamBaseUrl } from './upstream.js';
 
 export { APPLICATION_NOTE_FRAME };
 
@@ -145,6 +148,7 @@ export async function runAgentCase(c: BenchCase, ctx: BenchContext): Promise<Cas
  */
 export async function agentCaseSpec(c: BenchCase, ctx: BenchContext, o: DriverAgentOptions = {}): Promise<DriverCaseSpec> {
   const mode = agentMemoryOf(ctx.config);
+  const denseStore = mode === 'on' && ctx.config.storeRecallMode === 'dense';
   const recalls: StoreRecall[] = [];
   // The store's recall calls, numbered as they start; the question's is the first after the haystack is filed.
   const recallCalls = { count: 0 };
@@ -186,14 +190,24 @@ export async function agentCaseSpec(c: BenchCase, ctx: BenchContext, o: DriverAg
     fallbackProviders: [],
   });
 
+  let denseSetupFault: SetupFaultError | null = null;
+  let denseEmbedTokens = 0;
+  let denseEmbedEstimated = false;
+
   return {
     driver: 'agent',
     driverVersion: AGENT_DRIVER_VERSION,
     forwardsAt: true,
     // The block's lines were dated by the source run: a block dated otherwise than this run marks a dated case.
     ...(frozenTurnDates ? { replayedTurnDates: frozenTurnDates } : {}),
-    // The Memory store recalls by keyword (FTS5) with no embedder; frozen and gold recall nothing.
-    embeds: false,
+    // The Memory store recalls by keyword (FTS5) unless storeRecallMode is 'dense'; frozen and gold recall nothing.
+    embeds: denseStore,
+    ...(denseStore
+      ? {
+          setupFault: () => denseSetupFault,
+          embeddingUsage: () => ({ tokensIn: denseEmbedTokens, estimated: denseEmbedEstimated }),
+        }
+      : {}),
     usesStore: mode === 'on',
     ...(rewrite ? { rewrite } : {}),
     build: async ({ key, baseUrl, storePath }) => {
@@ -204,13 +218,47 @@ export async function agentCaseSpec(c: BenchCase, ctx: BenchContext, o: DriverAg
         memory = store;
         const recallLimit = ctx.config.storeRecallLimit ?? STORE_RECALL_LIMIT;
         const tokenBudget = ctx.config.agentMemoryBudget;
-        // `tokenBudget: null` is the library's default (2,000 tokens in 0.21.7).
-        provided = { store: 'memory-sqlite', recallLimit, tokenBudget: tokenBudget ?? null };
+        let dense: { embed: ReturnType<typeof createOpenAiEmbedder> } | undefined;
+        if (denseStore) {
+          const embedderModel = embedderModelOf(ctx.config, '--driver agent');
+          const upstreamApiKey = process.env.OPENAI_API_KEY?.trim();
+          if (!upstreamApiKey) throw new SetupFaultError('--driver agent: OPENAI_API_KEY is not set');
+          dense = {
+            embed: createOpenAiEmbedder({
+              model: embedderModel,
+              apiKey: upstreamApiKey,
+              baseUrl: gmiUpstreamBaseUrl(),
+              onSetupFault: (fault) => {
+                if (!denseSetupFault) denseSetupFault = fault;
+              },
+              onUsage: ({ tokensIn, estimated }) => {
+                denseEmbedTokens += tokensIn;
+                if (estimated) denseEmbedEstimated = true;
+              },
+            }),
+          };
+          provided = {
+            store: 'memory-sqlite',
+            storeRecallMode: 'dense',
+            embedderModel,
+            recallLimit,
+            tokenBudget: tokenBudget ?? null,
+          };
+        } else {
+          // `tokenBudget: null` is the library's default (2,000 tokens in 0.21.7).
+          provided = { store: 'memory-sqlite', recallLimit, tokenBudget: tokenBudget ?? null };
+        }
         // A conversation trace's scope id is the key the library builds for one subject with one agent.
         const scopeId = conversationScopeKey('bench-reader', { kind: 'user', id: key });
         return agent({
           ...base(key, baseUrl),
-          memoryProvider: storeProvider(store as unknown as StoreMemory, { scopeId, recalls, calls: recallCalls, recallLimit }),
+          memoryProvider: storeProvider(store as unknown as StoreMemory, {
+            scopeId,
+            recalls,
+            calls: recallCalls,
+            recallLimit,
+            ...(dense ? { dense } : {}),
+          }),
           ...(tokenBudget !== undefined ? { memoryProviderOptions: { tokenBudget } } : {}),
         }) as unknown as DriverAgent;
       }

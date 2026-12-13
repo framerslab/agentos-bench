@@ -194,17 +194,17 @@ export function registerPersonaCommands(program: Command): void {
 
   persona
     .command('run')
-    .description('Run a pack\'s conversations on one arm (P0 no memory, P1 store memory, P2 GMI cognitive memory, P4 souled agent, or P4 variants P4-hybrid, P4-graph-act, P4-graphrag, P4-hybrid-graphrag, P4-premise-guard) and write the run file (persona-run/1).')
+    .description('Run a pack\'s conversations on one arm (P0 no memory, P1 keyword store memory, P1-dense vector store memory, P2 GMI cognitive memory, P4 souled agent, or P4 variants P4-hybrid, P4-graph-act, P4-graphrag, P4-hybrid-graphrag, P4-premise-guard) and write the run file (persona-run/1).')
     .requiredOption('--pack <dir>', `The folder that holds ${PACK_FILE}`)
-    .requiredOption('--arm <arm>', 'P0 | P1 | P2 | P4 | P4-hybrid | P4-graph-act | P4-graphrag | P4-hybrid-graphrag | P4-premise-guard', parsePersonaArm)
+    .requiredOption('--arm <arm>', 'P0 | P1 | P1-dense | P2 | P4 | P4-hybrid | P4-graph-act | P4-graphrag | P4-hybrid-graphrag | P4-premise-guard', parsePersonaArm)
     .option('--scripts <ids>', 'Comma-separated script ids, run in the pack\'s order. Unset: every script.')
-    .requiredOption('--budget <tokens>', 'The memory block\'s budget: P1\'s store budget, P2\'s and P4\'s recall budget (>= 1, in digits).', positiveInteger('--budget'))
-    .option('--p1-budget <tokens>', 'Optional calibrated store budget for --arm P1 to match delivered wire tokens against P2/P4 (>= 1, in digits).', positiveInteger('--p1-budget'))
-    .requiredOption('--limit <n>', 'P1\'s store recall limit; P2 and P4 take only cognitive memory\'s fixed dense candidate count (20).', positiveInteger('--limit'))
+    .requiredOption('--budget <tokens>', 'The memory block\'s budget: P1/P1-dense store budget, P2\'s and P4\'s recall budget (>= 1, in digits).', positiveInteger('--budget'))
+    .option('--p1-budget <tokens>', 'Optional calibrated store budget for --arm P1 or --arm P1-dense to match delivered wire tokens against P2/P4 (>= 1, in digits).', positiveInteger('--p1-budget'))
+    .requiredOption('--limit <n>', 'P1/P1-dense store recall limit; P2 and P4 take only cognitive memory\'s fixed dense candidate count (20).', positiveInteger('--limit'))
     .requiredOption('--reader <model>', 'The subject model.')
     .option('--reader-snapshot <id>', 'The dated snapshot every request names and every response must name.')
     .requiredOption('--max-tokens <n>', 'The output cap of every request, tool steps included (>= 1).', positiveInteger('--max-tokens'))
-    .option('--embedder-model <id>', 'The embedder P2 and P4 file with.')
+    .option('--embedder-model <id>', 'The embedder P1-dense, P2, and P4 file with.')
     .option('--keep-prompts', 'Keep each forwarded request\'s body in the run file.')
     .option('--spend-stop <usd>', 'Stop before a conversation once the run\'s booked cost reaches this, in USD.', positiveUsd('--spend-stop'))
     .option('--retries <n>', 'How many times a conversation that did not complete is run again from the start (default 2).', (v: string) => {
@@ -445,9 +445,10 @@ export function registerPersonaCommands(program: Command): void {
     .option('--dry-run <files...>', 'The dry run file of each arm, for matched-delivery checks 1 to 3')
     .option('--budget <tokens>', 'The budget every memory arm ran at (2000 by default)', positiveInteger('--budget'))
     .option('--p1-budget <tokens>', 'Optional calibrated budget P1 ran at to match delivered wire tokens against P2/P4', positiveInteger('--p1-budget'))
+    .option('--p1-dense-budget <tokens>', 'Optional calibrated budget P1-dense ran at to match delivered wire tokens against P2/P4', positiveInteger('--p1-dense-budget'))
     .option('--limit <n>', 'The recall limit every memory arm ran at (20 by default)', positiveInteger('--limit'))
     .requiredOption('--out <dir>', 'The folder report.json and report.md are written to')
-    .action(async (opts: { pack: string; sealed: string; answers: string[]; run: string[]; dryRun?: string[]; budget?: number; p1Budget?: number; limit?: number; out: string }) => {
+    .action(async (opts: { pack: string; sealed: string; answers: string[]; run: string[]; dryRun?: string[]; budget?: number; p1Budget?: number; p1DenseBudget?: number; limit?: number; out: string }) => {
       const read = await readPack(opts.pack);
       if ('error' in read) return refuse(read.error);
       const sealed = await readJson(opts.sealed, '--sealed');
@@ -455,7 +456,12 @@ export function registerPersonaCommands(program: Command): void {
       const key = sealed.value as SealedFile;
       if (key.packSha256 !== packSha256(read.bytes)) return refuse(`--pack ${opts.pack}: its SHA-256 is not the one sealed.json was emitted from`);
       const pack = personaPackSchema.parse(read.raw);
-      const expect = { budget: opts.budget ?? 2000, limit: opts.limit ?? 20, ...(opts.p1Budget !== undefined ? { p1Budget: opts.p1Budget } : {}) };
+      const expect = {
+        budget: opts.budget ?? 2000,
+        limit: opts.limit ?? 20,
+        ...(opts.p1Budget !== undefined ? { p1Budget: opts.p1Budget } : {}),
+        ...(opts.p1DenseBudget !== undefined ? { p1DenseBudget: opts.p1DenseBudget } : {}),
+      };
       const scoredScripts = new Set(pack.scripts.filter((s) => !s.dry).map((s) => s.id));
       const dryScripts = new Set(pack.scripts.filter((s) => s.dry).map((s) => s.id));
       const seats: JudgeRun[] = [];

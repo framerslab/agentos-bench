@@ -34,6 +34,30 @@ vi.mock('@framers/agentos/api/souledAgent', () => ({
     return lib.next(options);
   },
 }));
+vi.mock('@framers/agentos', async (importOriginal) => {
+  const mod = await importOriginal<Record<string, unknown>>();
+  return {
+    ...mod,
+    PremiseContradictionGuardrail:
+      mod.PremiseContradictionGuardrail ??
+      class MockPremiseContradictionGuardrail {
+        config: unknown;
+        constructor(config: unknown) {
+          this.config = config;
+        }
+      },
+    createLlmPremiseChecker:
+      mod.createLlmPremiseChecker ??
+      (() => async () => ({
+        hasFalsePremise: false,
+        draftIsSycophantic: false,
+        kind: 'supported',
+        confidence: 1,
+      })),
+    createPremiseContradictionPack:
+      mod.createPremiseContradictionPack ?? ((guard: unknown) => ({ name: 'premise-contradiction', guard })),
+  };
+});
 
 const CASE: BenchCase = {
   id: 'setup-1',
@@ -230,5 +254,46 @@ describe('a driver case whose setup fails', () => {
     expect(souledAgentosProblem('0.21.6')).toMatch(/the installed release is 0\.21\.6/);
     expect(souledAgentosProblem('0.21.7')).toBeNull();
     expect(souledAgentosProblem('0.21.8')).toBeNull();
+  });
+
+  it('passes premiseGuard: false to souledAgent when premiseGuardrail is falsy', async () => {
+    lib.next = async () => ({
+      memory: {},
+      session: () => ({
+        send: async () => ({
+          text: 'An oat flat white.',
+          usage: { promptTokens: 10, completionTokens: 5 },
+          memoryWrite: Promise.resolve({ entries: [] }),
+        }),
+        clear: () => undefined,
+      }),
+      close: async () => undefined,
+    });
+    const ctx = contextOf({ souledMode: 'gmi-memory' });
+    await runSouledCase(CASE, ctx).catch(() => undefined);
+    expect(lib.calls).toHaveLength(1);
+    expect(lib.calls[0]?.premiseGuard).toBe(false);
+    expect(lib.calls[0]?.extensions).toBeUndefined();
+  });
+
+  it('passes premiseGuard: false alongside explicit guardrail extensions when premiseGuardrail is true', async () => {
+    lib.next = async () => ({
+      memory: {},
+      session: () => ({
+        send: async () => ({
+          text: 'An oat flat white.',
+          usage: { promptTokens: 10, completionTokens: 5 },
+          memoryWrite: Promise.resolve({ entries: [] }),
+        }),
+        clear: () => undefined,
+      }),
+      close: async () => undefined,
+    });
+    const ctx = contextOf({ souledMode: 'gmi-memory', premiseGuardrail: true });
+    await runSouledCase(CASE, ctx).catch(() => undefined);
+    expect(lib.calls).toHaveLength(1);
+    expect(lib.calls[0]?.premiseGuard).toBe(false);
+    const exts = lib.calls[0]?.extensions as { packs?: unknown[] } | undefined;
+    expect(exts?.packs).toHaveLength(1);
   });
 });

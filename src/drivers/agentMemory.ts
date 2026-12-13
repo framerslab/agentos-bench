@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import type { MemoryFraming } from './memoryFraming.js';
 import type { GmiRecallMode, GmiRerank } from './recall.js';
-import { STORE_RECALL_LIMIT } from './storeProvider.js';
+import { STORE_RECALL_LIMIT, type StoreRecallMode } from './storeProvider.js';
 import { AGENTOS_VERSION, SOULED_AGENTOS_VERSION } from './constants.js';
 import { atLeastRelease } from './turnDates.js';
 
@@ -176,6 +176,7 @@ export function driverLabel(config: {
   turnDates?: 'all' | 'filed' | 'off';
   memoryFraming?: MemoryFraming;
   storeRecallLimit?: number;
+  storeRecallMode?: StoreRecallMode;
   agentMemoryBudget?: number;
   gmiRecall?: {
     budgetTokens?: number;
@@ -218,6 +219,7 @@ export function driverLabel(config: {
     if (config.gmiRecall?.graphActivation === true) parts.push('graph-act');
     if (config.gmiRecall?.graphRag === true) parts.push('graphrag');
   }
+  if (config.storeRecallMode === 'dense') parts.push('recall-dense');
   const recallLimit = namedStoreRecallLimit(config);
   if (recallLimit !== undefined) parts.push(`recall-limit-${recallLimit}`);
   if (config.agentMemoryBudget !== undefined) parts.push(`memory-budget-${config.agentMemoryBudget}`);

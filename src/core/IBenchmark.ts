@@ -327,6 +327,14 @@ export interface RunConfig {
   storeRecallLimit?: number;
 
   /**
+   * `driver: 'agent'`, `agentMemory: 'on'` only: how the memory store recalls traces (`--store-recall-mode`;
+   * `'keyword'` when unset). `'keyword'` uses FTS5 keyword recall; `'dense'` embeds filed and query turns via
+   * OpenAI's `/embeddings` API (`--embedder-model`) and ranks stored traces by cosine similarity. Named in the
+   * driver's label and part of the case-run cache key when `'dense'`.
+   */
+  storeRecallMode?: 'keyword' | 'dense';
+
+  /**
    * `driver: 'agent'`, `agentMemory: 'on'` only: the memory provider's token budget, `memoryProviderOptions.tokenBudget`
    * (`--agent-memory-budget`; the library's default when unset). Named in the driver's label and part of the case-run
    * cache key when set.
@@ -1105,6 +1113,7 @@ export const OPTIONAL_RUN_CONFIG_KEYS = [
   'turnDates',
   'memoryFraming',
   'storeRecallLimit',
+  'storeRecallMode',
   'agentMemoryBudget',
 ] as const;
 /**
