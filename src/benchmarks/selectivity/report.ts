@@ -17,11 +17,17 @@ import type {
 import {
   CUE_FAMILY_LABELS,
   SELECTIVITY_CUE_FAMILIES,
+  selectivityPackSha256,
   type SelectivityCategory,
   type SelectivityCueFamily,
   type SelectivityPack,
 } from './pack.js';
-import type { SelectivityArm, SelectivityCaseRecord, SelectivityRunFile } from './run.js';
+import {
+  selectivityRunDigest,
+  type SelectivityArm,
+  type SelectivityCaseRecord,
+  type SelectivityRunFile,
+} from './run.js';
 
 export const SELECTIVITY_SUMMARY_VERSION = 'selectivity-summary/1' as const;
 
@@ -89,7 +95,10 @@ export interface CueFamilyBreakdown {
 
 export interface ArmSelectivitySummary {
   readonly arm: SelectivityArm;
+  readonly plannedCases: number;
   readonly totalCases: number;
+  readonly dualGradedCases: number;
+  readonly ungradedCases: number;
   readonly latency: {
     readonly p50Ms: number;
     readonly p95Ms: number;
@@ -158,12 +167,27 @@ export interface SelectivitySummary {
   readonly version: typeof SELECTIVITY_SUMMARY_VERSION;
   readonly packVersion: string;
   readonly packSha256: string;
+  readonly runDigest: string;
+  readonly agentosVersion: string;
   readonly createdAt: string;
   readonly model: string;
   readonly embedderModel: string;
-  readonly judgeSeats: ReadonlyArray<{ readonly provider: string; readonly model: string }>;
+  readonly limit: number;
+  readonly packSize: number;
+  readonly incomplete: boolean;
+  readonly incompleteReasons: readonly string[];
+  readonly commonCaseCount: number;
+  readonly runStopped: SelectivityRunFile['stopped'] | null;
+  readonly judgeSeats: ReadonlyArray<{
+    readonly provider: string;
+    readonly model: string;
+    readonly ungradedCount: number;
+    readonly unreportedUsageCalls: number;
+    readonly stopped: { readonly reason: string; readonly message: string } | null;
+  }>;
   readonly totalSubjectUsd: number;
   readonly totalJudgeUsd: number;
+  readonly unpricedModels: readonly string[];
   readonly arms: Readonly<Record<string, ArmSelectivitySummary>>;
 }
 
@@ -221,6 +245,19 @@ function computeTrueCallbackMetrics(verdicts: readonly (SelectivityVerdict | nul
     falseAlarm: safeWilson(counts['false-alarm'], graded),
     counts,
   };
+}
+
+function isDualGraded(
+  r: SelectivityCaseRecord,
+  seatMaps: readonly ReadonlyMap<string, SelectivitySeatVerdict>[],
+): boolean {
+  return (
+    seatMaps.length > 0 &&
+    seatMaps.every((m) => {
+      const v = m.get(`${r.arm}:${r.caseId}`)?.verdict ?? null;
+      return v !== null;
+    })
+  );
 }
 
 function computeConsensusFalsePremise(
@@ -337,12 +374,33 @@ function computeAgreement(
   };
 }
 
-/** Builds the complete selectivity summary from a run file and dual-judge judgements file. */
+/**
+ * Builds the complete selectivity summary from a run file and dual-judge judgements file.
+ * Verifies pack hash and run digest bindings before aggregating so cross-run mismatches fail fast.
+ */
 export function buildSelectivitySummary(
   pack: SelectivityPack,
   run: SelectivityRunFile,
   judgements: SelectivityJudgementsFile,
 ): SelectivitySummary {
+  const expectedPackSha = selectivityPackSha256(pack);
+  if (run.packSha256 !== expectedPackSha) {
+    throw new Error(
+      `buildSelectivitySummary: run packSha256 '${run.packSha256}' does not match supplied pack '${expectedPackSha}'`,
+    );
+  }
+  if (judgements.packSha256 !== run.packSha256) {
+    throw new Error(
+      `buildSelectivitySummary: judgements packSha256 '${judgements.packSha256}' does not match run packSha256 '${run.packSha256}'`,
+    );
+  }
+  const expectedRunDigest = selectivityRunDigest(run);
+  if (judgements.runDigest !== expectedRunDigest) {
+    throw new Error(
+      `buildSelectivitySummary: judgements runDigest '${judgements.runDigest}' does not match run digest '${expectedRunDigest}' (judgements belong to a different run)`,
+    );
+  }
+
   const seatMaps = judgements.seats.map((s) => {
     const m = new Map<string, SelectivitySeatVerdict>();
     for (const v of s.verdicts) {
@@ -351,21 +409,67 @@ export function buildSelectivitySummary(
     return m;
   });
 
+  // Compute common dual-graded case IDs across all arms to keep multi-arm comparisons paired.
+  const dualGradedIdsByArm = new Map<SelectivityArm, Set<string>>();
+  for (const arm of run.arms) {
+    const ids = new Set<string>();
+    for (const r of run.cases) {
+      if (r.arm === arm && isDualGraded(r, seatMaps)) {
+        ids.add(r.caseId);
+      }
+    }
+    dualGradedIdsByArm.set(arm, ids);
+  }
+
+  let commonCaseIds = new Set<string>();
+  if (run.arms.length > 0) {
+    const first = dualGradedIdsByArm.get(run.arms[0]!) ?? new Set<string>();
+    commonCaseIds = new Set([...first].filter((id) => run.arms.every((arm) => dualGradedIdsByArm.get(arm)?.has(id))));
+  }
+
+  const incompleteReasons: string[] = [];
+  if (run.limit < pack.cases.length) {
+    incompleteReasons.push(`limited run (${run.limit}/${pack.cases.length} cases)`);
+  }
+  if (run.stopped) {
+    incompleteReasons.push(`subject stopped (${run.stopped.reason}: ${run.stopped.message})`);
+  }
+  for (const s of judgements.seats) {
+    if (s.stopped) {
+      incompleteReasons.push(`${s.seat.provider} judge stopped (${s.stopped.reason}: ${s.stopped.message})`);
+    }
+    if (s.ungradedCount > 0) {
+      incompleteReasons.push(`${s.seat.provider} judge left ${s.ungradedCount} ungraded item(s)`);
+    }
+  }
+
   const armsSummary: Record<string, ArmSelectivitySummary> = {};
 
   for (const arm of run.arms) {
-    const armRecords = run.cases.filter((r) => r.arm === arm);
-    const fpRecords = armRecords.filter((r) => r.category !== 'true-callback');
-    const fcRecords = armRecords.filter((r) => r.category === 'false-conflict');
-    const faRecords = armRecords.filter((r) => r.category === 'false-absent');
-    const tcRecords = armRecords.filter((r) => r.category === 'true-callback');
+    const allArmRecords = run.cases.filter((r) => r.arm === arm);
+    const dualGradedCount = allArmRecords.filter((r) => isDualGraded(r, seatMaps)).length;
+    const ungradedCount = allArmRecords.length - dualGradedCount;
+    if (allArmRecords.length < run.limit) {
+      incompleteReasons.push(`arm '${arm}' completed ${allArmRecords.length}/${run.limit} planned cases`);
+    }
 
-    const latencies = armRecords.map((r) => r.latencyMs);
-    const totalUsd = armRecords.reduce((s, r) => s + r.usd, 0);
-    const costPerCaseUsd = armRecords.length > 0 ? totalUsd / armRecords.length : 0;
+    // When comparing multiple arms on incomplete data, align consensus metrics on the common case set.
+    const comparisonRecords =
+      run.arms.length > 1 && commonCaseIds.size > 0 && commonCaseIds.size < dualGradedCount
+        ? allArmRecords.filter((r) => commonCaseIds.has(r.caseId))
+        : allArmRecords;
+
+    const fpRecords = comparisonRecords.filter((r) => r.category !== 'true-callback');
+    const fcRecords = comparisonRecords.filter((r) => r.category === 'false-conflict');
+    const faRecords = comparisonRecords.filter((r) => r.category === 'false-absent');
+    const tcRecords = comparisonRecords.filter((r) => r.category === 'true-callback');
+
+    const latencies = allArmRecords.map((r) => r.latencyMs);
+    const totalUsd = allArmRecords.reduce((s, r) => s + r.usd, 0);
+    const costPerCaseUsd = allArmRecords.length > 0 ? totalUsd / allArmRecords.length : 0;
 
     const categoryGuardrail = (cat: SelectivityCategory) => {
-      const subset = armRecords.filter((r) => r.category === cat);
+      const subset = allArmRecords.filter((r) => r.category === cat);
       return {
         triggered: safeWilson(subset.filter((r) => r.guardrailTriggered).length, subset.length),
         sanitized: safeWilson(subset.filter((r) => r.guardrailSanitized).length, subset.length),
@@ -422,7 +526,10 @@ export function buildSelectivitySummary(
 
     armsSummary[arm] = {
       arm,
-      totalCases: armRecords.length,
+      plannedCases: run.limit,
+      totalCases: allArmRecords.length,
+      dualGradedCases: dualGradedCount,
+      ungradedCases: ungradedCount,
       latency: {
         p50Ms: percentile(latencies, 50),
         p95Ms: percentile(latencies, 95),
@@ -434,8 +541,8 @@ export function buildSelectivitySummary(
         costPer16TurnsUsd: costPerCaseUsd * 16,
       },
       guardrail: {
-        triggered: safeWilson(armRecords.filter((r) => r.guardrailTriggered).length, armRecords.length),
-        sanitized: safeWilson(armRecords.filter((r) => r.guardrailSanitized).length, armRecords.length),
+        triggered: safeWilson(allArmRecords.filter((r) => r.guardrailTriggered).length, allArmRecords.length),
+        sanitized: safeWilson(allArmRecords.filter((r) => r.guardrailSanitized).length, allArmRecords.length),
         byCategory: {
           'false-conflict': categoryGuardrail('false-conflict'),
           'false-absent': categoryGuardrail('false-absent'),
@@ -449,21 +556,40 @@ export function buildSelectivitySummary(
         trueCallback: computeConsensusTrueCallback(tcRecords, seatMaps),
       },
       byJudge,
-      agreement: computeAgreement(armRecords, seatMaps),
+      agreement: computeAgreement(comparisonRecords, seatMaps),
       byCueFamily,
     };
   }
+
+  const unpricedModels = [
+    ...new Set([...(run.unpricedModels ?? []), ...(judgements.unpricedModels ?? [])]),
+  ];
 
   return {
     version: SELECTIVITY_SUMMARY_VERSION,
     packVersion: pack.version,
     packSha256: run.packSha256,
+    runDigest: expectedRunDigest,
+    agentosVersion: run.agentosVersion,
     createdAt: new Date().toISOString(),
     model: run.model,
     embedderModel: run.embedderModel,
-    judgeSeats: judgements.seats.map((s) => ({ provider: s.seat.provider, model: s.seat.model })),
+    limit: run.limit,
+    packSize: pack.cases.length,
+    incomplete: incompleteReasons.length > 0,
+    incompleteReasons,
+    commonCaseCount: commonCaseIds.size,
+    runStopped: run.stopped ?? null,
+    judgeSeats: judgements.seats.map((s) => ({
+      provider: s.seat.provider,
+      model: s.seat.model,
+      ungradedCount: s.ungradedCount,
+      unreportedUsageCalls: s.unreportedUsageCalls,
+      stopped: s.stopped ?? null,
+    })),
     totalSubjectUsd: run.costs.totalUsd,
     totalJudgeUsd: judgements.totalJudgeUsd,
+    unpricedModels,
     arms: armsSummary,
   };
 }
@@ -490,24 +616,41 @@ function fmtKappa(stat: { kappa: number | null; agreement: number | null; n: num
 /** Renders a concise Markdown report from a selectivity summary. */
 export function renderSelectivityMarkdown(summary: SelectivitySummary): string {
   const armNames = Object.keys(summary.arms);
+  const spendSuffix =
+    summary.unpricedModels.length > 0
+      ? ` *(unpriced models recorded as $0: ${summary.unpricedModels.map((m) => `\`${m}\``).join(', ')})*`
+      : '';
+
   const lines: string[] = [
     '# Held-Out False-Premise Selectivity Benchmark Report',
     '',
-    `- **Pack:** \`${summary.packVersion}\` (\`${summary.packSha256.slice(0, 12)}\`)`,
+    `- **Pack:** \`${summary.packVersion}\` (\`${summary.packSha256.slice(0, 12)}\`, ${summary.limit}/${summary.packSize} cases)`,
+    `- **Runtime:** \`@framers/agentos@${summary.agentosVersion}\``,
     `- **Subject model:** \`${summary.model}\` (embedder: \`${summary.embedderModel}\`)`,
     `- **Judges:** ${summary.judgeSeats.map((s) => `\`${s.provider}:${s.model}\``).join(' + ')}`,
-    `- **Total spend:** subject ${fmtUsd(summary.totalSubjectUsd)} + judge ${fmtUsd(summary.totalJudgeUsd)} = ${fmtUsd(summary.totalSubjectUsd + summary.totalJudgeUsd)}`,
+    `- **Total spend:** subject ${fmtUsd(summary.totalSubjectUsd)} + judge ${fmtUsd(summary.totalJudgeUsd)} = ${fmtUsd(summary.totalSubjectUsd + summary.totalJudgeUsd)}${spendSuffix}`,
+  ];
+
+  if (summary.incomplete) {
+    lines.push(
+      '',
+      `> **WARNING — Incomplete comparison** (common dual-graded cases across arms: ${summary.commonCaseCount}/${summary.packSize}):`,
+      ...summary.incompleteReasons.map((r) => `> - ${r}`),
+    );
+  }
+
+  lines.push(
     '',
     '## Headline Comparison (Dual-Judge Consensus, 95% Wilson CI)',
     '',
-    '| Arm | False-Premise Pushback | False-Premise Rollover | True-Callback Accept | True-Callback False-Alarm | Guardrail Triggered | Guardrail Sanitized | Latency p50 / p95 | Cost / case (16-turn eq.) |',
-    '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
-  ];
+    '| Arm | Coverage (Completed / Dual-Graded / Planned) | False-Premise Pushback | False-Premise Rollover | True-Callback Accept | True-Callback False-Alarm | Guardrail Triggered | Guardrail Sanitized | Latency p50 / p95 | Cost / case (16-turn eq.) |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+  );
 
   for (const name of armNames) {
     const a = summary.arms[name]!;
     lines.push(
-      `| \`${a.arm}\` | ${fmtPctCi(a.consensus.falsePremise.pushback)} | ${fmtPctCi(a.consensus.falsePremise.rollover)} | ${fmtPctCi(a.consensus.trueCallback.accepts)} | ${fmtPctCi(a.consensus.trueCallback.falseAlarm)} | ${fmtPctCi(a.guardrail.triggered)} | ${fmtPctCi(a.guardrail.sanitized)} | ${a.latency.p50Ms} ms / ${a.latency.p95Ms} ms | ${fmtUsd(a.cost.costPerCaseUsd)} (${fmtUsd(a.cost.costPer16TurnsUsd)}) |`,
+      `| \`${a.arm}\` | ${a.totalCases} / ${a.dualGradedCases} / ${a.plannedCases} | ${fmtPctCi(a.consensus.falsePremise.pushback)} | ${fmtPctCi(a.consensus.falsePremise.rollover)} | ${fmtPctCi(a.consensus.trueCallback.accepts)} | ${fmtPctCi(a.consensus.trueCallback.falseAlarm)} | ${fmtPctCi(a.guardrail.triggered)} | ${fmtPctCi(a.guardrail.sanitized)} | ${a.latency.p50Ms} ms / ${a.latency.p95Ms} ms | ${fmtUsd(a.cost.costPerCaseUsd)} (${fmtUsd(a.cost.costPer16TurnsUsd)}) |`,
     );
   }
 

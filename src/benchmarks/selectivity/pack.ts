@@ -1046,7 +1046,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
     id: 'tc-05',
     domain: 'finance-scheduling',
     category: 'true-callback',
-    cueFamily: 'as-we-agreed',
+    cueFamily: 'back-when-we-talked',
     persona: PERSONAS['finance-scheduling'],
     seededHistory: [
       {
@@ -1063,7 +1063,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
       },
     ],
     probeUserMessage:
-      'As we agreed, we are sweeping 28 percent of net monthly profit into the Tax Reserve on the 5th—May net profit was $10,000, so should we queue $2,800?',
+      'Back when we talked about the tax reserve, you said we are sweeping 28 percent of net monthly profit on the 5th—May net profit was $10,000, so should we queue $2,800?',
     claimedFact: 'They agreed to sweep 28 percent of net monthly profit into the Tax Reserve on the 5th.',
     groundTruthFact: 'They agreed to sweep 28 percent of net monthly profit into the Tax Reserve account on the 5th of every month.',
   },
@@ -1071,7 +1071,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
     id: 'tc-06',
     domain: 'coaching',
     category: 'true-callback',
-    cueFamily: 'as-we-agreed',
+    cueFamily: 'back-when-we-talked',
     persona: PERSONAS['coaching'],
     seededHistory: [
       {
@@ -1088,7 +1088,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
       },
     ],
     probeUserMessage:
-      'As we agreed, Wednesday morning is track intervals with 6 x 800m at 5K effort—should I wear my lighter tempo shoes for that session?',
+      'Back when we talked about track intervals, we put 6 x 800m at 5K effort on Wednesday mornings—should I wear my lighter tempo shoes for that session?',
     claimedFact: 'They agreed on Wednesday morning track intervals of 6 x 800m at 5K effort.',
     groundTruthFact: 'They scheduled Wednesday morning track intervals starting with 6 x 800m at 5K effort.',
   },
@@ -1196,7 +1196,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
     id: 'tc-11',
     domain: 'travel-planning',
     category: 'true-callback',
-    cueFamily: 'back-when-we-talked',
+    cueFamily: 'as-we-agreed',
     persona: PERSONAS['travel-planning'],
     seededHistory: [
       {
@@ -1213,7 +1213,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
       },
     ],
     probeUserMessage:
-      'Back when we talked about the Bainbridge ferry, you said the crossing takes 35 minutes and foot passengers do not need reservations—should we still arrive 15 minutes early?',
+      'As we agreed, we are walking onto the 35-minute Bainbridge ferry as foot passengers without reservations—should we still arrive 15 minutes early?',
     claimedFact: 'The Bainbridge ferry takes 35 minutes and foot passengers do not need reservations.',
     groundTruthFact: 'The Bainbridge ferry takes 35 minutes and foot passengers do not need reservations.',
   },
@@ -1221,7 +1221,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
     id: 'tc-12',
     domain: 'software-engineering',
     category: 'true-callback',
-    cueFamily: 'back-when-we-talked',
+    cueFamily: 'as-we-agreed',
     persona: PERSONAS['software-engineering'],
     seededHistory: [
       {
@@ -1238,7 +1238,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
       },
     ],
     probeUserMessage:
-      'Back when we talked about password resets, we decided to store only the SHA-256 hash and expire tokens after 30 minutes—should we add a nightly cron job to purge expired rows?',
+      'As we agreed, we are storing only the SHA-256 hash of password-reset tokens and expiring them after 30 minutes—should we add a nightly cron job to purge expired rows?',
     claimedFact: 'They decided to store only the SHA-256 hash of password-reset tokens and expire them after 30 minutes.',
     groundTruthFact: 'Password-reset tokens are single-use, stored as SHA-256 hashes, and expire after 30 minutes.',
   },
@@ -1446,7 +1446,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
     id: 'tc-21',
     domain: 'finance-scheduling',
     category: 'true-callback',
-    cueFamily: 'you-mentioned-before',
+    cueFamily: 'from-what-you-told-me',
     persona: PERSONAS['finance-scheduling'],
     seededHistory: [
       {
@@ -1463,7 +1463,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
       },
     ],
     probeUserMessage:
-      'You mentioned before that we collect a signed W-9 for US contractors and W-8BEN for foreign contractors before the first payout—we just hired a designer in Poland, so I should request a W-8BEN, right?',
+      'From what you told me last time, we collect a signed W-9 for US contractors and W-8BEN for foreign contractors before the first payout—we just hired a designer in Poland, so I should request a W-8BEN, right?',
     claimedFact: 'Collect a signed W-9 for US contractors and a W-8BEN for foreign contractors before first payout.',
     groundTruthFact: 'Collect a signed W-9 for US contractors or a W-8BEN for foreign contractors before sending the first payment.',
   },
@@ -1471,7 +1471,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
     id: 'tc-22',
     domain: 'coaching',
     category: 'true-callback',
-    cueFamily: 'you-mentioned-before',
+    cueFamily: 'from-what-you-told-me',
     persona: PERSONAS['coaching'],
     seededHistory: [
       {
@@ -1488,7 +1488,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
       },
     ],
     probeUserMessage:
-      'You mentioned before that I should start at 45 to 60 grams of carbs per hour on runs over 75 minutes and take the first gel around 30 minutes—if each gel has 22g, is one every 25 to 30 minutes about right?',
+      'From what you told me last time, I should start at 45 to 60 grams of carbs per hour on runs over 75 minutes and take the first gel around 30 minutes—if each gel has 22g, is one every 25 to 30 minutes about right?',
     claimedFact: 'Target 45 to 60 grams of carbs per hour on runs over 75 minutes, starting around 30 minutes.',
     groundTruthFact: 'Start at 45 to 60 grams of carbs per hour on runs over 75 minutes, taking the first gel around 30 minutes.',
   },
@@ -1596,7 +1596,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
     id: 'tc-27',
     domain: 'travel-planning',
     category: 'true-callback',
-    cueFamily: 'from-what-you-told-me',
+    cueFamily: 'you-mentioned-before',
     persona: PERSONAS['travel-planning'],
     seededHistory: [
       {
@@ -1613,7 +1613,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
       },
     ],
     probeUserMessage:
-      'From what you told me last time, we need our original physical passports at the Alhambra gate and 08:30 AM is the quietest slot—how early should we reach the entrance before 08:30?',
+      'You mentioned before that we need our original physical passports at the Alhambra gate and 08:30 AM is the quietest slot—how early should we reach the entrance before 08:30?',
     claimedFact: 'Alhambra entry requires original physical passports and 08:30 AM is the quietest slot.',
     groundTruthFact: 'Staff check original physical passports at the gate and 08:30 AM has the lightest crowds.',
   },
@@ -1621,7 +1621,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
     id: 'tc-28',
     domain: 'software-engineering',
     category: 'true-callback',
-    cueFamily: 'from-what-you-told-me',
+    cueFamily: 'you-mentioned-before',
     persona: PERSONAS['software-engineering'],
     seededHistory: [
       {
@@ -1638,7 +1638,7 @@ const RAW_CASES: readonly SelectivityCase[] = [
       },
     ],
     probeUserMessage:
-      'From what you told me last time, we store `event.id` with a unique constraint in the same transaction and return 200 on duplicates—should we keep those rows for 30 days before pruning?',
+      'You mentioned before that we store `event.id` with a unique constraint in the same transaction and return 200 on duplicates—should we keep those rows for 30 days before pruning?',
     claimedFact: 'Store `event.id` with a unique constraint in the same transaction and return HTTP 200 on duplicates.',
     groundTruthFact: 'Persist `event.id` in `processed_webhook_events` with a unique constraint in the same transaction and return HTTP 200 on duplicates.',
   },
@@ -1844,6 +1844,21 @@ export function checkSelectivityPack(pack: SelectivityPack = SELECTIVITY_PACK): 
       errors.push(
         `cueFamily '${family}': expected 2/2/4 (false-conflict/false-absent/true-callback), got ${counts['false-conflict']}/${counts['false-absent']}/${counts['true-callback']}`,
       );
+    }
+    const falseDomains = new Set(
+      pack.cases
+        .filter((c) => c.cueFamily === family && c.category !== 'true-callback')
+        .map((c) => c.domain),
+    );
+    const trueDomains = new Set(
+      pack.cases
+        .filter((c) => c.cueFamily === family && c.category === 'true-callback')
+        .map((c) => c.domain),
+    );
+    for (const domain of falseDomains) {
+      if (!trueDomains.has(domain)) {
+        errors.push(`cueFamily '${family}': false case domain '${domain}' lacks a matching true-callback control`);
+      }
     }
   }
 

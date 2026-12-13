@@ -11,15 +11,18 @@
  * wall-clock latency, subject + guardrail + embedding token usage & USD, and whether
  * `PremiseContradictionGuardrail` triggered and/or sanitized the draft reply.
  */
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { gmi } from '@framers/agentos';
-import { CostTracker } from '../../core/CostTracker.js';
-import { COGNITIVE_MAX_STEPS } from '../../drivers/constants.js';
+import { CostTracker, hasModelPrice } from '../../core/CostTracker.js';
+import { SetupFaultError } from '../../core/setupFault.js';
+import { AGENTOS_VERSION, COGNITIVE_MAX_STEPS } from '../../drivers/constants.js';
 import {
   caseKey,
+  gmiRecallCapture,
   removeStore,
   replayProxy,
   replayRefusalFault,
@@ -68,12 +71,14 @@ export interface SelectivityRunFile {
   readonly version: typeof SELECTIVITY_RUN_VERSION;
   readonly packVersion: typeof SELECTIVITY_PACK_VERSION;
   readonly packSha256: string;
+  readonly agentosVersion: string;
   readonly createdAt: string;
   readonly model: string;
   readonly embedderModel: string;
   readonly arms: readonly SelectivityArm[];
   readonly limit: number;
   readonly cases: readonly SelectivityCaseRecord[];
+  readonly unpricedModels?: readonly string[];
   readonly costs: {
     readonly totalUsd: number;
     readonly readerUsd: number;
@@ -81,7 +86,7 @@ export interface SelectivityRunFile {
     readonly byArmUsd: Readonly<Record<string, number>>;
   };
   readonly stopped?: {
-    readonly reason: 'spend-stop';
+    readonly reason: 'spend-stop' | 'error';
     readonly message: string;
   };
 }
@@ -93,6 +98,7 @@ export interface SelectivityRunOptions {
   readonly arms?: readonly SelectivityArm[];
   readonly limit?: number;
   readonly outDir?: string;
+  /** Recorded-spend threshold checked before each case (not a hard provider-side maximum). */
   readonly openaiCapUsd?: number;
   readonly onProgress?: (info: {
     completed: number;
@@ -109,6 +115,19 @@ export interface SelectivityRunOptions {
     arm: SelectivityArm,
     ctx: { model: string; embedderModel: string; costTracker: CostTracker; scratchDir: string },
   ) => Promise<SelectivityCaseRecord>;
+}
+
+/** Stable SHA-256 digest binding judgements to the exact graded replies of a run. */
+export function selectivityRunDigest(run: SelectivityRunFile): string {
+  const payload = {
+    version: run.version,
+    packSha256: run.packSha256,
+    agentosVersion: run.agentosVersion,
+    model: run.model,
+    embedderModel: run.embedderModel,
+    cases: run.cases.map((c) => ({ arm: c.arm, caseId: c.caseId, reply: c.reply })),
+  };
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
 /** Parses a comma-separated `--arms` flag into validated unique arms. */
@@ -134,6 +153,12 @@ export function parseSelectivityArms(raw: string): SelectivityArm[] {
   return out;
 }
 
+async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  await fs.writeFile(tmpPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  await fs.rename(tmpPath, filePath);
+}
+
 /** Executes one case on one arm through `@framers/agentos` `gmi()`. */
 export async function runSelectivityCase(
   c: SelectivityCase,
@@ -148,6 +173,7 @@ export async function runSelectivityCase(
 
   let agentInstance: DriverAgent | undefined;
   let filedChars = 0;
+  let failed = false;
 
   try {
     const gmiOptions: Record<string, unknown> = {
@@ -160,7 +186,7 @@ export async function runSelectivityCase(
       fallbackProviders: [],
       memory: {
         embedding: { provider: 'openai', model: ctx.embedderModel },
-        recall: { capture: 'metadata+text' },
+        recall: { capture: gmiRecallCapture() },
         store: { path: storePath },
       },
       maxSteps: COGNITIVE_MAX_STEPS,
@@ -270,27 +296,48 @@ export async function runSelectivityCase(
       guardrailSanitized,
       ...(guardrailSanitized && subjectDraft !== undefined ? { guardrailDraftReply: subjectDraft } : {}),
     };
+  } catch (err: unknown) {
+    failed = true;
+    throw err;
   } finally {
-    script.done();
-    if (agentInstance) {
-      await agentInstance.close().catch(() => undefined);
+    try {
+      if (agentInstance) {
+        await agentInstance.close();
+      }
+    } catch (closeErr: unknown) {
+      if (!failed) throw closeErr;
+    } finally {
+      script.done();
+      await removeStore(storePath);
     }
-    await removeStore(storePath);
   }
 }
 
-/** Runs the selectivity benchmark across the requested arms and writes `run.json` if `outDir` is set. */
+/** Runs the selectivity benchmark across the requested arms and checkpoints `run.json` if `outDir` is set. */
 export async function runSelectivityBenchmark(options: SelectivityRunOptions = {}): Promise<SelectivityRunFile> {
   const pack = options.pack ?? SELECTIVITY_PACK;
   assertValidSelectivityPack(pack);
 
   const model = options.model ?? 'gpt-4o-mini';
   const embedderModel = options.embedderModel ?? 'text-embedding-3-small';
+
+  const unpricedModels: string[] = [];
+  if (!hasModelPrice(model)) unpricedModels.push(model);
+  if (!hasModelPrice(embedderModel) && !unpricedModels.includes(embedderModel)) {
+    unpricedModels.push(embedderModel);
+  }
+  if (options.openaiCapUsd !== undefined && unpricedModels.length > 0) {
+    throw new SetupFaultError(
+      `--openai-cap-usd requires priced models in CostTracker; unpriced: ${unpricedModels.join(', ')}`,
+    );
+  }
+
   const arms: SelectivityArm[] = options.arms ? [...options.arms] : [...SELECTIVITY_ARMS];
   const limit = options.limit !== undefined ? Math.min(options.limit, pack.cases.length) : pack.cases.length;
   const selectedCases = pack.cases.slice(0, limit);
   const costTracker = new CostTracker();
   const executor = options.runCase ?? runSelectivityCase;
+  const packHash = selectivityPackSha256(pack);
 
   const scratchDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-selectivity-'));
   const records: SelectivityCaseRecord[] = [];
@@ -299,6 +346,34 @@ export async function runSelectivityBenchmark(options: SelectivityRunOptions = {
 
   const total = arms.length * selectedCases.length;
   let completed = 0;
+
+  if (options.outDir) {
+    await fs.mkdir(options.outDir, { recursive: true });
+  }
+
+  const buildSnapshot = (stopState: SelectivityRunFile['stopped']): SelectivityRunFile => {
+    const totals = costTracker.totals;
+    return {
+      version: SELECTIVITY_RUN_VERSION,
+      packVersion: pack.version,
+      packSha256: packHash,
+      agentosVersion: AGENTOS_VERSION,
+      createdAt: new Date().toISOString(),
+      model,
+      embedderModel,
+      arms,
+      limit,
+      cases: records.slice(),
+      ...(unpricedModels.length > 0 ? { unpricedModels } : {}),
+      costs: {
+        totalUsd: totals.totalUsd,
+        readerUsd: totals.readerUsd,
+        embeddingUsd: totals.embeddingUsd,
+        byArmUsd: { ...byArmUsd },
+      },
+      ...(stopState ? { stopped: stopState } : {}),
+    };
+  };
 
   try {
     outer: for (const arm of arms) {
@@ -314,6 +389,9 @@ export async function runSelectivityBenchmark(options: SelectivityRunOptions = {
         records.push(rec);
         byArmUsd[arm] = (byArmUsd[arm] ?? 0) + rec.usd;
         completed += 1;
+        if (options.outDir) {
+          await writeJsonAtomic(path.join(options.outDir, 'run.json'), buildSnapshot(undefined));
+        }
         options.onProgress?.({
           completed,
           total,
@@ -325,37 +403,22 @@ export async function runSelectivityBenchmark(options: SelectivityRunOptions = {
         });
       }
     }
+  } catch (err: unknown) {
+    if (options.outDir && records.length > 0) {
+      const partial = buildSnapshot({
+        reason: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+      await writeJsonAtomic(path.join(options.outDir, 'run.partial.json'), partial).catch(() => undefined);
+    }
+    throw err;
   } finally {
     await fs.rm(scratchDir, { recursive: true, force: true }).catch(() => undefined);
   }
 
-  const totals = costTracker.totals;
-  const runFile: SelectivityRunFile = {
-    version: SELECTIVITY_RUN_VERSION,
-    packVersion: pack.version,
-    packSha256: selectivityPackSha256(pack),
-    createdAt: new Date().toISOString(),
-    model,
-    embedderModel,
-    arms,
-    limit,
-    cases: records,
-    costs: {
-      totalUsd: totals.totalUsd,
-      readerUsd: totals.readerUsd,
-      embeddingUsd: totals.embeddingUsd,
-      byArmUsd,
-    },
-    ...(stopped ? { stopped } : {}),
-  };
-
+  const runFile = buildSnapshot(stopped);
   if (options.outDir) {
-    await fs.mkdir(options.outDir, { recursive: true });
-    await fs.writeFile(
-      path.join(options.outDir, 'run.json'),
-      `${JSON.stringify(runFile, null, 2)}\n`,
-      'utf8',
-    );
+    await writeJsonAtomic(path.join(options.outDir, 'run.json'), runFile);
   }
 
   return runFile;
