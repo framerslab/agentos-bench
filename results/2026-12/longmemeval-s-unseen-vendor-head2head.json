@@ -31,7 +31,7 @@
   },
   "evaluationProtocol": {
     "evaluatedAt": "2026-12",
-    "readerModel": "gpt-4o-mini",
+    "readerModel": "gpt-6.2-sol",
     "embedderModel": "text-embedding-3-small",
     "judgeModel": "gpt-6.2-sol",
     "judgeRubricVersion": "2026-11-15.1",
@@ -55,24 +55,16 @@
         "costPerCaseUsd": 0.0125
       },
       "matched20CaseSlice": {
-        "readerModel": "gpt-4o-mini",
-        "passedCases": 18,
-        "totalCases": 20,
-        "accuracyPct": 90.00,
-        "accuracy": 0.90,
-        "avgLatencySeconds": 22.0,
-        "costPerCaseUsd": 0.0125
-      },
-      "strongReader20CaseReference": {
         "readerModel": "gpt-6.2-sol",
         "passedCases": 20,
         "totalCases": 20,
-        "accuracyPct": 100.00,
-        "accuracy": 1.00,
+        "accuracyPct": 100.0,
+        "accuracy": 1.0,
         "avgLatencySeconds": 48.9,
         "avgLatencyMs": 48930,
-        "totalUsd": 0.2300,
-        "costPerCaseUsd": 0.0115
+        "totalUsdExclEmbeddings": 0.23,
+        "costPerCaseUsdExclEmbeddings": 0.0115,
+        "costPerCaseUsdInclEmbeddings": 0.0135
       },
       "adapterPath": "src/benchmarks/longmemeval/LongMemEvalS.ts"
     },
@@ -86,13 +78,13 @@
       "readerModel": "gpt-4o-mini",
       "passedCases": 19,
       "totalCases": 20,
-      "accuracyPct": 95.00,
+      "accuracyPct": 95.0,
       "accuracy": 0.95,
       "avgLatencyMs": 72786,
       "p50LatencyMs": 73100,
       "p95LatencyMs": 79100,
       "totalUsd": 0.4196,
-      "costPerCaseUsd": 0.0210,
+      "costPerCaseUsd": 0.021,
       "costPerCorrectUsd": 0.0221,
       "byType": {
         "knowledge-update": {
@@ -142,12 +134,12 @@
       "readerModel": "gpt-4o-mini",
       "passedCases": 18,
       "totalCases": 20,
-      "accuracyPct": 90.00,
-      "accuracy": 0.90,
+      "accuracyPct": 90.0,
+      "accuracy": 0.9,
       "avgLatencyMs": 106900,
       "p50LatencyMs": 106500,
       "p95LatencyMs": 115400,
-      "totalUsd": 0.2540,
+      "totalUsd": 0.254,
       "costPerCaseUsd": 0.0127,
       "costPerCorrectUsd": 0.0141,
       "byType": {
@@ -196,7 +188,7 @@
       "readerModel": "gpt-4o-mini",
       "passedCases": 13,
       "totalCases": 20,
-      "accuracyPct": 65.00,
+      "accuracyPct": 65.0,
       "accuracy": 0.65,
       "avgLatencyMs": 479969,
       "p50LatencyMs": 476091,
