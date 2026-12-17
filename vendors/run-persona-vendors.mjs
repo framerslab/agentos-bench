@@ -475,16 +475,17 @@ export function createAlsOpenAIUsageTap() {
   };
 
   const trackPromise = (store, promise) => {
-    globalInFlight.add(promise);
-    if (store?.inFlight instanceof Set) {
-      store.inFlight.add(promise);
-    }
-    promise.finally(() => {
-      globalInFlight.delete(promise);
+    const cleanup = () => {
+      globalInFlight.delete(settled);
       if (store?.inFlight instanceof Set) {
-        store.inFlight.delete(promise);
+        store.inFlight.delete(settled);
       }
-    });
+    };
+    const settled = promise.then(cleanup, cleanup);
+    globalInFlight.add(settled);
+    if (store?.inFlight instanceof Set) {
+      store.inFlight.add(settled);
+    }
     return promise;
   };
 
