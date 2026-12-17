@@ -14,9 +14,9 @@ import type { BenchResult } from '../core/IBenchmark.js';
 
 /** Default models shared across vendor adapters for apples-to-apples runs. */
 export const VENDOR_DEFAULT_MODELS = {
-  reader: 'gpt-6.2-sol',
+  reader: 'gpt-6.3-astra',
   embedder: 'text-embedding-3-small',
-  judge: 'gpt-6.2-sol',
+  judge: 'gpt-6.3-astra',
 } as const;
 
 /** CLI flags every LongMemEval-S vendor adapter must accept. */

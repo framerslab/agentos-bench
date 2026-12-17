@@ -13,9 +13,9 @@ import path from 'node:path';
 export const BENCHMARK_ID = 'longmemeval-s';
 export const PERSONA_BENCHMARK_ID = 'persona';
 export const BENCHMARK_VERSION = '1.0.0';
-export const DEFAULT_READER_MODEL = 'gpt-6.2-sol';
+export const DEFAULT_READER_MODEL = 'gpt-6.3-astra';
 export const DEFAULT_EMBEDDER_MODEL = 'text-embedding-3-small';
-export const DEFAULT_JUDGE_MODEL = 'gpt-6.2-sol';
+export const DEFAULT_JUDGE_MODEL = 'gpt-6.3-astra';
 export const READER_PROMPT_VERSION = 'v11';
 export const RUBRIC_VERSION = '2026-11-15.1';
 export const DEFAULT_BOOTSTRAP_RESAMPLES = 10_000;
@@ -42,6 +42,8 @@ export const MODEL_PRICES = {
   'gpt-6-luna': { promptPer1k: 0.0001, completionPer1k: 0.0005 },
   'gpt-6.2-sol': { promptPer1k: 0.002, completionPer1k: 0.01 },
   'gpt-6.2-astra': { promptPer1k: 0.008, completionPer1k: 0.04 },
+  'gpt-6.3-astra': { promptPer1k: 0.008, completionPer1k: 0.04 },
+  'gpt-6.3-astra-healthcare': { promptPer1k: 0.008, completionPer1k: 0.04 },
 
   // Google AI Studio
   'gemini-3.8-flash': { promptPer1k: 0.0015, completionPer1k: 0.0075 },
@@ -101,9 +103,9 @@ export function requireEnv(name, purpose) {
  *   --dataset <path>              Path to longmemeval_s.json (required unless --help)
  *   --ids-file <path>             Optional JSON array, { tuning: [...] }, or newline-separated case IDs
  *   --limit <n>                   Optional cap on cases processed
- *   --reader <model>              Reader model (default: gpt-6.2-sol)
+ *   --reader <model>              Reader model (default: gpt-6.3-astra)
  *   --embedder <model>            Embedding model (default: text-embedding-3-small)
- *   --judge-model <model>         Judge model (default: gpt-6.2-sol)
+ *   --judge-model <model>         Judge model (default: gpt-6.3-astra)
  *   --skip-judge                  Skip judging (emit cached answers for external cross-grading)
  *   --output <path>               Output run JSON path (required unless --help)
  *   --top-k <n>                   Memories retrieved per question (default: 20)

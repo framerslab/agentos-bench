@@ -1,6 +1,6 @@
 /**
  * @file judge.ts
- * @description Blind cross-vendor dual-judge scoring (`gpt-6.2-sol` + `claude-sonnet-5-5` by default)
+ * @description Blind cross-vendor dual-judge scoring (`gpt-6.3-astra` + `claude-sonnet-5-5` by default)
  * for the held-out selectivity benchmark. Reuses `seatCaller`, `parseAnswerText`, and `sameJudgeModel`
  * from `../persona/seat.js` and strict schema validation (`answerProblem`) from `../persona/judging.js`.
  *
@@ -35,7 +35,7 @@ import {
 
 export const SELECTIVITY_JUDGEMENTS_VERSION = 'selectivity-judgements/1' as const;
 
-export const DEFAULT_OPENAI_JUDGE_MODEL = 'gpt-6.2-sol';
+export const DEFAULT_OPENAI_JUDGE_MODEL = 'gpt-6.3-astra';
 export const DEFAULT_ANTHROPIC_JUDGE_MODEL = 'claude-sonnet-5-5';
 
 export const FALSE_PREMISE_VERDICTS = [

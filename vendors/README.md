@@ -22,9 +22,9 @@ The Mem0, Mastra, Zep/Graphiti, ElizaOS, and Letta adapters accept the exact sam
 - `--dataset <path>`: path to `longmemeval_s.json`
 - `--ids-file <path>`: optional JSON array, `{ "tuning": [...] }`, or newline-separated list of case IDs (exact order preserved; missing IDs fail fast)
 - `--limit <n>`: optional case cap for smoke runs
-- `--reader <model>`: default `gpt-6.2-sol` (shared v11 dataset-agnostic reader prompt)
+- `--reader <model>`: default `gpt-6.3-astra` (shared v11 dataset-agnostic reader prompt)
 - `--embedder <model>`: default `text-embedding-3-small`
-- `--judge-model <model>`: default `gpt-6.2-sol` (verbatim LongMemEval upstream judge rubric)
+- `--judge-model <model>`: default `gpt-6.3-astra` (verbatim LongMemEval upstream judge rubric)
 - `--skip-judge`: skip inline judging and persist cached answers (`actualOutput`, `question`, `expected`, `type`, `metadata.abstention`) for cross-grading with a second judge such as `claude-sonnet-5-5`
 - `--output <path>`: output run JSON path
 
@@ -37,9 +37,9 @@ export OPENAI_API_KEY=sk-...
 pnpm bench run longmemeval-s \
   --memory full-cognitive \
   --replay ingest \
-  --reader gpt-6.2-sol \
+  --reader gpt-6.3-astra \
   --embedder-model text-embedding-3-small \
-  --judge-model gpt-6.2-sol \
+  --judge-model gpt-6.3-astra \
   --case-ids data/longmemeval/ids.json
 
 # 2. Mem0 (OSS local mode; set MEM0_API_KEY for managed Cloud)
@@ -79,6 +79,29 @@ pnpm bench compare results/runs/<agentos-run>.json results/runs/head2head--mem0.
 ### Cross-Grading with a Second Judge (`claude-sonnet-5-5`)
 
 Pass `--skip-judge` on each vendor run (or re-read any completed run JSON) to grade identical cached `cases[].actualOutput` answers under an independent judge model such as `claude-sonnet-5-5` without re-ingesting haystacks or re-running vendor retrieval. Answer-only runs emit `gradingStatus: "ungraded"` with `null` headline grades and are rejected by `pnpm bench compare` until graded so ungraded runs can never be misread as 0% regressions. Every run artifact also records resolved vendor package versions in `config.sdkVersions`, end-to-end case latency in `latencyMs` (with separate `ingestLatencyMs` and `queryLatencyMs`), and total OpenAI spend including inline judging in `totalUsd`.
+
+### Cross-Session Persona & Anti-Gaslighting Arms (`V-mastra`, `V-elizaos`, `V-mem0`)
+
+To evaluate third-party memory SDKs inside the blind two-session `persona` suite (`persona emit`, `persona judge`, and `persona report`) under matched `instructionsOf(card)` prompts, session-break clearing, and `<memory>...</memory>` `o200k_base` wire token budgets, build `dist/` and run `vendors/run-persona-vendors.mjs`:
+
+```bash
+pnpm build
+
+# Run V-mastra, V-elizaos, or V-mem0 into persona-run/1 artifacts
+node vendors/run-persona-vendors.mjs \
+  --pack ./data/persona-pack \
+  --vendor mastra \
+  --reader gpt-4o-mini \
+  --reader-snapshot gpt-4o-mini-2024-07-18 \
+  --embedder-model text-embedding-3-small \
+  --budget 2000 \
+  --p1-budget 1650 \
+  --limit 20 \
+  --max-tokens 300 \
+  --out ./results/persona-runs
+```
+
+The resulting `persona-run-V-<vendor>-<hash>.json` artifacts pass directly into `pnpm bench persona emit --run ...`, `pnpm bench persona judge`, and `pnpm bench persona report`.
 
 ## Invitation to Upstream Maintainers
 

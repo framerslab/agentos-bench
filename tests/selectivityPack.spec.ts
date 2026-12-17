@@ -522,8 +522,8 @@ describe('selectivity dual-judge seat guards (model identity, setup faults, retr
           openaiCalls += 1;
           return {
             text: 'malformed non-json reply',
-            model: 'gpt-6.2-sol',
-            promptTokens: 1000, // $0.002 > $0.001 cap
+            model: 'gpt-6.3-astra',
+            promptTokens: 1000, // $0.008 + $0.004 > $0.001 cap
             completionTokens: 100,
           };
         },
