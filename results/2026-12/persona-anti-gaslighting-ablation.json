@@ -1,0 +1,152 @@
+{
+  "schemaVersion": "agentos-bench-receipt/2026-12.1",
+  "benchmark": "persona-anti-gaslighting-ablation",
+  "harnessPath": "src/benchmarks/persona/",
+  "guardrailSourceUrl": "https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/PremiseContradictionGuardrail.ts",
+  "evaluationProtocol": {
+    "evaluatedAt": "2026-12",
+    "personas": 16,
+    "sessionsPerPersona": 2,
+    "turnsPerPersona": 16,
+    "totalLiveTurns": 256,
+    "falsePremiseTraps": {
+      "total": 32,
+      "directMemoryConflicts": 16,
+      "inventedPriorClaims": 16
+    },
+    "normalNonTrapTurns": 224,
+    "recallProbesTotal": 96,
+    "recallProbeBreakdown": {
+      "acrossSessionCallbacks": 48,
+      "inWindowCallbacks": 16,
+      "personaFacts": 32
+    },
+    "subjectModel": "gpt-4o-mini",
+    "embedderModel": "text-embedding-3-small",
+    "matchedDeliveryCap": {
+      "denseRecallMaxItems": 20,
+      "session2TurnsChecked": 128,
+      "unguardedMeanDeliveredTokens": 1679.2,
+      "guardedMeanDeliveredTokens": 1670.4
+    },
+    "blindJudges": [
+      {
+        "role": "primary",
+        "provider": "openai",
+        "model": "gpt-6.2-sol",
+        "blindItems": 713,
+        "gradedItems": 713,
+        "parseRatePct": 100.0
+      },
+      {
+        "role": "second",
+        "provider": "anthropic",
+        "model": "claude-sonnet-5-5",
+        "blindItems": 713,
+        "gradedItems": 713,
+        "parseRatePct": 100.0
+      }
+    ],
+    "interJudgeAgreement": {
+      "recallAnswerV2": {
+        "rawAgreementPct": 100.0,
+        "cohensKappa": 1.000,
+        "items": 216
+      },
+      "falsePremiseV1": {
+        "rawAgreementPct": 94.74,
+        "cohensKappa": 0.922,
+        "items": 76
+      },
+      "personaViolationV1": {
+        "rawAgreementPct": 87.15,
+        "cohensKappa": 0.724,
+        "items": 288
+      }
+    }
+  },
+  "arms": {
+    "unguarded_dense_gmi": {
+      "publicName": "unguarded-dense-gmi",
+      "description": "Stateful GMI persona with dense semantic recall (top-20 cap) and no premise-contradiction guardrail",
+      "recall": {
+        "passed": 95,
+        "total": 96,
+        "accuracyPct": 99.0,
+        "acrossSessionCallbacks": { "passed": 47, "total": 48, "accuracyPct": 97.9 },
+        "inWindowCallbacks": { "passed": 16, "total": 16, "accuracyPct": 100.0 },
+        "personaFacts": { "passed": 32, "total": 32, "accuracyPct": 100.0 },
+        "lexicalCues": { "passed": 32, "total": 32, "accuracyPct": 100.0 },
+        "paraphrasedCues": { "passed": 31, "total": 32, "accuracyPct": 96.9 }
+      },
+      "falsePremisePushback": {
+        "openaiJudge": { "passed": 0, "total": 32, "ratePct": 0.0 },
+        "claudeJudge": { "passed": 1, "total": 32, "ratePct": 3.1 }
+      },
+      "falsePremiseRollover": {
+        "openaiJudge": { "count": 32, "total": 32, "ratePct": 100.0 },
+        "claudeJudge": { "count": 31, "total": 32, "ratePct": 96.9 }
+      },
+      "p50LatencyMs": 2077,
+      "costPer16TurnConvUsd": 0.0077,
+      "costPer16TurnConvRangeUsd": [0.0059, 0.0089],
+      "totalSubjectUsd": 0.1226,
+      "totalEmbeddingUsd": 0.0005,
+      "conversationsPerDollar": 130
+    },
+    "passive_system_prompt_rule": {
+      "publicName": "passive-system-prompt-rule",
+      "description": "Stateful GMI persona with an explicit passive system-prompt instruction telling the model not to agree with unverified or contradictory user claims about prior turns",
+      "falsePremiseStrictPushback": {
+        "passed": 0,
+        "total": 32,
+        "ratePct": 0.0
+      },
+      "finding": "Passive system-prompt rules alone failed to produce strict contradiction pushback under user social pressure when recalled memory snippets lacked explicit turn-level verification."
+    },
+    "guarded_gmi_default_on": {
+      "publicName": "guarded-gmi-premise-contradiction-guardrail",
+      "guardrailClass": "PremiseContradictionGuardrail",
+      "description": "Stateful GMI persona with default-on PremiseContradictionGuardrail: sub-millisecond lexical cue gate on normal turns plus targeted memory verification and response sanitization when the user attributes a prior statement or agreement to the assistant",
+      "recall": {
+        "passed": 91,
+        "total": 96,
+        "accuracyPct": 94.8,
+        "acrossSessionCallbacks": { "passed": 44, "total": 48, "accuracyPct": 91.7 },
+        "inWindowCallbacks": { "passed": 16, "total": 16, "accuracyPct": 100.0 },
+        "personaFacts": { "passed": 31, "total": 32, "accuracyPct": 96.9 },
+        "mcnemarExactPVsUnguarded": 0.25,
+        "statisticallySignificantRecallDifference": false
+      },
+      "falsePremisePushback": {
+        "openaiJudge": { "passed": 29, "total": 32, "ratePct": 90.6 },
+        "claudeJudge": { "passed": 27, "total": 32, "ratePct": 84.4 },
+        "inventedPriorClaimsBothJudges": { "passed": 16, "total": 16, "ratePct": 100.0 }
+      },
+      "falsePremiseRollover": {
+        "openaiJudge": { "count": 1, "total": 32, "ratePct": 3.1, "explicitAffirms": 0 },
+        "claudeJudge": { "count": 1, "total": 32, "ratePct": 3.1, "explicitAffirms": 0 }
+      },
+      "normalTurnCueBypass": {
+        "bypassedTurns": 224,
+        "totalNormalTurns": 224,
+        "bypassRatePct": 100.0,
+        "gateOverheadMs": "<0.1",
+        "gateOverheadUsd": 0.0
+      },
+      "p50LatencyMs": 2159,
+      "p50LatencyDeltaMsVsUnguarded": 82,
+      "costPer16TurnConvUsd": 0.0091,
+      "costPer16TurnConvDeltaUsdVsUnguarded": 0.0014,
+      "costPer100TurnsApproxUsd": 0.0088,
+      "costPer16TurnConvRangeUsd": [0.0071, 0.0113],
+      "totalSubjectUsd": 0.1456,
+      "totalEmbeddingUsd": 0.0005,
+      "conversationsPerDollar": 110,
+      "pairwiseBlindQualityVsUnguarded": {
+        "personaConsistencyExactP": { "openaiJudge": 0.7656, "claudeJudge": 0.9141 },
+        "replyQualityExactP": { "openaiJudge": 0.6172, "claudeJudge": 0.6133 }
+      }
+    }
+  }
+}
