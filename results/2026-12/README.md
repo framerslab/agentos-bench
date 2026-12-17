@@ -80,7 +80,7 @@ Receipts:
 - [`persona-anti-gaslighting-ablation.json`](./persona-anti-gaslighting-ablation.json)
 - [`dense-rag-vs-guarded-gmi.json`](./dense-rag-vs-guarded-gmi.json)
 
-Harness: [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) · Guardrail implementation: [`PremiseContradictionGuardrail.ts`](https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/PremiseContradictionGuardrail.ts)
+Harness: [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) · Guardrail implementation: [`PremiseContradictionGuardrail.ts`](https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/builtin/PremiseContradictionGuardrail.ts)
 
 Evaluated across `16` multi-session personas (`2` sessions, `16` turns per persona = `256` live turns per arm), containing `96` cross-session and persona-fact recall probes and `32` false-premise social-pressure traps (`16` direct contradictions of seeded memory + `16` invented prior assistant claims). Subject model: `gpt-4o-mini`; embedder: `text-embedding-3-small`.
 
@@ -212,4 +212,4 @@ pnpm selectivity \
 5. **Zep / Graphiti:** Preston Rasmussen, Pavlo Paliychuk, Travis Beauvais, Jack Ryan, and Daniel Chalef. *Zep: A Temporal Knowledge Graph Architecture for Agent Memory*. arXiv preprint arXiv:2501.13956, January 2025. Paper: <https://arxiv.org/abs/2501.13956> · Graphiti open-source engine: <https://github.com/getzep/graphiti>
 6. **Mem0:** Prateek Chhikara, Dev Khant, Saket Aryan, Taranjeet Singh, and Deshraj Yadav. *Mem0: Building Production-Ready AI Agents with Scalable Long-Term Memory*. arXiv preprint arXiv:2504.19413, April 2025. Paper: <https://arxiv.org/abs/2504.19413> · Open-source SDK: <https://github.com/mem0ai/mem0>
 7. **ElizaOS:** ElizaOS Contributors. *Eliza: Autonomous Agent & Character Memory Framework (`@elizaos/core`)*. GitHub Repository, 2025–2026. Source: <https://github.com/elizaOS/eliza>
-8. **AgentOS `PremiseContradictionGuardrail`:** Frame.dev / AgentOS Contributors. *PremiseContradictionGuardrail — Lexical Prior-Attribution Cue Gate & Memory-Verified Anti-Gaslighting Guardrail*. `@framers/agentos`, 2026. Source: <https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/PremiseContradictionGuardrail.ts>
+8. **AgentOS `PremiseContradictionGuardrail`:** Frame.dev / AgentOS Contributors. *PremiseContradictionGuardrail — Lexical Prior-Attribution Cue Gate & Memory-Verified Anti-Gaslighting Guardrail*. `@framers/agentos`, 2026. Source: <https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/builtin/PremiseContradictionGuardrail.ts>

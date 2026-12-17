@@ -2,7 +2,7 @@
   "schemaVersion": "agentos-bench-receipt/2026-12.1",
   "benchmark": "dense-rag-vs-guarded-gmi",
   "harnessPath": "src/benchmarks/persona/",
-  "guardrailSourceUrl": "https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/PremiseContradictionGuardrail.ts",
+  "guardrailSourceUrl": "https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/builtin/PremiseContradictionGuardrail.ts",
   "evaluationProtocol": {
     "evaluatedAt": "2026-12",
     "personas": 16,
