@@ -38,9 +38,9 @@ BENCHMARK_ID = "longmemeval-s"
 BENCHMARK_VERSION = "1.0.0"
 VENDOR_ID = "zep-graphiti"
 VENDOR_SOURCE = "https://github.com/getzep/graphiti"
-DEFAULT_READER_MODEL = "gpt-6.2-sol"
+DEFAULT_READER_MODEL = "gpt-6.3-astra"
 DEFAULT_EMBEDDER_MODEL = "text-embedding-3-small"
-DEFAULT_JUDGE_MODEL = "gpt-6.2-sol"
+DEFAULT_JUDGE_MODEL = "gpt-6.3-astra"
 READER_PROMPT_VERSION = "v11"
 RUBRIC_VERSION = "2026-11-15.1"
 DEFAULT_BOOTSTRAP_RESAMPLES = 10_000
@@ -67,6 +67,8 @@ MODEL_PRICES: dict[str, dict[str, float]] = {
     "gpt-6-luna": {"promptPer1k": 0.0001, "completionPer1k": 0.0005},
     "gpt-6.2-sol": {"promptPer1k": 0.002, "completionPer1k": 0.01},
     "gpt-6.2-astra": {"promptPer1k": 0.008, "completionPer1k": 0.04},
+    "gpt-6.3-astra": {"promptPer1k": 0.008, "completionPer1k": 0.04},
+    "gpt-6.3-astra-healthcare": {"promptPer1k": 0.008, "completionPer1k": 0.04},
     # Google AI Studio
     "gemini-3.8-flash": {"promptPer1k": 0.0015, "completionPer1k": 0.0075},
     "gemini-2.5-flash": {"promptPer1k": 0.000075, "completionPer1k": 0.0003},

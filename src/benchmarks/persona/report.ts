@@ -21,7 +21,7 @@
  *   false-premise items keep the judge's class. Every arm's leak count is given beside every primary outcome.
  */
 import type { PersonaPack } from './pack.js';
-import { isGmiPersonaArm, isStorePersonaArm, type PersonaRunFile } from './run.js';
+import { isGmiPersonaArm, isStorePersonaArm, isVendorPersonaArm, type PersonaRunFile } from './run.js';
 import type { SealedFile, SealedItem } from './judging.js';
 import type { JudgeRun } from './seat.js';
 import {
@@ -58,7 +58,13 @@ export type RagContrast =
   | 'P4-premise-guard vs P1'
   | 'P4-premise-guard vs P1-dense'
   | 'P4 vs P1-dense'
-  | 'P1-dense vs P1';
+  | 'P1-dense vs P1'
+  | 'P4-premise-guard vs V-mastra'
+  | 'P4-premise-guard vs V-elizaos'
+  | 'P4-premise-guard vs V-mem0'
+  | 'P4 vs V-mastra'
+  | 'P4 vs V-elizaos'
+  | 'P4 vs V-mem0';
 export const RAG_CONTRASTS: readonly RagContrast[] = [
   'P4-hybrid vs P4',
   'P4-graph-act vs P4',
@@ -74,6 +80,12 @@ export const RAG_CONTRASTS: readonly RagContrast[] = [
   'P4-premise-guard vs P1-dense',
   'P4 vs P1-dense',
   'P1-dense vs P1',
+  'P4-premise-guard vs V-mastra',
+  'P4-premise-guard vs V-elizaos',
+  'P4-premise-guard vs V-mem0',
+  'P4 vs V-mastra',
+  'P4 vs V-elizaos',
+  'P4 vs V-mem0',
 ];
 export type AnyContrast = Contrast | RagContrast;
 export type Outcome = 'memory' | 'persona' | 'quality';
@@ -167,8 +179,9 @@ export function dryRunProblem(dry: PersonaRunFile, scored: PersonaRunFile, packS
   for (const setting of ['model', 'maxTokens', 'limit'] as const) {
     if (dry.config[setting] !== scored.config[setting]) return `its ${setting} is ${dry.config[setting]}, the scored ${scored.arm} run's ${scored.config[setting]}`;
   }
-  const dryBudget = isStorePersonaArm(scored.arm) ? (dry.config.p1Budget ?? dry.config.budget) : dry.config.budget;
-  const scoredBudget = isStorePersonaArm(scored.arm) ? (scored.config.p1Budget ?? scored.config.budget) : scored.config.budget;
+  const storeLike = isStorePersonaArm(scored.arm) || isVendorPersonaArm(scored.arm);
+  const dryBudget = storeLike ? (dry.config.p1Budget ?? dry.config.budget) : dry.config.budget;
+  const scoredBudget = storeLike ? (scored.config.p1Budget ?? scored.config.budget) : scored.config.budget;
   if (dryBudget !== scoredBudget) {
     return `its effective budget is ${dryBudget}, the scored ${scored.arm} run's ${scoredBudget}`;
   }
@@ -194,7 +207,7 @@ export function runFileCapProblem(run: PersonaRunFile): string | null {
 
 /** Normalized effective embedding model for arms that embed, or null for keyword/no-memory arms. */
 function effectiveEmbedderModel(run: PersonaRunFile): string | null {
-  if (!isGmiPersonaArm(run.arm) && run.arm !== 'P1-dense') return null;
+  if (!isGmiPersonaArm(run.arm) && run.arm !== 'P1-dense' && !isVendorPersonaArm(run.arm)) return null;
   return (run.config.flags.embedderModel ?? 'text-embedding-3-small').replace(/^openai:/, '');
 }
 
@@ -219,8 +232,8 @@ export function armRecordsOf(
   // Check 2 reads P1's recalled traces, hybrid GMI's fusedCut (ranked candidates that reached prompt assembly
   // after the retrieval cutoff, excluding over-fetched candidates, deduped drops, reserves, and unranked graph
   // associations), and dense P2/P4's dense candidates. A turn with no count fails the check.
-  const storeArm = isStorePersonaArm(run.arm);
-  const counted: 'recalled' | 'dense' | 'fusedCut' = storeArm ? 'recalled' : hybridGmi ? 'fusedCut' : 'dense';
+  const storeLikeArm = isStorePersonaArm(run.arm) || isVendorPersonaArm(run.arm);
+  const counted: 'recalled' | 'dense' | 'fusedCut' = storeLikeArm ? 'recalled' : hybridGmi ? 'fusedCut' : 'dense';
   const counts = turns.map((t) => {
     const n = counted === 'recalled' ? t.candidates?.recalled : counted === 'fusedCut' ? t.candidates?.fusedCut : t.candidates?.dense;
     return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : null;
@@ -232,14 +245,14 @@ export function armRecordsOf(
     : counts.length > 0 &&
       missing === 0 &&
       present.every((n) => n <= expect.limit) &&
-      (storeArm || Math.max(...present) === expect.limit);
+      (storeLikeArm || Math.max(...present) === expect.limit);
   const expectedBudget =
     run.arm === 'P1-dense'
       ? (expect.p1DenseBudget ?? expect.p1Budget ?? expect.budget)
-      : run.arm === 'P1'
+      : run.arm === 'P1' || isVendorPersonaArm(run.arm)
         ? (expect.p1Budget ?? expect.budget)
         : expect.budget;
-  const actualBudget = storeArm ? (run.config.p1Budget ?? run.config.budget) : run.config.budget;
+  const actualBudget = storeLikeArm ? (run.config.p1Budget ?? run.config.budget) : run.config.budget;
   const embedderModel = effectiveEmbedderModel(run);
   const delivery: ArmDelivery = {
     configured: !memoryArm || (actualBudget === expectedBudget && run.config.limit === expect.limit),
@@ -712,6 +725,12 @@ export function buildReport(input: ReportInput): PersonaReport {
   const DENSE_EMBEDDER_MATCHED_CONTRASTS: ReadonlySet<AnyContrast> = new Set([
     'P4-premise-guard vs P1-dense',
     'P4 vs P1-dense',
+    'P4-premise-guard vs V-mastra',
+    'P4-premise-guard vs V-elizaos',
+    'P4-premise-guard vs V-mem0',
+    'P4 vs V-mastra',
+    'P4 vs V-elizaos',
+    'P4 vs V-mem0',
   ]);
   const normalizeEmbedder = (m: string | null | undefined): string | null =>
     typeof m === 'string' && m.length > 0 ? m.replace(/^openai:/, '') : null;

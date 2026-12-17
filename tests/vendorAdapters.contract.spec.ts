@@ -182,6 +182,7 @@ describe('Shared vendor harness — pricing, prompts, rubrics, and CLI contract'
       expect(harness.MODEL_PRICES[model]).toEqual(price);
     }
     expect(harness.computeUsd('gpt-6.2-sol', 1000, 500)).toBeCloseTo(0.002 + 0.005, 10);
+    expect(harness.computeUsd('gpt-6.3-astra', 1000, 500)).toBeCloseTo(0.008 + 0.02, 10);
     expect(harness.computeUsd('gpt-4o-2024-08-06', 1000, 1000)).toBeCloseTo(0.0125, 10);
     expect(harness.computeUsd('text-embedding-3-small', 10_000, 0)).toBeCloseTo(0.0002, 10);
   });
@@ -201,9 +202,9 @@ describe('Shared vendor harness — pricing, prompts, rubrics, and CLI contract'
     expect(parsed.dataset).toBe('/tmp/lme.json');
     expect(parsed.idsFile).toBe('/tmp/ids.txt');
     expect(parsed.limit).toBe(10);
-    expect(parsed.reader).toBe('gpt-6.2-sol');
+    expect(parsed.reader).toBe('gpt-6.3-astra');
     expect(parsed.embedder).toBe('text-embedding-3-small');
-    expect(parsed.judgeModel).toBe('gpt-6.2-sol');
+    expect(parsed.judgeModel).toBe('gpt-6.3-astra');
     expect(parsed.skipJudge).toBe(true);
     expect(parsed.output).toBe('/tmp/out.json');
 

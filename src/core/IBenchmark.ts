@@ -61,6 +61,8 @@ export type ReaderModel =
   | 'gpt-6-luna'
   | 'gpt-6.2-sol'
   | 'gpt-6.2-astra'
+  | 'gpt-6.3-astra'
+  | 'gpt-6.3-astra-healthcare'
   | 'gemini-3.8-flash'
   | 'gemini-2.5-flash'
   | 'gemini-2.5-pro'

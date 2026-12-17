@@ -38,6 +38,8 @@ export const MODEL_PRICES: Record<string, { promptPer1k: number; completionPer1k
   'gpt-6-luna': { promptPer1k: 0.0001, completionPer1k: 0.0005 },
   'gpt-6.2-sol': { promptPer1k: 0.002, completionPer1k: 0.01 },
   'gpt-6.2-astra': { promptPer1k: 0.008, completionPer1k: 0.04 },
+  'gpt-6.3-astra': { promptPer1k: 0.008, completionPer1k: 0.04 },
+  'gpt-6.3-astra-healthcare': { promptPer1k: 0.008, completionPer1k: 0.04 },
 
   // Google AI Studio — https://ai.google.dev/pricing (sub-200K-context tier).
   // Regular price after the introductory rate expires on 2026-12-31.
