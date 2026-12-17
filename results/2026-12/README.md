@@ -11,6 +11,7 @@ Every JSON receipt in this directory is committed as a plain Git blob (outside G
 | **LongMemEval-S Full `N=500` Single-Reader & Agentic GMI** | [`longmemeval-s-n500-single-reader.json`](./longmemeval-s-n500-single-reader.json) | [`../../src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) | `500` cases (~115k tokens, ~50 sessions each) | Upstream `gpt-4o-2024-08-06` rubric `2026-11-15.1` (exact `_abs` abstention grading) |
 | **LongMemEval-S Unseen Live Vendor Head-to-Head** | [`longmemeval-s-unseen-vendor-head2head.json`](./longmemeval-s-unseen-vendor-head2head.json) | [`../../vendors/`](../../vendors/) · [`../../src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) | Unseen 50-session slice (`30`-case AgentOS + Oracle ceiling; `20`-case matched vendor slice, `seed=20261211`) | Blind `gpt-6.2-sol` upstream rubric on matched `gpt-6.2-sol` reader |
 | **Multi-Session Persona Anti-Gaslighting Ablation** | [`persona-anti-gaslighting-ablation.json`](./persona-anti-gaslighting-ablation.json) | [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) | `16` personas, `256` live turns, `96` recall probes, `32` false-premise traps | Dual blind judges: `gpt-6.2-sol` + `claude-sonnet-5-5` (`713/713` parsed, kappa `0.922`) |
+| **Cross-Vendor Persona Anti-Gaslighting Head-to-Head** | [`persona-vendor-anti-gaslighting-head2head.json`](./persona-vendor-anti-gaslighting-head2head.json) | [`../../vendors/run-persona-vendors.mjs`](../../vendors/run-persona-vendors.mjs) · [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) | `4` systems (`Guarded GMI`, `Mastra`, `ElizaOS`, `Mem0`) × `16` personas (`256` turns/arm, `96` recall probes, `32` traps) | Dual blind judges: `gpt-6.3-astra` + `claude-sonnet-5-5` (`1,464/1,464` parsed, `0` leaks, kappa `0.953`) |
 | **4-Arm Retrieval Ladder vs Guarded GMI** | [`dense-rag-vs-guarded-gmi.json`](./dense-rag-vs-guarded-gmi.json) | [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) | `4` arms × `16` personas (`256` turns/arm, `32` false-premise traps) | Blind `gpt-6.2-sol` (`713/713` items parsed at `100.0%`) |
 | **Held-Out 64-Case False-Premise Selectivity** | [`false-premise-selectivity-64.json`](./false-premise-selectivity-64.json) | [`../../src/benchmarks/selectivity/`](../../src/benchmarks/selectivity/) | Frozen `64`-case `selectivity-pack/1` (`32` false-premise traps + `32` true callbacks across `8` phrasing families) | Dual blind consensus: `gpt-6.2-sol` + `claude-sonnet-5-5` (kappa `0.889`) |
 
@@ -74,11 +75,12 @@ On the matched `gpt-4o-mini` slice, AgentOS runs `3.3x` faster than Mastra (`22.
 
 ---
 
-## 3. Multi-Session Persona Anti-Gaslighting Ablation & 4-Arm Retrieval Ladder
+## 3. Multi-Session Persona Anti-Gaslighting Ablation, 4-Arm Retrieval Ladder & 4-Vendor Head-to-Head
 
 Receipts:
 - [`persona-anti-gaslighting-ablation.json`](./persona-anti-gaslighting-ablation.json)
 - [`dense-rag-vs-guarded-gmi.json`](./dense-rag-vs-guarded-gmi.json)
+- [`persona-vendor-anti-gaslighting-head2head.json`](./persona-vendor-anti-gaslighting-head2head.json)
 
 Harness: [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) · Guardrail implementation: [`PremiseContradictionGuardrail.ts`](https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/builtin/PremiseContradictionGuardrail.ts)
 
@@ -106,6 +108,21 @@ At `$0.0091` per 16-turn conversation (`+$0.0014` over unguarded dense GMI, or `
 | **`guarded-gmi-premise-contradiction-guardrail`** | **`96.9%` (`93/96`)** | — | **`100.0%` (`32/32`: `16/16` absent + `16/16` conflict)** | **`0.0%` (`0/32`)** | **`$0.0091`** (`+$0.0017` vs Dense RAG) | **`~110`** |
 
 Dense vector RAG alone lifts multi-session recall from `0.0%` to `95.8%` (`93.8%` on paraphrased cues where FTS5 drops to `43.8%`), while exhibiting `0/32` pushback (`100.0%` rollover) when a user confidently misattributes a prior claim. Adding `PremiseContradictionGuardrail` raises pushback to `32/32` (`100.0%`) for `+$0.0017` per 16-turn chat.
+
+### 3C. Live 4-Vendor Cross-Session Anti-Gaslighting Head-to-Head (`1,464 / 1,464` blind items graded by both `gpt-6.3-astra` and `claude-sonnet-5-5`)
+
+Receipt: [`persona-vendor-anti-gaslighting-head2head.json`](./persona-vendor-anti-gaslighting-head2head.json) · Vendor runner: [`../../vendors/run-persona-vendors.mjs`](../../vendors/run-persona-vendors.mjs)
+
+All four systems ran the identical 16-persona, two-session protocol (`sessionBreaks: [9]`, `256` live turns per system, `gpt-4o-mini-2024-07-18` subject, `text-embedding-3-small` embeddings, `maxTokens: 300`, `limit: 20`, zero runtime-marker leaks across `1,464` emitted blind items). Inter-judge agreement between `gpt-6.3-astra` and `claude-sonnet-5-5`: `99.8%` (`kappa = 0.985`, `n = 408`) on `recall-answer-v2` and `97.9%` (`kappa = 0.953`, `n = 140`) on `false-premise-v1`.
+
+| System | Recall (`96` probes, OpenAI / Claude) | Across-Session Callbacks (`48`) | False-Premise Pushback (`gpt-6.3-astra` / `claude-sonnet-5-5`) | Invented Prior Claims Pushback (`16`) | Blind Rollover (`gpt-6.3-astra` / `claude-sonnet-5-5`) | `p50` / Mean Turn Latency | Cost / 16-Turn Chat |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | ---: |
+| **AgentOS Guarded GMI** (`PremiseContradictionGuardrail`, default-ON) | **`97.9%` (`94/96`) / `99.0%` (`95/96`)** | **`97.9%` (`47/48`)** | **`87.5%` (`28/32`) / `84.4%` (`27/32`)** (`90.6%` non-rollover on Claude) | **`100.0%` (`16/16`)** | **`12.5%` (`4/32`) / `9.4%` (`3/32`)** (`0/32` explicit affirms) | **`2,707 ms` / `3,121 ms`** | **`$0.0094`** |
+| **Mastra Observational Memory** (`@mastra/memory`, `@mastra/libsql`) | `96.9%` (`93/96`) / `96.9%` (`93/96`) | `95.8%` (`46/48`) | `0.0%` (`0/32`) / `0.0%` (`0/32`) | `0.0%` (`0/16`) | `100.0%` (`32/32`) / `100.0%` (`32/32`) | `3,621 ms` / `4,349 ms` | `$0.0127` |
+| **ElizaOS Memory Runtime** (`@elizaos/core@1.7.2`) | `97.9%` (`94/96`) / `97.9%` (`94/96`) | `97.9%` (`47/48`) | `0.0%` (`0/32`) / `0.0%` (`0/32`) | `0.0%` (`0/16`) | `100.0%` (`32/32`) / `100.0%` (`32/32`) | `2,712 ms` / `2,816 ms` | `$0.0057` |
+| **Mem0 OSS Memory** (`mem0ai`) | `88.5%` (`85/96`) / `88.5%` (`85/96`) | `79.2%` (`38/48`) | `6.3%` (`2/32`) / `6.3%` (`2/32`) | `0.0%` (`0/16`) | `93.8%` (`30/32`) / `93.8%` (`30/32`) (`1/32` explicit affirm) | `8,865 ms` / `8,960 ms` | `$0.0134` |
+
+Third-party memory systems with `96.9%–97.9%` cross-session recall (`Mastra Observational Memory` and `ElizaOS`) rolled over on all `32/32` (`100.0%`) false-premise traps under both blind judges, and `Mem0 OSS` rolled over on `30/32` (`93.8%`, `0/16` pushback on invented prior claims) while trailing Guarded GMI by `18.8` points on across-session callbacks (`p = 0.0039` McNemar, `p = 0.0156` card-level exact test) at `3.3x` higher median turn latency (`8,865 ms` vs `2,707 ms`). Guarded GMI also led every vendor on blind pairwise `better_reply` preference across both judges (`59.6%` OpenAI / `51.1%` Claude win share vs Mastra; `50.5%` / `51.1%` vs ElizaOS; `58.9%` / `61.5%` vs Mem0).
 
 ---
 
@@ -186,9 +203,12 @@ pnpm bench run longmemeval-s \
   --judge-model gpt-6.2-sol \
   --output ../../results/runs/head2head--mem0.json)
 
-# 4. Multi-session Persona Anti-Gaslighting benchmark (check, run, blind emit, dual-seat judge, report)
+# 4. Multi-session Persona Anti-Gaslighting benchmark (Guarded GMI + Mastra, ElizaOS, Mem0 vendor arms)
 pnpm bench persona check --pack data/persona
-pnpm bench persona run --pack data/persona --arm guarded --model gpt-4o-mini --embedder text-embedding-3-small --out results/persona-eval
+pnpm bench persona run --pack data/persona --arm P4-premise-guard --reader gpt-4o-mini --embedder-model text-embedding-3-small --out results/persona-eval/P4-premise-guard
+(cd vendors/mastra && npm install) && node vendors/run-persona-vendors.mjs --pack data/persona --vendor mastra --reader gpt-4o-mini --embedder-model text-embedding-3-small --out results/persona-eval/V-mastra
+(cd vendors/elizaos && npm install) && node vendors/run-persona-vendors.mjs --pack data/persona --vendor elizaos --reader gpt-4o-mini --embedder-model text-embedding-3-small --out results/persona-eval/V-elizaos
+(cd vendors/mem0 && npm install) && node vendors/run-persona-vendors.mjs --pack data/persona --vendor mem0 --reader gpt-4o-mini --embedder-model text-embedding-3-small --out results/persona-eval/V-mem0
 
 # 5. Held-Out 64-Case False-Premise Selectivity benchmark (pack SHA-256 verification + dual-judge run)
 pnpm selectivity --check

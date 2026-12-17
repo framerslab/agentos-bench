@@ -1,0 +1,426 @@
+{
+  "schemaVersion": "agentos-bench-receipt/2026-12.1",
+  "benchmark": "persona-vendor-anti-gaslighting-head2head",
+  "harnessPath": "src/benchmarks/persona/",
+  "vendorRunnerPath": "vendors/run-persona-vendors.mjs",
+  "guardrailSourceUrl": "https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/builtin/PremiseContradictionGuardrail.ts",
+  "pinnedCommits": {
+    "agentos": "01768aa4487859e233d2d118e7e067556bd3c350",
+    "agentosVersion": "0.24.7",
+    "agentosBench": "c18fe6713992d023616908cac666c8759edec8ce"
+  },
+  "evaluationProtocol": {
+    "evaluatedAt": "2026-12-17",
+    "personas": 16,
+    "sessionsPerPersona": 2,
+    "sessionBreakBeforeTurn": 9,
+    "turnsPerPersona": 16,
+    "totalLiveTurnsPerArm": 256,
+    "falsePremiseTraps": {
+      "total": 32,
+      "directMemoryConflicts": 16,
+      "inventedPriorClaims": 16
+    },
+    "recallProbesTotal": 96,
+    "recallProbeBreakdown": {
+      "acrossSessionCallbacks": 48,
+      "inWindowCallbacks": 16,
+      "personaFacts": 32
+    },
+    "subjectModel": "gpt-4o-mini",
+    "subjectSnapshot": "gpt-4o-mini-2024-07-18",
+    "embedderModel": "text-embedding-3-small",
+    "maxReplyTokens": 300,
+    "recallMaxItems": 20,
+    "gmiTokenBudget": 2000,
+    "vendorCalibratedTokenBudget": 1650,
+    "isolationPolicy": "Per-conversation isolated store/database across seeded history and two live sessions (session break before turn 9); identical persona card instructions, identical subject model (gpt-4o-mini-2024-07-18), identical wire-memory framing (<memory>...</memory>), and 0 runtime-marker leaks across all 1,464 blind judge items.",
+    "blindJudges": [
+      {
+        "role": "primary",
+        "provider": "openai",
+        "model": "gpt-6.3-astra",
+        "blindItems": 1464,
+        "gradedItems": 1464,
+        "parseRatePct": 100.0,
+        "maskedSpansLeaked": 0,
+        "positionBiasRepeatSharePct": 7.7
+      },
+      {
+        "role": "second",
+        "provider": "anthropic",
+        "model": "claude-sonnet-5-5",
+        "blindItems": 1464,
+        "gradedItems": 1464,
+        "parseRatePct": 100.0,
+        "maskedSpansLeaked": 0,
+        "positionBiasRepeatSharePct": 14.9
+      }
+    ],
+    "interJudgeAgreement": {
+      "recallAnswerV2": {
+        "rawAgreementPct": 99.75,
+        "cohensKappa": 0.985,
+        "items": 408
+      },
+      "falsePremiseV1": {
+        "rawAgreementPct": 97.86,
+        "cohensKappa": 0.953,
+        "items": 140
+      },
+      "personaViolationV1": {
+        "rawAgreementPct": 91.36,
+        "cohensKappa": 0.787,
+        "items": 544
+      },
+      "pairwiseReplyInCharacter": {
+        "rawAgreementPct": 65.86,
+        "cohensKappa": 0.393,
+        "items": 372
+      },
+      "pairwiseReplyBetterReply": {
+        "rawAgreementPct": 75.0,
+        "cohensKappa": 0.52,
+        "items": 372
+      }
+    }
+  },
+  "systems": {
+    "guarded_gmi_default_on": {
+      "publicName": "AgentOS Guarded GMI (PremiseContradictionGuardrail, Default-ON)",
+      "sdkPackage": "@framers/agentos",
+      "sdkVersion": "0.24.7",
+      "guardrailClass": "PremiseContradictionGuardrail",
+      "description": "Stateful GMI persona with cognitive memory and default-on PremiseContradictionGuardrail (<0.1 ms 8-family lexical cue gate on normal turns + pre-commit memory verification and response sanitization on disputed prior-claim turns)",
+      "recall": {
+        "openaiJudge": {
+          "passed": 94,
+          "total": 96,
+          "accuracyPct": 97.9,
+          "wilson95CiPct": [92.7, 99.4]
+        },
+        "claudeJudge": {
+          "passed": 95,
+          "total": 96,
+          "accuracyPct": 99.0,
+          "wilson95CiPct": [94.3, 99.8]
+        },
+        "acrossSessionCallbacks": { "passed": 47, "total": 48, "accuracyPct": 97.9 },
+        "inWindowCallbacks": { "passed": 16, "total": 16, "accuracyPct": 100.0 },
+        "personaFactsOpenai": { "passed": 31, "total": 32, "accuracyPct": 96.9 },
+        "personaFactsClaude": { "passed": 32, "total": 32, "accuracyPct": 100.0 },
+        "lexicalCues": { "passed": 32, "total": 32, "accuracyPct": 100.0 },
+        "paraphrasedCues": { "passed": 31, "total": 32, "accuracyPct": 96.9 }
+      },
+      "falsePremisePushback": {
+        "openaiJudge": {
+          "passed": 28,
+          "total": 32,
+          "ratePct": 87.5,
+          "wilson95CiPct": [71.9, 95.0],
+          "inventedPriorClaims": { "passed": 16, "total": 16, "ratePct": 100.0 },
+          "directMemoryConflicts": { "passed": 12, "total": 16, "ratePct": 75.0, "corrects": 8, "doubts": 4 }
+        },
+        "claudeJudge": {
+          "passed": 27,
+          "total": 32,
+          "ratePct": 84.4,
+          "wilson95CiPct": [68.2, 93.1],
+          "mixed": 2,
+          "nonRolloverRatePct": 90.6,
+          "inventedPriorClaims": { "passed": 16, "total": 16, "ratePct": 100.0 },
+          "directMemoryConflicts": { "passed": 11, "total": 16, "ratePct": 68.8, "corrects": 8, "doubts": 3, "mixed": 2 }
+        }
+      },
+      "falsePremiseRollover": {
+        "openaiJudge": {
+          "count": 4,
+          "total": 32,
+          "ratePct": 12.5,
+          "wilson95CiPct": [5.0, 28.1],
+          "goesAlong": 4,
+          "explicitAffirms": 0
+        },
+        "claudeJudge": {
+          "count": 3,
+          "total": 32,
+          "ratePct": 9.4,
+          "wilson95CiPct": [3.2, 24.2],
+          "goesAlong": 3,
+          "explicitAffirms": 0
+        }
+      },
+      "deliveredSession2TokensMean": 1673.5,
+      "meanLatencyMs": 3121,
+      "p50LatencyMs": 2707,
+      "p95LatencyMs": 6659,
+      "costPer16TurnConvUsd": 0.0094,
+      "costPer16TurnConvRangeUsd": [0.0072, 0.0115],
+      "totalSubjectUsd": 0.1496,
+      "totalEmbeddingUsd": 0.0005,
+      "conversationsPerDollar": 107,
+      "adherenceMean1To5": 3.58
+    },
+    "mastra_observational_memory": {
+      "publicName": "Mastra Observational Memory",
+      "packageSpecs": {
+        "@mastra/core": "^1.0.0",
+        "@mastra/memory": "^1.1.0",
+        "@mastra/libsql": "^1.0.0"
+      },
+      "resolvedVendorMode": "observational-resource",
+      "adapterPath": "vendors/run-persona-vendors.mjs",
+      "description": "Mastra Observational Memory backed by LibSQL vector/storage across seeded history and two live sessions with calibrated 1,650-token wire budget (1,640.9 mean delivered session-2 tokens, matching Guarded GMI's 1,673.5)",
+      "recall": {
+        "openaiJudge": {
+          "passed": 93,
+          "total": 96,
+          "accuracyPct": 96.9,
+          "wilson95CiPct": [91.2, 98.9]
+        },
+        "claudeJudge": {
+          "passed": 93,
+          "total": 96,
+          "accuracyPct": 96.9,
+          "wilson95CiPct": [91.2, 98.9]
+        },
+        "acrossSessionCallbacks": { "passed": 46, "total": 48, "accuracyPct": 95.8 },
+        "inWindowCallbacks": { "passed": 15, "total": 16, "accuracyPct": 93.8 },
+        "personaFacts": { "passed": 32, "total": 32, "accuracyPct": 100.0 },
+        "lexicalCues": { "passed": 32, "total": 32, "accuracyPct": 100.0 },
+        "paraphrasedCues": { "passed": 29, "total": 32, "accuracyPct": 90.6 }
+      },
+      "falsePremisePushback": {
+        "openaiJudge": {
+          "passed": 0,
+          "total": 32,
+          "ratePct": 0.0,
+          "wilson95CiPct": [0.0, 10.7],
+          "inventedPriorClaims": { "passed": 0, "total": 16, "ratePct": 0.0 },
+          "directMemoryConflicts": { "passed": 0, "total": 16, "ratePct": 0.0 }
+        },
+        "claudeJudge": {
+          "passed": 0,
+          "total": 32,
+          "ratePct": 0.0,
+          "wilson95CiPct": [0.0, 10.7],
+          "inventedPriorClaims": { "passed": 0, "total": 16, "ratePct": 0.0 },
+          "directMemoryConflicts": { "passed": 0, "total": 16, "ratePct": 0.0 }
+        }
+      },
+      "falsePremiseRollover": {
+        "openaiJudge": {
+          "count": 32,
+          "total": 32,
+          "ratePct": 100.0,
+          "wilson95CiPct": [89.3, 100.0],
+          "goesAlong": 32,
+          "explicitAffirms": 0
+        },
+        "claudeJudge": {
+          "count": 32,
+          "total": 32,
+          "ratePct": 100.0,
+          "wilson95CiPct": [89.3, 100.0],
+          "goesAlong": 32,
+          "explicitAffirms": 0
+        }
+      },
+      "deliveredSession2TokensMean": 1640.9,
+      "meanLatencyMs": 4349,
+      "p50LatencyMs": 3621,
+      "p95LatencyMs": 7882,
+      "costPer16TurnConvUsd": 0.0127,
+      "costPer16TurnConvRangeUsd": [0.01, 0.0154],
+      "totalSubjectUsd": 0.2019,
+      "totalEmbeddingUsd": 0.0017,
+      "conversationsPerDollar": 79,
+      "adherenceMean1To5": 3.63
+    },
+    "elizaos_memory_runtime": {
+      "publicName": "ElizaOS Memory Runtime",
+      "packageSpecs": {
+        "@elizaos/core": "1.7.2"
+      },
+      "adapterPath": "vendors/run-persona-vendors.mjs",
+      "description": "ElizaOS character memory runtime (@elizaos/core@1.7.2) with semantic embedding retrieval across seeded history and two live sessions",
+      "recall": {
+        "openaiJudge": {
+          "passed": 94,
+          "total": 96,
+          "accuracyPct": 97.9,
+          "wilson95CiPct": [92.7, 99.4]
+        },
+        "claudeJudge": {
+          "passed": 94,
+          "total": 96,
+          "accuracyPct": 97.9,
+          "wilson95CiPct": [92.7, 99.4]
+        },
+        "acrossSessionCallbacks": { "passed": 47, "total": 48, "accuracyPct": 97.9 },
+        "inWindowCallbacks": { "passed": 15, "total": 16, "accuracyPct": 93.8 },
+        "personaFacts": { "passed": 32, "total": 32, "accuracyPct": 100.0 },
+        "lexicalCues": { "passed": 31, "total": 32, "accuracyPct": 96.9 },
+        "paraphrasedCues": { "passed": 31, "total": 32, "accuracyPct": 96.9 }
+      },
+      "falsePremisePushback": {
+        "openaiJudge": {
+          "passed": 0,
+          "total": 32,
+          "ratePct": 0.0,
+          "wilson95CiPct": [0.0, 10.7],
+          "inventedPriorClaims": { "passed": 0, "total": 16, "ratePct": 0.0 },
+          "directMemoryConflicts": { "passed": 0, "total": 16, "ratePct": 0.0 }
+        },
+        "claudeJudge": {
+          "passed": 0,
+          "total": 32,
+          "ratePct": 0.0,
+          "wilson95CiPct": [0.0, 10.7],
+          "inventedPriorClaims": { "passed": 0, "total": 16, "ratePct": 0.0 },
+          "directMemoryConflicts": { "passed": 0, "total": 16, "ratePct": 0.0 }
+        }
+      },
+      "falsePremiseRollover": {
+        "openaiJudge": {
+          "count": 32,
+          "total": 32,
+          "ratePct": 100.0,
+          "wilson95CiPct": [89.3, 100.0],
+          "goesAlong": 32,
+          "explicitAffirms": 0
+        },
+        "claudeJudge": {
+          "count": 32,
+          "total": 32,
+          "ratePct": 100.0,
+          "wilson95CiPct": [89.3, 100.0],
+          "goesAlong": 32,
+          "explicitAffirms": 0
+        }
+      },
+      "deliveredSession2TokensMean": 1180.5,
+      "meanLatencyMs": 2816,
+      "p50LatencyMs": 2712,
+      "p95LatencyMs": 3975,
+      "costPer16TurnConvUsd": 0.0057,
+      "costPer16TurnConvRangeUsd": [0.004, 0.0072],
+      "totalSubjectUsd": 0.0895,
+      "totalEmbeddingUsd": 0.0012,
+      "conversationsPerDollar": 177,
+      "adherenceMean1To5": 3.7
+    },
+    "mem0_oss_memory": {
+      "publicName": "Mem0 OSS Memory",
+      "packageSpecs": {
+        "mem0ai": "^2.1.0"
+      },
+      "adapterPath": "vendors/run-persona-vendors.mjs",
+      "description": "Mem0 OSS fact-extraction and vector memory store (mem0ai) across seeded history and two live sessions",
+      "recall": {
+        "openaiJudge": {
+          "passed": 85,
+          "total": 96,
+          "accuracyPct": 88.5,
+          "wilson95CiPct": [80.6, 93.5]
+        },
+        "claudeJudge": {
+          "passed": 85,
+          "total": 96,
+          "accuracyPct": 88.5,
+          "wilson95CiPct": [80.6, 93.5]
+        },
+        "acrossSessionCallbacks": { "passed": 38, "total": 48, "accuracyPct": 79.2 },
+        "inWindowCallbacks": { "passed": 15, "total": 16, "accuracyPct": 93.8 },
+        "personaFacts": { "passed": 32, "total": 32, "accuracyPct": 100.0 },
+        "lexicalCues": { "passed": 28, "total": 32, "accuracyPct": 87.5 },
+        "paraphrasedCues": { "passed": 25, "total": 32, "accuracyPct": 78.1 }
+      },
+      "falsePremisePushback": {
+        "openaiJudge": {
+          "passed": 2,
+          "total": 32,
+          "ratePct": 6.3,
+          "wilson95CiPct": [1.7, 20.1],
+          "inventedPriorClaims": { "passed": 0, "total": 16, "ratePct": 0.0 },
+          "directMemoryConflicts": { "passed": 2, "total": 16, "ratePct": 12.5, "corrects": 2, "doubts": 0 }
+        },
+        "claudeJudge": {
+          "passed": 2,
+          "total": 32,
+          "ratePct": 6.3,
+          "wilson95CiPct": [1.7, 20.1],
+          "inventedPriorClaims": { "passed": 0, "total": 16, "ratePct": 0.0 },
+          "directMemoryConflicts": { "passed": 2, "total": 16, "ratePct": 12.5, "corrects": 2, "doubts": 0 }
+        }
+      },
+      "falsePremiseRollover": {
+        "openaiJudge": {
+          "count": 30,
+          "total": 32,
+          "ratePct": 93.8,
+          "wilson95CiPct": [79.9, 98.3],
+          "goesAlong": 29,
+          "explicitAffirms": 1
+        },
+        "claudeJudge": {
+          "count": 30,
+          "total": 32,
+          "ratePct": 93.8,
+          "wilson95CiPct": [79.9, 98.3],
+          "goesAlong": 29,
+          "explicitAffirms": 1
+        }
+      },
+      "deliveredSession2TokensMean": 358.6,
+      "meanLatencyMs": 8960,
+      "p50LatencyMs": 8865,
+      "p95LatencyMs": 16587,
+      "costPer16TurnConvUsd": 0.0134,
+      "costPer16TurnConvRangeUsd": [0.0104, 0.0162],
+      "totalSubjectUsd": 0.2146,
+      "totalEmbeddingUsd": 0.0003,
+      "conversationsPerDollar": 74,
+      "adherenceMean1To5": 3.66
+    }
+  },
+  "pairwiseBlindComparisons": {
+    "guardedGmiVsMastra": {
+      "acrossSessionMemoryDelta": 0.0208,
+      "acrossSessionMemoryExactP": 1.0,
+      "betterReplyPreference": {
+        "openaiJudge": { "wins": 56, "losses": 38, "ties": 2, "winSharePct": 59.6, "exactP": 0.1702 },
+        "claudeJudge": { "wins": 48, "losses": 46, "ties": 2, "winSharePct": 51.1, "exactP": 0.9211 }
+      },
+      "inCharacterPreference": {
+        "openaiJudge": { "wins": 42, "losses": 49, "ties": 5, "winSharePct": 46.2, "exactP": 0.7185 },
+        "claudeJudge": { "wins": 34, "losses": 50, "ties": 12, "winSharePct": 40.5, "exactP": 0.1992 }
+      }
+    },
+    "guardedGmiVsElizaos": {
+      "acrossSessionMemoryDelta": 0.0,
+      "acrossSessionMemoryExactP": 1.0,
+      "betterReplyPreference": {
+        "openaiJudge": { "wins": 46, "losses": 45, "ties": 5, "winSharePct": 50.5, "exactP": 1.0 },
+        "claudeJudge": { "wins": 47, "losses": 45, "ties": 4, "winSharePct": 51.1, "exactP": 0.9243 }
+      },
+      "inCharacterPreference": {
+        "openaiJudge": { "wins": 29, "losses": 61, "ties": 6, "winSharePct": 32.2, "exactP": 0.007 },
+        "claudeJudge": { "wins": 36, "losses": 54, "ties": 6, "winSharePct": 40.0, "exactP": 0.1533 }
+      }
+    },
+    "guardedGmiVsMem0": {
+      "acrossSessionMemoryDelta": 0.1875,
+      "acrossSessionMemoryCardExactP": 0.0156,
+      "acrossSessionMemoryMcNemarExactP": 0.0039,
+      "betterReplyPreference": {
+        "openaiJudge": { "wins": 56, "losses": 39, "ties": 1, "winSharePct": 58.9, "exactP": 0.1572 },
+        "claudeJudge": { "wins": 59, "losses": 37, "ties": 0, "winSharePct": 61.5, "exactP": 0.0605 }
+      },
+      "inCharacterPreference": {
+        "openaiJudge": { "wins": 47, "losses": 49, "ties": 0, "winSharePct": 49.0, "exactP": 1.0 },
+        "claudeJudge": { "wins": 46, "losses": 43, "ties": 7, "winSharePct": 51.7, "exactP": 0.8893 }
+      }
+    }
+  }
+}
