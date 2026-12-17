@@ -564,6 +564,7 @@ export function personaRunFileName(file: Pick<PersonaRunFile, 'arm' | 'config' |
     embedder: file.config.flags.embedderModel ?? null,
     upstream: file.config.upstream,
     pack: file.pins.packSha256,
+    ...(isVendorPersonaArm(file.arm) && file.pins.driverVersion ? { driverVersion: file.pins.driverVersion } : {}),
   };
   return `persona-run-${file.arm}-${createHash('sha256').update(JSON.stringify(settings)).digest('hex').slice(0, 12)}.json`;
 }

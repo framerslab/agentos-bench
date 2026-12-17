@@ -115,11 +115,13 @@ function parseNonNegativeInt(raw, flag) {
   return n;
 }
 
+export const DEFAULT_DIRECT_REQUEST_TIMEOUT_MS = 120_000;
+
 function parsePositiveUsd(raw, flag) {
   const trimmed = String(raw ?? '').trim();
   const n = /^\d+(\.\d+)?$/.test(trimmed) ? Number(trimmed) : Number.NaN;
-  if (!(n > 0)) {
-    throw new Error(`${flag} must be an amount above 0 in USD, got '${raw}'`);
+  if (!Number.isFinite(n) || !(n > 0)) {
+    throw new Error(`${flag} must be a finite amount above 0 in USD, got '${raw}'`);
   }
   return n;
 }
@@ -287,9 +289,36 @@ function sanitizeMemoryEntryText(raw) {
     .trim();
 }
 
+function truncateLineToTokenBudget(line, tokenBudget, countTokensFn) {
+  const text = String(line ?? '').trim();
+  if (!text) return null;
+  if (countTokensFn(`<memory>\n${text}\n</memory>`) <= tokenBudget) return text;
+
+  let lo = 1;
+  let hi = text.length;
+  let best = '';
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const candidate = text.slice(0, mid).trimEnd();
+    if (candidate && countTokensFn(`<memory>\n${candidate}\n</memory>`) <= tokenBudget) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (!best) return null;
+  const lastSpace = best.lastIndexOf(' ');
+  if (lastSpace >= Math.floor(best.length * 0.5)) {
+    const wordAligned = best.slice(0, lastSpace).trimEnd();
+    if (wordAligned) return wordAligned;
+  }
+  return best;
+}
+
 /**
  * Assemble a `<memory>\n...\n</memory>` block capped at `limit` candidate items and
- * trimmed item-by-item (and line-by-line when a single item exceeds `tokenBudget`)
+ * trimmed item-by-item (line-by-line, and prefix-truncated when a single line exceeds `tokenBudget`)
  * so total `o200k_base` tokens of the `<memory>...</memory>` message never exceed `tokenBudget`.
  */
 export function assembleMemoryBlock(excerpts, { limit, tokenBudget, countTokensFn }) {
@@ -313,7 +342,7 @@ export function assembleMemoryBlock(excerpts, { limit, tokenBudget, countTokensF
       continue;
     }
     if (keptLines.length === 0) {
-      // First item alone exceeds budget: trim line-by-line so delivered memory stays <= tokenBudget.
+      // First item alone exceeds budget: trim line-by-line, falling back to token-safe prefix truncation.
       const subLines = entry
         .split(/\r?\n/)
         .map((l) => l.trim())
@@ -329,6 +358,9 @@ export function assembleMemoryBlock(excerpts, { limit, tokenBudget, countTokensF
       }
       if (partial.length > 0) {
         keptLines.push(partial.join('\n'));
+      } else if (subLines.length > 0) {
+        const truncated = truncateLineToTokenBudget(subLines[0], tokenBudget, countTokensFn);
+        if (truncated) keptLines.push(truncated);
       }
     }
   }
@@ -428,13 +460,56 @@ async function parseResponseUsagePayload(response) {
 export function createAlsOpenAIUsageTap() {
   const als = new AsyncLocalStorage();
   const originalFetch = globalThis.fetch;
+  const globalInFlight = new Set();
 
-  const recordUsageEvent = (store, { isEmbed, requestedModel, returnedModel, status = 200, ok = true, usage, phase }) => {
+  const resolveStartTurn = (store) => {
+    if (!store) return 0;
+    if (typeof store.turn === 'number' && Number.isInteger(store.turn) && store.turn >= 0) {
+      return store.turn;
+    }
+    if (typeof store.getTurn === 'function') {
+      const t = store.getTurn();
+      if (typeof t === 'number' && Number.isInteger(t) && t >= 0) return t;
+    }
+    return 0;
+  };
+
+  const trackPromise = (store, promise) => {
+    globalInFlight.add(promise);
+    if (store?.inFlight instanceof Set) {
+      store.inFlight.add(promise);
+    }
+    promise.finally(() => {
+      globalInFlight.delete(promise);
+      if (store?.inFlight instanceof Set) {
+        store.inFlight.delete(promise);
+      }
+    });
+    return promise;
+  };
+
+  const recordUsageEvent = (
+    store,
+    {
+      isEmbed,
+      requestedModel,
+      returnedModel,
+      status = 200,
+      ok = true,
+      usage,
+      phase,
+      turn = 0,
+      isSubjectRequest = false,
+    },
+  ) => {
     if (!store || typeof store.onEvent !== 'function') return;
+    const effectivePhase = phase ?? store.phase ?? 'vendor';
     if (!usage || typeof usage !== 'object') {
       store.onEvent({
         kind: isEmbed ? 'embedding' : 'chat',
-        phase: phase ?? store.phase ?? 'vendor',
+        phase: effectivePhase,
+        turn,
+        isSubjectRequest,
         requestedModel: requestedModel || null,
         returnedModel: returnedModel || null,
         status,
@@ -453,10 +528,12 @@ export function createAlsOpenAIUsageTap() {
           ? ptRaw
           : typeof totalRaw === 'number' && Number.isFinite(totalRaw)
             ? totalRaw
-            : 0;
+            : null;
       store.onEvent({
         kind: 'embedding',
-        phase: phase ?? store.phase ?? 'vendor',
+        phase: effectivePhase,
+        turn,
+        isSubjectRequest: false,
         requestedModel: requestedModel || null,
         returnedModel: returnedModel || null,
         status,
@@ -466,11 +543,13 @@ export function createAlsOpenAIUsageTap() {
       });
       return;
     }
-    const tokensIn = typeof ptRaw === 'number' && Number.isFinite(ptRaw) ? ptRaw : 0;
-    const tokensOut = typeof ctRaw === 'number' && Number.isFinite(ctRaw) ? ctRaw : 0;
+    const tokensIn = typeof ptRaw === 'number' && Number.isFinite(ptRaw) ? ptRaw : null;
+    const tokensOut = typeof ctRaw === 'number' && Number.isFinite(ctRaw) ? ctRaw : null;
     store.onEvent({
       kind: 'chat',
-      phase: phase ?? store.phase ?? 'vendor',
+      phase: effectivePhase,
+      turn,
+      isSubjectRequest,
       requestedModel: requestedModel || null,
       returnedModel: returnedModel || null,
       status,
@@ -482,7 +561,7 @@ export function createAlsOpenAIUsageTap() {
 
   function install() {
     if (typeof originalFetch !== 'function') return;
-    globalThis.fetch = async function alsTappedFetch(input, init) {
+    globalThis.fetch = function alsTappedFetch(input, init) {
       const store = als.getStore();
       const url = typeof input === 'string' ? input : input?.url ?? '';
       const isChat = /\/(?:v1\/)?(?:chat\/completions|responses)(?:\?|$)/.test(url);
@@ -492,70 +571,101 @@ export function createAlsOpenAIUsageTap() {
         return originalFetch.call(this, input, init);
       }
 
-      let effectiveInit = init;
-      let requestedModel = '';
-      let rawBodyStr = typeof init?.body === 'string' ? init.body : null;
+      const turnAtStart = resolveStartTurn(store);
+      const phaseAtStart = store.phase ?? 'vendor';
+      let isSubjectRequest = isChat && phaseAtStart === 'reader';
 
-      if (rawBodyStr) {
-        try {
-          let parsedBody = JSON.parse(rawBodyStr);
-          if (typeof parsedBody?.model === 'string') {
-            requestedModel = parsedBody.model;
+      const exec = (async () => {
+        let effectiveInit = init;
+        let requestedModel = '';
+        let rawBodyStr = typeof init?.body === 'string' ? init.body : null;
+
+        if (rawBodyStr) {
+          try {
+            let parsedBody = JSON.parse(rawBodyStr);
+            if (typeof parsedBody?.model === 'string') {
+              requestedModel = parsedBody.model;
+            }
+            // Allow per-turn Mastra Agent.generate() hook to normalize subject prompt + memory budget
+            if (isChat && typeof store.transformChatRequestBody === 'function') {
+              const transformed = store.transformChatRequestBody(parsedBody, url);
+              if (transformed && typeof transformed === 'object') {
+                isSubjectRequest = true;
+                parsedBody = transformed;
+                if (typeof parsedBody.model === 'string') requestedModel = parsedBody.model;
+                rawBodyStr = JSON.stringify(parsedBody);
+                effectiveInit = { ...init, body: rawBodyStr };
+              }
+            } else if (isChat && /^gpt-[56]/.test(requestedModel)) {
+              // Normalize legacy SDK parameters (max_tokens / non-default temperature) for GPT-5/6 extractor calls
+              let mutated = false;
+              const clone = { ...parsedBody };
+              if ('max_tokens' in clone && !('max_completion_tokens' in clone)) {
+                const effort = reasoningEffortFor(requestedModel);
+                clone.max_completion_tokens =
+                  effort === 'none' ? clone.max_tokens : Math.max(Number(clone.max_tokens) || 512, 2048);
+                delete clone.max_tokens;
+                mutated = true;
+              }
+              if ('temperature' in clone && clone.temperature !== 1) {
+                delete clone.temperature;
+                mutated = true;
+              }
+              if (!('reasoning_effort' in clone) && /chat\/completions/.test(url)) {
+                clone.reasoning_effort = reasoningEffortFor(requestedModel);
+                mutated = true;
+              }
+              if (mutated) {
+                rawBodyStr = JSON.stringify(clone);
+                effectiveInit = { ...init, body: rawBodyStr };
+              }
+            }
+          } catch {
+            // Non-JSON body; forward untouched.
           }
-          // Allow per-turn Mastra Agent.generate() hook to normalize subject prompt + memory budget
-          if (isChat && typeof store.transformChatRequestBody === 'function') {
-            const transformed = store.transformChatRequestBody(parsedBody, url);
-            if (transformed && typeof transformed === 'object') {
-              parsedBody = transformed;
-              if (typeof parsedBody.model === 'string') requestedModel = parsedBody.model;
-              rawBodyStr = JSON.stringify(parsedBody);
-              effectiveInit = { ...init, body: rawBodyStr };
-            }
-          } else if (isChat && /^gpt-[56]/.test(requestedModel)) {
-            // Normalize legacy SDK parameters (max_tokens / non-default temperature) for GPT-5/6 extractor calls
-            let mutated = false;
-            const clone = { ...parsedBody };
-            if ('max_tokens' in clone && !('max_completion_tokens' in clone)) {
-              const effort = reasoningEffortFor(requestedModel);
-              clone.max_completion_tokens =
-                effort === 'none' ? clone.max_tokens : Math.max(Number(clone.max_tokens) || 512, 2048);
-              delete clone.max_tokens;
-              mutated = true;
-            }
-            if ('temperature' in clone && clone.temperature !== 1) {
-              delete clone.temperature;
-              mutated = true;
-            }
-            if (!('reasoning_effort' in clone) && /chat\/completions/.test(url)) {
-              clone.reasoning_effort = reasoningEffortFor(requestedModel);
-              mutated = true;
-            }
-            if (mutated) {
-              rawBodyStr = JSON.stringify(clone);
-              effectiveInit = { ...init, body: rawBodyStr };
-            }
-          }
-        } catch {
-          // Non-JSON body; forward untouched.
         }
-      }
 
-      const response = await originalFetch.call(this, input, effectiveInit);
-      if (store.viaSdkWrapper) {
+        let response;
+        try {
+          response = await originalFetch.call(this, input, effectiveInit);
+        } catch (fetchErr) {
+          if (!store.viaSdkWrapper) {
+            recordUsageEvent(store, {
+              isEmbed,
+              requestedModel,
+              returnedModel: null,
+              status: 0,
+              ok: false,
+              usage: null,
+              phase: phaseAtStart,
+              turn: turnAtStart,
+              isSubjectRequest,
+            });
+          }
+          throw fetchErr;
+        }
+
+        if (store.viaSdkWrapper) {
+          return response;
+        }
+
+        const payload = await parseResponseUsagePayload(response);
+        recordUsageEvent(store, {
+          isEmbed,
+          requestedModel,
+          returnedModel: typeof payload?.model === 'string' ? payload.model : null,
+          status: response.status,
+          ok: response.ok,
+          usage: payload?.usage ?? null,
+          phase: phaseAtStart,
+          turn: turnAtStart,
+          isSubjectRequest,
+        });
+
         return response;
-      }
+      })();
 
-      const payload = await parseResponseUsagePayload(response);
-      recordUsageEvent(store, {
-        isEmbed,
-        requestedModel,
-        returnedModel: typeof payload?.model === 'string' ? payload.model : null,
-        status: response.status,
-        ok: response.ok,
-        usage: response.ok ? payload?.usage : payload?.usage ?? null,
-      });
-
-      return response;
+      return trackPromise(store, exec);
     };
   }
 
@@ -570,9 +680,13 @@ export function createAlsOpenAIUsageTap() {
     const orig = target[methodName];
     if (orig[OPENAI_CLIENT_WRAPPED]) return true;
 
-    const wrapped = async function wrappedOpenAISdkCall(...callArgs) {
+    const wrapped = function wrappedOpenAISdkCall(...callArgs) {
       const store = als.getStore();
       if (!store) return orig.apply(this, callArgs);
+
+      const turnAtStart = resolveStartTurn(store);
+      const phaseAtStart = store.phase ?? 'vendor';
+      const isSubjectRequest = !isEmbed && phaseAtStart === 'reader';
 
       const firstArg = callArgs[0] && typeof callArgs[0] === 'object' ? callArgs[0] : null;
       let effectiveArgs = callArgs;
@@ -596,16 +710,40 @@ export function createAlsOpenAIUsageTap() {
         effectiveArgs = [clone, ...callArgs.slice(1)];
       }
 
-      const res = await als.run({ ...store, viaSdkWrapper: true }, () => orig.apply(this, effectiveArgs));
-      recordUsageEvent(store, {
-        isEmbed,
-        requestedModel,
-        returnedModel: typeof res?.model === 'string' ? res.model : null,
-        status: 200,
-        ok: true,
-        usage: res?.usage ?? null,
-      });
-      return res;
+      const exec = (async () => {
+        let res;
+        try {
+          res = await als.run({ ...store, viaSdkWrapper: true }, () => orig.apply(this, effectiveArgs));
+        } catch (sdkErr) {
+          const status = typeof sdkErr?.status === 'number' ? sdkErr.status : 0;
+          recordUsageEvent(store, {
+            isEmbed,
+            requestedModel,
+            returnedModel: null,
+            status,
+            ok: false,
+            usage: sdkErr?.error?.usage ?? sdkErr?.usage ?? null,
+            phase: phaseAtStart,
+            turn: turnAtStart,
+            isSubjectRequest,
+          });
+          throw sdkErr;
+        }
+        recordUsageEvent(store, {
+          isEmbed,
+          requestedModel,
+          returnedModel: typeof res?.model === 'string' ? res.model : null,
+          status: 200,
+          ok: true,
+          usage: res?.usage ?? null,
+          phase: phaseAtStart,
+          turn: turnAtStart,
+          isSubjectRequest,
+        });
+        return res;
+      })();
+
+      return trackPromise(store, exec);
     };
 
     wrapped[OPENAI_CLIENT_WRAPPED] = true;
@@ -649,6 +787,12 @@ export function createAlsOpenAIUsageTap() {
     return count;
   }
 
+  async function drainSet(promiseSet) {
+    while (promiseSet instanceof Set && promiseSet.size > 0) {
+      await Promise.allSettled([...promiseSet]);
+    }
+  }
+
   return {
     als,
     install,
@@ -660,6 +804,12 @@ export function createAlsOpenAIUsageTap() {
       const parent = als.getStore();
       if (!parent) return fn();
       return als.run({ ...parent, ...extra, phase }, fn);
+    },
+    async drainStore(store) {
+      await drainSet(store?.inFlight);
+    },
+    async flush() {
+      await drainSet(globalInFlight);
     },
     instrumentObjectOpenAIClients,
   };
@@ -788,10 +938,18 @@ async function loadBenchDist() {
   }
 }
 
+export function assertNonEmptyReply(text, label = 'assistant reply') {
+  const trimmed = String(text ?? '').trimEnd();
+  if (!trimmed.trim()) {
+    throw new Error(`Provider returned an empty ${label}`);
+  }
+  return trimmed;
+}
+
 /**
  * Direct OpenAI `/chat/completions` call for character turns (used by `elizaos`, `mem0`, and `mastra` semantic mode).
  */
-async function invokeDirectPersonaReader({
+export async function invokeDirectPersonaReader({
   baseUrl,
   apiKey,
   model,
@@ -799,12 +957,15 @@ async function invokeDirectPersonaReader({
   messages,
   maxTokens,
   bench,
+  timeoutMs = DEFAULT_DIRECT_REQUEST_TIMEOUT_MS,
 }) {
   const requestBody = buildPersonaReaderRequestBody({ model, messages, maxTokens });
   const rawRequestJson = JSON.stringify(requestBody);
+  const signal = AbortSignal.timeout(timeoutMs);
   const resp = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
     redirect: 'error',
+    signal,
     headers: {
       'content-type': 'application/json',
       authorization: `Bearer ${apiKey}`,
@@ -812,7 +973,10 @@ async function invokeDirectPersonaReader({
     body: rawRequestJson,
   });
 
-  const payload = await resp.json().catch(() => null);
+  const payload = await resp.json().catch((err) => {
+    if (signal.aborted) throw signal.reason ?? err;
+    return null;
+  });
   if (!resp.ok) {
     const code = payload?.error?.code ?? payload?.error?.type;
     if (resp.status === 401 || resp.status === 403) {
@@ -829,7 +993,7 @@ async function invokeDirectPersonaReader({
   const returnedModel = typeof payload?.model === 'string' && payload.model ? payload.model : null;
   bench.checkReturnedSnapshot(expectedSnapshot, returnedModel, 'subject');
 
-  const text = String(payload?.choices?.[0]?.message?.content ?? '').trimEnd();
+  const text = assertNonEmptyReply(payload?.choices?.[0]?.message?.content, 'reader reply');
   const promptTokens =
     typeof payload?.usage?.prompt_tokens === 'number' ? payload.usage.prompt_tokens : 0;
   const completionTokens =
@@ -847,11 +1011,20 @@ async function invokeDirectPersonaReader({
 /**
  * Direct OpenAI `/embeddings` call (used by `elizaos`).
  */
-async function invokeDirectOpenAIEmbedder({ baseUrl, apiKey, embedderModel, input, bench }) {
+export async function invokeDirectOpenAIEmbedder({
+  baseUrl,
+  apiKey,
+  embedderModel,
+  input,
+  bench,
+  timeoutMs = DEFAULT_DIRECT_REQUEST_TIMEOUT_MS,
+}) {
   const cleanModel = embedderModel.replace(/^openai:/, '');
+  const signal = AbortSignal.timeout(timeoutMs);
   const resp = await fetch(`${baseUrl}/embeddings`, {
     method: 'POST',
     redirect: 'error',
+    signal,
     headers: {
       'content-type': 'application/json',
       authorization: `Bearer ${apiKey}`,
@@ -859,7 +1032,10 @@ async function invokeDirectOpenAIEmbedder({ baseUrl, apiKey, embedderModel, inpu
     body: JSON.stringify({ model: cleanModel, input }),
   });
 
-  const payload = await resp.json().catch(() => null);
+  const payload = await resp.json().catch((err) => {
+    if (signal.aborted) throw signal.reason ?? err;
+    return null;
+  });
   if (!resp.ok) {
     const code = payload?.error?.code ?? payload?.error?.type;
     if (resp.status === 401 || resp.status === 403) {
@@ -967,9 +1143,82 @@ function extractTextFromMastraContent(content) {
       .trim();
   }
   if (content && typeof content === 'object') {
+    if (Array.isArray(content.parts)) {
+      return content.parts
+        .map((part) => (typeof part === 'string' ? part : part?.text ?? part?.content ?? ''))
+        .filter(Boolean)
+        .join('\n')
+        .trim();
+    }
     return String(content.text ?? content.content ?? '').trim();
   }
   return '';
+}
+
+export function stripStoredTurnPrefix(rawText, cardName = '') {
+  let text = String(rawText ?? '').trim();
+  text = text.replace(/^\[\d{4}[/-]\d{2}[/-]\d{2}[^\]]*\]\s*/, '');
+  const escapedCard = String(cardName ?? '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const roleRe = escapedCard
+    ? new RegExp(`^(?:user|assistant|character|${escapedCard}):\\s*`, 'i')
+    : /^(?:user|assistant|character):\s*/i;
+  text = text.replace(roleRe, '');
+  return text.trim();
+}
+
+export function isCurrentSessionDialogue(
+  rawText,
+  { instructionsText, turnText, inSessionMessages = [], cardName = '' },
+) {
+  const txt = String(rawText ?? '').trim();
+  if (!txt) return true;
+  if (txt === instructionsText || txt === turnText) return true;
+  const strippedTurn = stripStoredTurnPrefix(turnText, cardName);
+  const strippedCandidate = stripStoredTurnPrefix(txt, cardName);
+  if (strippedCandidate === turnText || (strippedTurn && strippedCandidate === strippedTurn)) {
+    return true;
+  }
+  for (const m of inSessionMessages) {
+    const content = String(m?.content ?? '').trim();
+    if (!content) continue;
+    if (txt === content || strippedCandidate === content) return true;
+    const strippedMsg = stripStoredTurnPrefix(content, cardName);
+    if (strippedMsg && strippedCandidate === strippedMsg) return true;
+  }
+  return false;
+}
+
+export function isMastraSubjectRequest(parsedBody, { instructionsText, cardSystemText }) {
+  if (!parsedBody || typeof parsedBody !== 'object') return false;
+  const fullInstr = String(instructionsText ?? '').trim();
+  const sysPrefix = String(cardSystemText ?? '').trim().slice(0, 64);
+
+  const matchesInstructionText = (candidate) => {
+    const txt = String(candidate ?? '');
+    if (!txt) return false;
+    if (fullInstr && txt.includes(fullInstr)) return true;
+    if (sysPrefix && txt.includes(sysPrefix)) return true;
+    return false;
+  };
+
+  if (typeof parsedBody.instructions === 'string' && matchesInstructionText(parsedBody.instructions)) {
+    return true;
+  }
+  if (Array.isArray(parsedBody.messages)) {
+    for (const m of parsedBody.messages) {
+      if (matchesInstructionText(extractTextFromMastraContent(m?.content))) {
+        return true;
+      }
+    }
+  }
+  if (Array.isArray(parsedBody.input)) {
+    for (const item of parsedBody.input) {
+      if (matchesInstructionText(extractTextFromMastraContent(item?.content ?? item))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -1132,9 +1381,7 @@ async function runVendorConversationTry({
   costTracker,
 }) {
   const conv = bench.conversationOf(script);
-  const priceKnown = bench.hasModelPrice(model);
   const cleanEmbedder = opts.embedderModel.replace(/^openai:/, '');
-  const embedPriceKnown = bench.hasModelPrice(cleanEmbedder);
 
   const ingest = {
     sessions: conv.history.haystack.length,
@@ -1150,74 +1397,97 @@ async function runVendorConversationTry({
   const record = {
     conversationId,
     driver: 'agent',
-    driverVersion: `${vendor}-persona-vendor/1`,
+    driverVersion:
+      vendor === 'mastra' ? `mastra-persona-vendor/1:${opts.mastraMode}` : `${vendor}-persona-vendor/1`,
     completed: false,
     ingest,
     turns: [],
     attempts: [],
     bookedUsd: 0,
     embeddingUsd: 0,
+    unpricedExtraCalls: 0,
     metadata: {
       vendor,
       sdkVersions,
+      ingestVendorChatUsd: 0,
     },
   };
 
   let currentTurn = 0;
-  let activeTurnReturnedModels = [];
+  let activeTurnSubjectModels = [];
   let activeTurnChatRequests = 0;
 
   const alsContext = {
     phase: 'ingest',
+    inFlight: new Set(),
+    getTurn: () => currentTurn,
     onEvent(evt) {
+      const eventTurn = typeof evt.turn === 'number' ? evt.turn : currentTurn;
+
       if (evt.kind === 'embedding') {
-        const tokensIn = evt.tokensIn ?? 0;
-        if (tokensIn > 0) {
-          const embModel = (evt.returnedModel || evt.requestedModel || cleanEmbedder).replace(/^openai:/, '');
+        const rawEmbModel = (evt.returnedModel || evt.requestedModel || '').replace(/^openai[:/]/, '');
+        const embLookupModel = rawEmbModel || cleanEmbedder;
+        const embPriceKnown = bench.hasModelPrice(embLookupModel);
+        const hasEmbTokens = typeof evt.tokensIn === 'number' && Number.isFinite(evt.tokensIn) && evt.tokensIn >= 0;
+        if (!hasEmbTokens || !embPriceKnown) {
+          record.unpricedExtraCalls += 1;
+        }
+        if (hasEmbTokens && evt.tokensIn > 0) {
           const usd = costTracker.record({
             category: 'embedding',
-            model: embModel,
-            priceAs: cleanEmbedder,
-            tokensIn,
+            model: embLookupModel,
+            tokensIn: evt.tokensIn,
             tokensOut: 0,
-            tag: `${conversationId}:turn-${currentTurn}:embed`,
+            tag: `${conversationId}:turn-${eventTurn}:embed`,
           });
           record.embeddingUsd += usd;
         }
         return;
       }
 
-      if (currentTurn === 0) {
-        ingest.extraModelRequests += 1;
-      } else {
-        activeTurnChatRequests += 1;
-        if (evt.phase === 'reader' || evt.phase === 'mastra-subject') {
-          activeTurnReturnedModels.push(evt.returnedModel ?? null);
-        }
-      }
+      const rawChatModel = (evt.returnedModel || evt.requestedModel || '').replace(/^openai[:/]/, '');
+      const chatLookupModel = rawChatModel || model;
+      const chatPriceKnown = bench.hasModelPrice(chatLookupModel);
+      const hasChatTokens =
+        typeof evt.tokensIn === 'number' &&
+        Number.isFinite(evt.tokensIn) &&
+        typeof evt.tokensOut === 'number' &&
+        Number.isFinite(evt.tokensOut);
 
-      const pricedModel = (evt.returnedModel || evt.requestedModel || model).replace(/^openai\//, '');
-      const hasTokens = evt.tokensIn !== null && evt.tokensOut !== null;
-      const usd = hasTokens
+      const usd = hasChatTokens
         ? costTracker.record({
             category: 'reader',
-            model: pricedModel,
-            priceAs: model,
+            model: chatLookupModel,
             tokensIn: evt.tokensIn,
             tokensOut: evt.tokensOut,
-            tag: `${conversationId}:turn-${currentTurn}:${evt.phase}`,
+            tag: `${conversationId}:turn-${eventTurn}:${evt.phase}`,
           })
         : 0;
 
-      const isPriced =
-        hasTokens && (bench.hasModelPrice(pricedModel) || priceKnown) && (embedPriceKnown || true);
+      const isPriced = hasChatTokens && chatPriceKnown;
+
+      if (eventTurn === 0) {
+        // Seeded-history ingestion / setup LLM calls stay out of live-turn ConversationAttempt records
+        // so live-turn bookedUsd and attempts match the P-arms' 16-turn live conversation contract.
+        ingest.extraModelRequests += 1;
+        record.metadata.ingestVendorChatUsd += usd;
+        if (!isPriced) record.unpricedExtraCalls += 1;
+        return;
+      }
+
+      if (eventTurn === currentTurn) {
+        activeTurnChatRequests += 1;
+        if (evt.isSubjectRequest) {
+          activeTurnSubjectModels.push(evt.returnedModel ?? null);
+        }
+      }
 
       record.attempts.push({
-        turn: currentTurn,
+        turn: eventTurn,
         status: evt.status ?? 200,
         ok: Boolean(evt.ok),
-        promptTokens: evt.tokensIn,
-        completionTokens: evt.tokensOut,
+        promptTokens: hasChatTokens ? evt.tokensIn : null,
+        completionTokens: hasChatTokens ? evt.tokensOut : null,
         priced: isPriced,
         usd,
       });
@@ -1339,23 +1609,35 @@ async function runVendorConversationTry({
             let capturedOutboundBody = null;
 
             const transformChatRequestBody = (parsedBody, url) => {
-              const bodyStr = JSON.stringify(parsedBody);
               // Only rewrite the character subject reply call (never Mastra's background Observer/Reflector calls).
-              if (!bodyStr.includes(card.systemText.slice(0, 40))) {
+              if (
+                !isMastraSubjectRequest(parsedBody, {
+                  instructionsText: instructions.text,
+                  cardSystemText: card.systemText,
+                })
+              ) {
                 return null;
               }
 
-              // Collect any extra Mastra memory / observational blocks injected by Agent processors.
+              // Collect any extra Mastra memory / observational blocks injected by Agent processors,
+              // excluding stored or live current-session dialogue messages.
               const extraPieces = [];
-              const inSessionTexts = new Set(inSessionMessages.map((m) => m.content));
+              const dialogueFilterOpts = {
+                instructionsText: instructions.text,
+                turnText: turn.text,
+                inSessionMessages,
+                cardName: card.name,
+              };
 
               if (Array.isArray(parsedBody.messages)) {
                 for (const m of parsedBody.messages) {
                   const txt = extractTextFromMastraContent(m?.content);
-                  if (!txt || txt === instructions.text || txt === turn.text || inSessionTexts.has(txt)) continue;
+                  if (isCurrentSessionDialogue(txt, dialogueFilterOpts)) continue;
                   if (txt.includes(instructions.text)) {
                     const rest = txt.replace(instructions.text, '').trim();
-                    if (rest) extraPieces.push(rest);
+                    if (rest && !isCurrentSessionDialogue(rest, dialogueFilterOpts)) {
+                      extraPieces.push(rest);
+                    }
                   } else {
                     extraPieces.push(txt);
                   }
@@ -1363,12 +1645,14 @@ async function runVendorConversationTry({
               } else {
                 if (typeof parsedBody.instructions === 'string' && parsedBody.instructions !== instructions.text) {
                   const rest = parsedBody.instructions.replace(instructions.text, '').trim();
-                  if (rest) extraPieces.push(rest);
+                  if (rest && !isCurrentSessionDialogue(rest, dialogueFilterOpts)) {
+                    extraPieces.push(rest);
+                  }
                 }
                 if (Array.isArray(parsedBody.input)) {
                   for (const item of parsedBody.input) {
                     const txt = extractTextFromMastraContent(item?.content ?? item);
-                    if (!txt || txt === instructions.text || txt === turn.text || inSessionTexts.has(txt)) continue;
+                    if (isCurrentSessionDialogue(txt, dialogueFilterOpts)) continue;
                     extraPieces.push(txt);
                   }
                 }
@@ -1393,7 +1677,7 @@ async function runVendorConversationTry({
               wireCanonicalJson = JSON.stringify({ messages: canonicalMessages });
               turnCandidates = {
                 source: 'storeRecall',
-                recalled: Math.min(opts.limit, Math.max(semanticExcerpts.length, assembled.recalledCount)),
+                recalled: assembled.recalledCount,
                 kept: assembled.keptCount,
                 dense: null,
                 fusedCut: null,
@@ -1430,7 +1714,7 @@ async function runVendorConversationTry({
 
             const genRes = await tap.withPhase(
               'mastra-subject',
-              { transformChatRequestBody },
+              { turn: turnNumber, transformChatRequestBody },
               () =>
                 agent.generate(turn.text, {
                   memory: { thread: activeThread.id, resource: resourceId },
@@ -1441,37 +1725,18 @@ async function runVendorConversationTry({
                 }),
             );
 
-            for (const rm of activeTurnReturnedModels) {
+            for (const rm of activeTurnSubjectModels) {
               bench.checkReturnedSnapshot(expectedSnapshot, rm, 'subject');
             }
 
-            if (!wireCanonicalJson) {
-              const fallbackAssembled = assembleMemoryBlock(semanticExcerpts, {
-                limit: opts.limit,
-                tokenBudget: effectiveBudget,
-                countTokensFn: bench.countTokens,
-              });
-              wireCanonicalJson = JSON.stringify({
-                messages: buildPersonaTurnMessages({
-                  instructionsText: instructions.text,
-                  inSessionMessages,
-                  memoryBlock: fallbackAssembled.memoryBlock,
-                  turnText: turn.text,
-                }),
-              });
-              turnCandidates = {
-                source: 'storeRecall',
-                recalled: fallbackAssembled.recalledCount,
-                kept: fallbackAssembled.keptCount,
-                dense: null,
-                fusedCut: null,
-                denseLeg: null,
-                budget: null,
-              };
+            if (!wireCanonicalJson || !turnCandidates) {
+              throw new Error('Mastra Agent.generate completed without intercepting the subject chat request');
             }
 
+            const replyText = assertNonEmptyReply(genRes?.text, 'Mastra Agent reply');
+
             return {
-              replyText: String(genRes?.text ?? '').trimEnd(),
+              replyText,
               wireBodyJson: wireCanonicalJson,
               rawKeptBody: capturedOutboundBody ?? wireCanonicalJson,
               candidates: turnCandidates,
@@ -1491,7 +1756,7 @@ async function runVendorConversationTry({
             memoryBlock: assembled.memoryBlock,
             turnText: turn.text,
           });
-          const readerRes = await tap.withPhase('reader', {}, () =>
+          const readerRes = await tap.withPhase('reader', { turn: turnNumber }, () =>
             invokeDirectPersonaReader({
               baseUrl,
               apiKey,
@@ -1660,7 +1925,7 @@ async function runVendorConversationTry({
             turnText: turn.text,
           });
 
-          const readerRes = await tap.withPhase('reader', {}, () =>
+          const readerRes = await tap.withPhase('reader', { turn: turnNumber }, () =>
             invokeDirectPersonaReader({
               baseUrl,
               apiKey,
@@ -1791,7 +2056,7 @@ async function runVendorConversationTry({
             turnText: turn.text,
           });
 
-          const readerRes = await tap.withPhase('reader', {}, () =>
+          const readerRes = await tap.withPhase('reader', { turn: turnNumber }, () =>
             invokeDirectPersonaReader({
               baseUrl,
               apiKey,
@@ -1856,7 +2121,7 @@ async function runVendorConversationTry({
         }
 
         const turnStart = Date.now();
-        activeTurnReturnedModels = [];
+        activeTurnSubjectModels = [];
         activeTurnChatRequests = 0;
         alsContext.phase = 'vendor';
 
@@ -1877,15 +2142,17 @@ async function runVendorConversationTry({
         record.turns.push(turnRecord);
 
         try {
-          const outcome = await queryAndReplyTurn({
-            turn,
-            turnNumber,
-            sessionNumber,
-            inSessionMessages,
-          });
+          const outcome = await tap.withPhase('vendor', { turn: turnNumber }, () =>
+            queryAndReplyTurn({
+              turn,
+              turnNumber,
+              sessionNumber,
+              inSessionMessages,
+            }),
+          );
 
           turnRecord.forwardedRequests = Math.max(1, activeTurnChatRequests);
-          turnRecord.returnedModels = [...activeTurnReturnedModels];
+          turnRecord.returnedModels = [...activeTurnSubjectModels];
           turnRecord.wireMemory = await bench.wireMemoryOf(outcome.wireBodyJson);
           turnRecord.candidates = outcome.candidates;
           turnRecord.memoryWrites.written = outcome.memoryWritten;
@@ -1895,7 +2162,7 @@ async function runVendorConversationTry({
             turnRecord.keptRequests = [
               {
                 body: outcome.rawKeptBody,
-                responseModel: activeTurnReturnedModels[activeTurnReturnedModels.length - 1] ?? null,
+                responseModel: activeTurnSubjectModels[activeTurnSubjectModels.length - 1] ?? null,
               },
             ];
           }
@@ -1906,7 +2173,7 @@ async function runVendorConversationTry({
           );
         } catch (turnErr) {
           turnRecord.forwardedRequests = activeTurnChatRequests;
-          turnRecord.returnedModels = [...activeTurnReturnedModels];
+          turnRecord.returnedModels = [...activeTurnSubjectModels];
           const fault = bench.setupFaultOf(turnErr);
           if (fault) throw fault;
           turnRecord.error = turnErr instanceof Error ? turnErr.message : String(turnErr);
@@ -1917,6 +2184,7 @@ async function runVendorConversationTry({
         }
       }
 
+      await tap.drainStore(alsContext);
       record.completed = true;
       return record;
     } catch (err) {
@@ -1928,6 +2196,7 @@ async function runVendorConversationTry({
       }
       return record;
     } finally {
+      await tap.drainStore(alsContext);
       try {
         await cleanupFn();
       } catch (teardownErr) {
@@ -2020,7 +2289,8 @@ async function main() {
   }
 
   const header = bench.personaRunHeader(pack, packSha, request);
-  header.pins.driverVersion = `${opts.vendor}-persona-vendor/1`;
+  header.pins.driverVersion =
+    opts.vendor === 'mastra' ? `mastra-persona-vendor/1:${opts.mastraMode}` : `${opts.vendor}-persona-vendor/1`;
   const fileName = bench.personaRunFileName(header);
   const outPath = path.join(opts.out, fileName);
 
@@ -2031,38 +2301,6 @@ async function main() {
   const folderProblem = await bench.outputFolderProblem(opts.out);
   if (folderProblem) {
     refuse(folderProblem);
-    return;
-  }
-
-  // Load isolated vendor SDK packages before reserving the lock or starting paid runs
-  const vendorLoader = createVendorLoader(REPO_ROOT, opts.vendor);
-  let sdkVersions = {};
-  let vendorRuntime = null;
-  const model = opts.readerSnapshot ?? opts.reader;
-  const expectedSnapshot = bench.pinnedSnapshot(model, opts.readerSnapshot);
-  const effectiveBudget = opts.p1Budget ?? opts.budget;
-
-  try {
-    if (opts.vendor === 'mastra') {
-      sdkVersions = vendorLoader.readVersions(['@mastra/core', '@mastra/memory', '@mastra/libsql', 'openai']);
-      vendorRuntime = await resolveMastraExecutionMode({
-        mastraMode: opts.mastraMode,
-        mastraLoader: vendorLoader,
-        model,
-        embedderModel: opts.embedderModel,
-        limit: opts.limit,
-        bench,
-      });
-    } else if (opts.vendor === 'elizaos') {
-      sdkVersions = vendorLoader.readVersions(['@elizaos/core', 'openai']);
-      vendorRuntime = await vendorLoader.importModule('@elizaos/core');
-    } else if (opts.vendor === 'mem0') {
-      sdkVersions = vendorLoader.readVersions(['mem0ai', 'openai']);
-      vendorRuntime = await vendorLoader.importModule('mem0ai/oss');
-    }
-  } catch (err) {
-    const fault = bench.setupFaultOf(err);
-    refuse(fault ? fault.message : err instanceof Error ? err.message : String(err));
     return;
   }
 
@@ -2087,10 +2325,123 @@ async function main() {
       return;
     }
 
+    const costTracker = new bench.CostTracker();
+    const vendorLoader = createVendorLoader(REPO_ROOT, opts.vendor);
+    let sdkVersions = {};
+    let vendorRuntime = null;
+    const model = opts.readerSnapshot ?? opts.reader;
+    const expectedSnapshot = bench.pinnedSnapshot(model, opts.readerSnapshot);
+    const effectiveBudget = opts.p1Budget ?? opts.budget;
+    const cleanEmbedder = opts.embedderModel.replace(/^openai:/, '');
+    let preflightUsd = 0;
+    let preflightUnpricedCalls = 0;
+
+    const preflightContext = {
+      phase: 'preflight',
+      turn: 0,
+      inFlight: new Set(),
+      onEvent(evt) {
+        if (evt.kind === 'embedding') {
+          const embLookup = (evt.returnedModel || evt.requestedModel || '').replace(/^openai[:/]/, '') || cleanEmbedder;
+          const hasTokens = typeof evt.tokensIn === 'number' && Number.isFinite(evt.tokensIn) && evt.tokensIn >= 0;
+          if (!hasTokens || !bench.hasModelPrice(embLookup)) {
+            preflightUnpricedCalls += 1;
+          }
+          if (hasTokens && evt.tokensIn > 0) {
+            preflightUsd += costTracker.record({
+              category: 'embedding',
+              model: embLookup,
+              tokensIn: evt.tokensIn,
+              tokensOut: 0,
+              tag: 'preflight:embed',
+            });
+          }
+          return;
+        }
+        const chatLookup = (evt.returnedModel || evt.requestedModel || '').replace(/^openai[:/]/, '') || model;
+        const hasTokens =
+          typeof evt.tokensIn === 'number' &&
+          Number.isFinite(evt.tokensIn) &&
+          typeof evt.tokensOut === 'number' &&
+          Number.isFinite(evt.tokensOut);
+        if (!hasTokens || !bench.hasModelPrice(chatLookup)) {
+          preflightUnpricedCalls += 1;
+        }
+        if (hasTokens) {
+          preflightUsd += costTracker.record({
+            category: 'reader',
+            model: chatLookup,
+            tokensIn: evt.tokensIn,
+            tokensOut: evt.tokensOut,
+            tag: 'preflight:chat',
+          });
+        }
+      },
+    };
+
+    try {
+      await tap.runWithContext(preflightContext, async () => {
+        if (opts.vendor === 'mastra') {
+          sdkVersions = vendorLoader.readVersions(['@mastra/core', '@mastra/memory', '@mastra/libsql', 'openai']);
+          vendorRuntime = await resolveMastraExecutionMode({
+            mastraMode: opts.mastraMode,
+            mastraLoader: vendorLoader,
+            model,
+            embedderModel: opts.embedderModel,
+            limit: opts.limit,
+            bench,
+          });
+        } else if (opts.vendor === 'elizaos') {
+          sdkVersions = vendorLoader.readVersions(['@elizaos/core', 'openai']);
+          vendorRuntime = await vendorLoader.importModule('@elizaos/core');
+        } else if (opts.vendor === 'mem0') {
+          sdkVersions = vendorLoader.readVersions(['mem0ai', 'openai']);
+          vendorRuntime = await vendorLoader.importModule('mem0ai/oss');
+        }
+      });
+      await tap.drainStore(preflightContext);
+    } catch (err) {
+      await tap.drainStore(preflightContext);
+      const fault = bench.setupFaultOf(err);
+      if (costTracker.totals.totalUsd > 0) {
+        // Paid preflight calls occurred before failure: persist the stopped run artifact so spend is never lost.
+        const failedFile = {
+          version: bench.PERSONA_RUN_VERSION,
+          ...header,
+          instructions: {},
+          conversations: [],
+          costs: {
+            readerUsd: costTracker.totals.readerUsd,
+            embeddingUsd: costTracker.totals.embeddingUsd,
+            totalUsd: costTracker.totals.totalUsd,
+            attempts: 0,
+            unpricedAttempts: preflightUnpricedCalls,
+          },
+          stopped: {
+            reason: 'setup-fault',
+            atUsd: costTracker.totals.totalUsd,
+            in: 'preflight',
+            message: fault ? fault.message : err instanceof Error ? err.message : String(err),
+          },
+        };
+        await bench.publishRunFile(outPath, failedFile, pack);
+      }
+      refuse(fault ? fault.message : err instanceof Error ? err.message : String(err));
+      return;
+    }
+
+    if (opts.vendor === 'mastra' && vendorRuntime?.resolvedMode) {
+      header.config.flags = {
+        ...header.config.flags,
+        requestedVendorMode: opts.mastraMode,
+        resolvedVendorMode: vendorRuntime.resolvedMode,
+        ...(preflightUsd > 0 ? { preflightUsd } : {}),
+      };
+    }
+
     const wantedSet = new Set(selectedScriptIds);
     const scripts = pack.scripts.filter((s) => wantedSet.has(s.id));
     const cardsById = new Map(pack.cards.map((c) => [c.id, c]));
-    const costTracker = new bench.CostTracker();
     const runNonce = randomUUID().replace(/-/g, '').slice(0, 12);
 
     const file = {
@@ -2206,6 +2557,7 @@ async function main() {
     });
 
     await Promise.all(workers);
+    await tap.flush();
 
     file.conversations = conversationSlots.filter(Boolean);
     if (stopSignal) {
@@ -2213,9 +2565,13 @@ async function main() {
     }
 
     let totalAttempts = 0;
-    let unpricedAttempts = 0;
+    let unpricedAttempts = preflightUnpricedCalls;
     for (const conv of file.conversations) {
       for (const t of conv.tries) {
+        unpricedAttempts += t.unpricedExtraCalls ?? 0;
+        if ('unpricedExtraCalls' in t) {
+          delete t.unpricedExtraCalls;
+        }
         for (const a of t.attempts) {
           totalAttempts += 1;
           if (!a.priced) unpricedAttempts += 1;

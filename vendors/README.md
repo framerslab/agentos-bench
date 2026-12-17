@@ -37,9 +37,9 @@ export OPENAI_API_KEY=sk-...
 pnpm bench run longmemeval-s \
   --memory full-cognitive \
   --replay ingest \
-  --reader gpt-6.2-sol \
+  --reader gpt-6.3-astra \
   --embedder-model text-embedding-3-small \
-  --judge-model gpt-6.2-sol \
+  --judge-model gpt-6.3-astra \
   --case-ids data/longmemeval/ids.json
 
 # 2. Mem0 (OSS local mode; set MEM0_API_KEY for managed Cloud)

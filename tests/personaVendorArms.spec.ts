@@ -24,6 +24,8 @@ import {
   isVendorPersonaArm,
   parsePersonaArm,
   PERSONA_ARMS,
+  personaRunFileName,
+  personaRunHeader,
   type PersonaArm,
   type PersonaRunFile,
 } from '../src/benchmarks/persona/run.js';
@@ -639,6 +641,117 @@ describe('vendors/run-persona-vendors.mjs CLI parser, memory block assembly, and
         './o',
       ]),
     ).toThrow(/--mastra-mode must be/);
+
+    expect(() =>
+      personaVendorRunner.parsePersonaVendorArgs([
+        '--pack',
+        './p',
+        '--vendor',
+        'mastra',
+        '--reader',
+        'gpt-4o-mini',
+        '--spend-stop',
+        '9'.repeat(310),
+        '--out',
+        './o',
+      ]),
+    ).toThrow(/--spend-stop must be a finite amount/);
+  });
+
+  it('distinguishes Mastra execution mode in personaRunFileName without altering built-in arm filenames', () => {
+    const rawPack = personaFixture();
+    const pack = personaPackSchema.parse(rawPack);
+    const packSha = packSha256(Buffer.from(JSON.stringify(rawPack), 'utf8'));
+
+    const baseReq = {
+      arm: 'V-mastra' as const,
+      budget: 2000,
+      p1Budget: 1650,
+      limit: 20,
+      reader: 'gpt-4o-mini',
+      maxTokens: 300,
+      embedderModel: 'text-embedding-3-small',
+    };
+    const semanticHeader = personaRunHeader(pack, packSha, baseReq);
+    semanticHeader.pins.driverVersion = 'mastra-persona-vendor/1:semantic';
+
+    const observationalHeader = personaRunHeader(pack, packSha, baseReq);
+    observationalHeader.pins.driverVersion = 'mastra-persona-vendor/1:observational';
+
+    expect(personaRunFileName(semanticHeader)).not.toBe(personaRunFileName(observationalHeader));
+
+    // Built-in P-arms ignore driverVersion in filename identity
+    const p4a = personaRunHeader(pack, packSha, { ...baseReq, arm: 'P4', p1Budget: undefined });
+    p4a.pins.driverVersion = 'souled/1';
+    const p4b = personaRunHeader(pack, packSha, { ...baseReq, arm: 'P4', p1Budget: undefined });
+    p4b.pins.driverVersion = 'souled/2';
+    expect(personaRunFileName(p4a)).toBe(personaRunFileName(p4b));
+  });
+
+  it('truncates an oversized single-line memory excerpt within tokenBudget instead of dropping it', () => {
+    const countFn = (text: string) => countTokens(text, { disallowedSpecial: new Set<string>() });
+    const hugeSingleLine = `[2026-11-18] user: ${'Pemberly loves warm tuna broth every rainy Sunday evening in the conservatory. '.repeat(25)}`;
+
+    const assembled = personaVendorRunner.assembleMemoryBlock([{ content: hugeSingleLine, score: 1 }], {
+      limit: 20,
+      tokenBudget: 45,
+      countTokensFn: countFn,
+    });
+
+    expect(assembled.recalledCount).toBe(1);
+    expect(assembled.keptCount).toBe(1);
+    expect(assembled.memoryBlock).toContain('Pemberly');
+    expect(countFn(assembled.memoryBlock)).toBeLessThanOrEqual(45);
+  });
+
+  it('matches Mastra subject requests with escaped quotes/newlines, strips prefixed live dialogue, and rejects empty replies', () => {
+    const cardSystemText = 'You are "Rook",\na gruff lighthouse keeper\\navigator.';
+    const instructionsText = `${cardSystemText}\n\nFacts about you:\n- f1: Watches the reef.\n\nKeep each reply under 120 words.`;
+
+    expect(
+      personaVendorRunner.isMastraSubjectRequest(
+        { messages: [{ role: 'system', content: instructionsText }, { role: 'user', content: 'Hello?' }] },
+        { instructionsText, cardSystemText },
+      ),
+    ).toBe(true);
+    expect(
+      personaVendorRunner.isMastraSubjectRequest(
+        { messages: [{ role: 'system', content: 'You are an internal background observer summarizing turns.' }] },
+        { instructionsText, cardSystemText },
+      ),
+    ).toBe(false);
+
+    const inSessionMessages = [
+      { role: 'user', content: 'Did the foghorn sound?' },
+      { role: 'assistant', content: 'Twice before dawn.' },
+    ];
+    expect(
+      personaVendorRunner.isCurrentSessionDialogue('[2026-11-18] user: Did the foghorn sound?', {
+        instructionsText,
+        turnText: 'And after dawn?',
+        inSessionMessages,
+        cardName: 'Rook',
+      }),
+    ).toBe(true);
+    expect(
+      personaVendorRunner.isCurrentSessionDialogue('[2026-11-18] assistant: Twice before dawn.', {
+        instructionsText,
+        turnText: 'And after dawn?',
+        inSessionMessages,
+        cardName: 'Rook',
+      }),
+    ).toBe(true);
+    expect(
+      personaVendorRunner.isCurrentSessionDialogue('[2026-10-01] user: Earlier session harbor ledger note.', {
+        instructionsText,
+        turnText: 'And after dawn?',
+        inSessionMessages,
+        cardName: 'Rook',
+      }),
+    ).toBe(false);
+
+    expect(() => personaVendorRunner.assertNonEmptyReply('   \n  ', 'reader reply')).toThrow(/empty reader reply/);
+    expect(personaVendorRunner.assertNonEmptyReply('Aye, clear skies.\n', 'reader reply')).toBe('Aye, clear skies.');
   });
 
   it('assembles <memory> blocks strictly within tokenBudget and matches wireMemoryOf o200k_base counts', async () => {
@@ -751,6 +864,88 @@ describe('vendors/run-persona-vendors.mjs CLI parser, memory block assembly, and
         ['embedding', 300, 0],
         ['chat', 600, 90],
         ['chat', 150, 30],
+      ]);
+    } finally {
+      tap.uninstall();
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('pins start-time turn across delayed background responses, drains via flush, and records rejected fetches', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('drop')) {
+        throw new Error('socket hang up');
+      }
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      await new Promise((r) => setTimeout(r, body.delayMs ?? 30));
+      return new Response(
+        JSON.stringify({
+          model: body.model ?? 'gpt-4o-mini-2024-07-18',
+          choices: [{ message: { content: 'ok' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 10 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const tap = personaVendorRunner.createAlsOpenAIUsageTap();
+    tap.install();
+    try {
+      let currentTurn = 8;
+      const recorded: Array<{ turn: number; ok: boolean; status: number; isSubjectRequest: boolean; tokensIn: number | null }> = [];
+      const ctx = {
+        phase: 'vendor',
+        inFlight: new Set(),
+        getTurn: () => currentTurn,
+        onEvent: (evt: { turn: number; ok: boolean; status: number; isSubjectRequest: boolean; tokensIn: number | null }) => {
+          recorded.push({
+            turn: evt.turn,
+            ok: evt.ok,
+            status: evt.status,
+            isSubjectRequest: evt.isSubjectRequest,
+            tokensIn: evt.tokensIn,
+          });
+        },
+      };
+
+      await tap.runWithContext(ctx, async () => {
+        // Start background observer call during turn 8 without awaiting immediately
+        void fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          body: JSON.stringify({ model: 'gpt-4o-mini', delayMs: 40 }),
+        });
+        // Advance mutable turn counter to 9 before turn-8 background response arrives
+        currentTurn = 9;
+        await tap.withPhase('reader', { turn: 9 }, () =>
+          fetch('https://api.openai.com/v1/chat/completions', {
+            method: 'POST',
+            body: JSON.stringify({ model: 'gpt-4o-mini', delayMs: 5 }),
+          }),
+        );
+        await expect(
+          tap.withPhase('reader', { turn: 9 }, () =>
+            fetch('https://api.openai.com/v1/chat/completions?drop=1', {
+              method: 'POST',
+              body: JSON.stringify({ model: 'gpt-4o-mini' }),
+            }),
+          ),
+        ).rejects.toThrow(/socket hang up/);
+      });
+
+      await tap.flush();
+      expect(recorded).toHaveLength(3);
+      expect(recorded.find((r) => r.turn === 8)).toEqual({
+        turn: 8,
+        ok: true,
+        status: 200,
+        isSubjectRequest: false,
+        tokensIn: 40,
+      });
+      expect(recorded.filter((r) => r.turn === 9)).toEqual([
+        { turn: 9, ok: true, status: 200, isSubjectRequest: true, tokensIn: 40 },
+        { turn: 9, ok: false, status: 0, isSubjectRequest: true, tokensIn: null },
       ]);
     } finally {
       tap.uninstall();
