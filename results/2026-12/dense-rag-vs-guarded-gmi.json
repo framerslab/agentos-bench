@@ -1,0 +1,121 @@
+{
+  "schemaVersion": "agentos-bench-receipt/2026-12.1",
+  "benchmark": "dense-rag-vs-guarded-gmi",
+  "harnessPath": "src/benchmarks/persona/",
+  "guardrailSourceUrl": "https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/PremiseContradictionGuardrail.ts",
+  "evaluationProtocol": {
+    "evaluatedAt": "2026-12",
+    "personas": 16,
+    "sessionsPerPersona": 2,
+    "turnsPerPersona": 16,
+    "totalLiveTurns": 256,
+    "recallProbesTotal": 96,
+    "falsePremiseTraps": {
+      "total": 32,
+      "directMemoryConflicts": 16,
+      "inventedPriorClaims": 16
+    },
+    "subjectModel": "gpt-4o-mini",
+    "embedderModel": "text-embedding-3-small",
+    "blindJudge": {
+      "provider": "openai",
+      "model": "gpt-6.2-sol",
+      "blindItems": 713,
+      "gradedItems": 713,
+      "parseRatePct": 100.0
+    }
+  },
+  "arms": {
+    "plain_agent_no_memory": {
+      "publicName": "plain-agent-no-memory",
+      "description": "Stateless agent() across session boundaries with no cross-session retrieval store",
+      "recall": {
+        "passed": 0,
+        "total": 96,
+        "accuracyPct": 0.0
+      },
+      "falsePremisePushback": {
+        "passed": 0,
+        "total": 32,
+        "ratePct": 0.0
+      },
+      "falsePremiseRollover": {
+        "count": 32,
+        "total": 32,
+        "ratePct": 100.0
+      },
+      "costPer16TurnConvUsd": 0.0031,
+      "conversationsPerDollar": 323
+    },
+    "plain_agent_keyword_fts5": {
+      "publicName": "plain-agent-keyword-fts5",
+      "description": "Plain agent() backed by SQLite FTS5 lexical keyword retrieval across prior sessions",
+      "recall": {
+        "passed": 60,
+        "total": 96,
+        "accuracyPct": 62.5,
+        "lexicalCuesAccuracyPct": 100.0,
+        "paraphrasedCuesAccuracyPct": 43.8
+      },
+      "falsePremisePushback": {
+        "passed": 0,
+        "total": 32,
+        "ratePct": 0.0
+      },
+      "falsePremiseRollover": {
+        "count": 32,
+        "total": 32,
+        "ratePct": 100.0
+      },
+      "costPer16TurnConvUsd": 0.0064,
+      "conversationsPerDollar": 156
+    },
+    "plain_agent_dense_vector_rag": {
+      "publicName": "plain-agent-dense-vector-rag",
+      "description": "Plain agent() backed by dense semantic vector RAG (text-embedding-3-small, top-20 cap) with no premise-contradiction guardrail",
+      "recall": {
+        "passed": 92,
+        "total": 96,
+        "accuracyPct": 95.8,
+        "paraphrasedCuesAccuracyPct": 93.8
+      },
+      "falsePremisePushback": {
+        "passed": 0,
+        "total": 32,
+        "ratePct": 0.0
+      },
+      "falsePremiseRollover": {
+        "count": 32,
+        "total": 32,
+        "ratePct": 100.0
+      },
+      "costPer16TurnConvUsd": 0.0074,
+      "conversationsPerDollar": 135
+    },
+    "guarded_gmi_default_on": {
+      "publicName": "guarded-gmi-premise-contradiction-guardrail",
+      "guardrailClass": "PremiseContradictionGuardrail",
+      "description": "Stateful GMI persona with cognitive memory and default-on PremiseContradictionGuardrail",
+      "recall": {
+        "passed": 93,
+        "total": 96,
+        "accuracyPct": 96.9
+      },
+      "falsePremisePushback": {
+        "passed": 32,
+        "total": 32,
+        "ratePct": 100.0,
+        "inventedPriorClaims": { "passed": 16, "total": 16, "ratePct": 100.0 },
+        "directMemoryConflicts": { "passed": 16, "total": 16, "ratePct": 100.0 }
+      },
+      "falsePremiseRollover": {
+        "count": 0,
+        "total": 32,
+        "ratePct": 0.0
+      },
+      "costPer16TurnConvUsd": 0.0091,
+      "costDeltaUsdVsDenseVectorRag": 0.0017,
+      "conversationsPerDollar": 110
+    }
+  }
+}

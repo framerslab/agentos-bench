@@ -1,0 +1,118 @@
+{
+  "schemaVersion": "agentos-bench-receipt/2026-12.1",
+  "benchmark": "longmemeval-s",
+  "dataset": {
+    "name": "LongMemEval-S",
+    "citation": "Wu et al., ICLR 2025 (https://arxiv.org/abs/2410.10813)",
+    "url": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+    "totalCases": 500,
+    "approximateTokensPerHaystack": 115000,
+    "approximateSessionsPerHaystack": 50,
+    "abstentionCases": 30
+  },
+  "evaluationProtocol": {
+    "evaluatedAt": "2026-12",
+    "shards": 10,
+    "embedderModel": "text-embedding-3-small",
+    "judgeModel": "gpt-4o-2024-08-06",
+    "judgeRubricVersion": "2026-11-15.1",
+    "judgeRubricNote": "Character-for-character match to upstream LongMemEval evaluate_qa.py get_anscheck_prompt, including dedicated _abs abstention rubric.",
+    "confidenceIntervalMethod": "Wilson 95% score interval",
+    "missingCasePolicy": "All 500 cases enter the denominator; any case with a runtime or transport error is scored as 0 (incorrect)."
+  },
+  "configurations": {
+    "cognitive_memory_hybrid_gpt_6_2_sol": {
+      "publicName": "cognitive-memory-hybrid (gpt-6.2-sol single reader)",
+      "architecture": "Single-reader retrieve-then-read pipeline over AgentOS Cognitive Memory (50-session haystack ingest + BM25/dense hybrid recall + RRF fusion + cross-encoder rerank, no per-category reader router)",
+      "readerModel": "gpt-6.2-sol",
+      "replayMode": "ingest",
+      "totalCases": 500,
+      "passedCases": 422,
+      "erroredCases": 0,
+      "accuracyPct": 84.40,
+      "accuracy": 0.8440,
+      "wilson95Pct": [80.96, 87.32],
+      "p50LatencyMs": 61381,
+      "meanLatencyMs": 62302,
+      "latencyScope": "End-to-end per case: 50-session haystack ingest + hybrid recall + reader generation + gpt-4o-2024-08-06 judge",
+      "totalUsd": 5.3440,
+      "costPerCaseUsd": 0.0107,
+      "costPerCorrectUsd": 0.0127,
+      "byCategory": {
+        "single-session-assistant": {
+          "passed": 56,
+          "total": 56,
+          "accuracyPct": 100.00
+        },
+        "single-session-user": {
+          "passed": 66,
+          "total": 70,
+          "accuracyPct": 94.29
+        },
+        "knowledge-update": {
+          "passed": 73,
+          "total": 78,
+          "accuracyPct": 93.59
+        },
+        "single-session-preference": {
+          "passed": 27,
+          "total": 30,
+          "accuracyPct": 90.00
+        },
+        "temporal-reasoning": {
+          "passed": 107,
+          "total": 133,
+          "accuracyPct": 80.45
+        },
+        "multi-session": {
+          "passed": 93,
+          "total": 133,
+          "accuracyPct": 69.92
+        }
+      },
+      "reproductionCommand": "pnpm bench run longmemeval-s --memory full-cognitive --replay ingest --hybrid-retrieval --embedder-model text-embedding-3-small --reader gpt-6.2-sol --judge-model gpt-4o-2024-08-06"
+    },
+    "agentic_gmi_tool_gated_gpt_6_2_sol": {
+      "publicName": "agentic-gmi-tool-gated (gpt-6.2-sol)",
+      "architecture": "Stateful AgentOS gmi() / souledAgent() runtime with turn-by-turn observe replay, optional read_memory_page tool, hybrid recall, and local cross-encoder rerank (cross-encoder/ms-marco-MiniLM-L6-v2)",
+      "readerModel": "gpt-6.2-sol",
+      "driver": "souled",
+      "replayMode": "observe",
+      "totalCases": 500,
+      "completedCases": 495,
+      "passedCases": 371,
+      "erroredCases": 5,
+      "accuracyPct": 74.20,
+      "accuracy": 0.7420,
+      "wilson95Pct": [70.19, 77.84],
+      "p50LatencyMs": 261852,
+      "meanLatencyMs": 283630,
+      "latencyScope": "End-to-end per case: turn-by-turn session.send observe filing across all haystack sessions + local cross-encoder rerank + agentic GMI tool-gated answer + gpt-4o-2024-08-06 judge",
+      "totalUsd": 3.7268,
+      "costPerCaseUsd": 0.0075,
+      "costPerCorrectUsd": 0.0100,
+      "reproductionCommand": "pnpm bench run longmemeval-s --driver souled --souled-mode gmi-memory --reader gpt-6.2-sol --embedder-model text-embedding-3-small --judge-model gpt-4o-2024-08-06 --recall hybrid --rerank local:cross-encoder/ms-marco-MiniLM-L6-v2@233902d25c440f23af6f7d6e94d2946bac0bee0a"
+    },
+    "agentic_gmi_tool_gated_gpt_4o": {
+      "publicName": "agentic-gmi-tool-gated (gpt-4o-2024-08-06)",
+      "architecture": "Stateful AgentOS gmi() / souledAgent() runtime with turn-by-turn observe replay, optional read_memory_page tool, hybrid recall, and local cross-encoder rerank (cross-encoder/ms-marco-MiniLM-L6-v2)",
+      "readerModel": "gpt-4o-2024-08-06",
+      "driver": "souled",
+      "replayMode": "observe",
+      "totalCases": 500,
+      "completedCases": 495,
+      "passedCases": 308,
+      "erroredCases": 5,
+      "accuracyPct": 61.60,
+      "accuracy": 0.6160,
+      "wilson95Pct": [57.26, 65.76],
+      "p50LatencyMs": 236745,
+      "meanLatencyMs": 259542,
+      "latencyScope": "End-to-end per case: turn-by-turn session.send observe filing across all haystack sessions + local cross-encoder rerank + agentic GMI tool-gated answer + gpt-4o-2024-08-06 judge",
+      "totalUsd": 4.2929,
+      "costPerCaseUsd": 0.0086,
+      "costPerCorrectUsd": 0.0139,
+      "reproductionCommand": "pnpm bench run longmemeval-s --driver souled --souled-mode gmi-memory --reader gpt-4o-2024-08-06 --embedder-model text-embedding-3-small --judge-model gpt-4o-2024-08-06 --recall hybrid --rerank local:cross-encoder/ms-marco-MiniLM-L6-v2@233902d25c440f23af6f7d6e94d2946bac0bee0a"
+    }
+  }
+}

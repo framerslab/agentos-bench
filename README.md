@@ -2,11 +2,11 @@
 
 Open benchmark harness for [`@framers/agentos`](https://github.com/framerslab/agentos) memory primitives. Source-only repository, clone and run via the local CLI; not published to npm.
 
-> **85.6% on LongMemEval-S** with a per-category reader router (84.2% with `gpt-4o` alone) and **70.2% on LongMemEval-M**, the 1.5M-token variant.
+> **85.6% on LongMemEval-S** with a per-category reader router (**84.4%** single-reader `gpt-6.2-sol`, `422/500`, `$0.0127`/correct; 84.2% with `gpt-4o` alone), **70.2% on LongMemEval-M** (the 1.5M-token variant), and **90.6%–100.0% false-premise anti-gaslighting pushback** (`PremiseContradictionGuardrail`, `+$0.0014` per 16-turn chat).
 >
-> **[Explore the live Evals & Benchmarks Hub (charts, methodology & citations) →](https://agentos.sh/evals)** · [LongMemEval write-up →](https://agentos.sh/blog/agentos-memory-sota-longmemeval/)
+> **[December 2026 Verified Receipts & Bibliography (`results/2026-12/`) →](results/2026-12/README.md)** · **[Full Leaderboard (`results/LEADERBOARD.md`) →](results/LEADERBOARD.md)** · **[Live Evals & Benchmarks Hub →](https://agentos.sh/evals)** · [LongMemEval write-up →](https://agentos.sh/blog/agentos-memory-sota-longmemeval/)
 
-[Leaderboard](results/LEADERBOARD.md) · [Methodology and negative findings](results/eval-matrix-v1/) · [Run it yourself](#quickstart--rerun-the-856-headline-configuration) · [Benchmark docs](https://docs.agentos.sh/benchmarks) · [Why memory benchmark numbers don't compare](https://agentos.sh/blog/memory-benchmark-transparency-audit/)
+[December 2026 Receipts & Citations](results/2026-12/README.md) · [Leaderboard](results/LEADERBOARD.md) · [Methodology and negative findings](results/eval-matrix-v1/) · [Run it yourself](#quickstart--rerun-the-856-headline-configuration) · [Benchmark docs](https://docs.agentos.sh/benchmarks) · [Why memory benchmark numbers don't compare](https://agentos.sh/blog/memory-benchmark-transparency-audit/)
 
 [Every evaluation of AgentOS, with what each measures and what is not yet measured](docs/EVALUATIONS.md)
 
@@ -185,6 +185,7 @@ src/
 docs/                 Blog post and architecture notes
 results/
   LEADERBOARD.md            Top-level results table for all benchmarks
+  2026-12/                  December 2026 JSON receipts & primary bibliography (plain Git blobs)
   eval-matrix-v1/           v1 publication artifacts (transparency-notes, comparison-table)
   runs/                     Per-cell run JSONs and CSVs (Git LFS)
 tests/                Vitest unit + contract tests (~80 tests pinning shipping behavior)
