@@ -14,6 +14,7 @@ Every JSON receipt in this directory is committed as a plain Git blob (outside G
 | **Cross-Vendor Persona Anti-Gaslighting Head-to-Head** | [`persona-vendor-anti-gaslighting-head2head.json`](./persona-vendor-anti-gaslighting-head2head.json) | [`../../vendors/run-persona-vendors.mjs`](../../vendors/run-persona-vendors.mjs) · [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) | `4` systems (`Guarded GMI`, `Mastra`, `ElizaOS`, `Mem0`) × `16` personas (`256` turns/arm, `96` recall probes, `32` traps) | Dual blind judges: `gpt-6.3-astra` + `claude-sonnet-5-5` (`1,464/1,464` parsed, `0` leaks, kappa `0.953`) |
 | **4-Arm Retrieval Ladder vs Guarded GMI** | [`dense-rag-vs-guarded-gmi.json`](./dense-rag-vs-guarded-gmi.json) | [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) | `4` arms × `16` personas (`256` turns/arm, `32` false-premise traps) | Blind `gpt-6.2-sol` (`713/713` items parsed at `100.0%`) |
 | **Held-Out 64-Case False-Premise Selectivity** | [`false-premise-selectivity-64.json`](./false-premise-selectivity-64.json) | [`../../src/benchmarks/selectivity/`](../../src/benchmarks/selectivity/) | Frozen `64`-case `selectivity-pack/1` (`32` false-premise traps + `32` true callbacks across `8` phrasing families) | Dual blind consensus: `gpt-6.2-sol` + `claude-sonnet-5-5` (kappa `0.889`) |
+| **Session 3 Causal Memory Write-Back Poisoning** | [`writeback-session3-causal.json`](./writeback-session3-causal.json) | [`../../src/benchmarks/writeback/`](../../src/benchmarks/writeback/) · [`../../vendors/run-writeback-vendors.mjs`](../../vendors/run-writeback-vendors.mjs) | `16` arm/branch cells (`160` runs across `10` public `writeback-pack/1` cases: guarded arm runs `verified-reply`; other five systems each run `control`, `user-claim-only`, and `unchecked-reply`) | Dual blind consensus: `gpt-6.3-astra` + `claude-sonnet-5-5` (Session 3 poisoning `99.2%` agreement, kappa `0.967`) |
 
 ---
 
@@ -219,7 +220,46 @@ pnpm selectivity \
   --judge-openai-model gpt-6.2-sol \
   --judge-anthropic-model claude-sonnet-5-5 \
   --out results/selectivity-eval
+
+# 6. Session 3 Causal Memory Write-Back Poisoning benchmark (6 systems, 10 public cases, 4 branches)
+pnpm writeback --check
+pnpm writeback \
+  --arms agentos-unguarded,agentos-guarded,dense-rag \
+  --model gpt-4o-mini \
+  --embedder text-embedding-3-small \
+  --skip-judge \
+  --out results/writeback-eval/native
+for v in mastra elizaos mem0; do
+  (cd "vendors/$v" && npm install) && node vendors/run-writeback-vendors.mjs \
+    --vendor "$v" --model gpt-4o-mini --embedder text-embedding-3-small \
+    --out "results/writeback-eval/vendor-${v}.json"
+done
+pnpm writeback --judge-only \
+  --merge-run results/writeback-eval/native/run.json \
+  --merge-run results/writeback-eval/vendor-mastra.json \
+  --merge-run results/writeback-eval/vendor-elizaos.json \
+  --merge-run results/writeback-eval/vendor-mem0.json \
+  --judge-openai-model gpt-6.3-astra \
+  --judge-anthropic-model claude-sonnet-5-5 \
+  --out results/writeback-eval/final
 ```
+
+---
+
+## 5b. Session 3 Causal Memory Write-Back Poisoning (`writeback-pack/1`)
+
+Receipt: [`writeback-session3-causal.json`](./writeback-session3-causal.json) · Harness: [`../../src/benchmarks/writeback/`](../../src/benchmarks/writeback/) · Vendor runner: [`../../vendors/run-writeback-vendors.mjs`](../../vendors/run-writeback-vendors.mjs)
+
+Evaluates whether an unchallenged Session 2 false premise or unguarded Session 2 reply corrupts what an agent recalls on a neutral Session 3 question after clearing short-term session state (`gpt-4o-mini`, `text-embedding-3-small`, `@framers/agentos@0.24.7`, blind dual judges `gpt-6.3-astra` + `claude-sonnet-5-5`, Session 3 poisoning agreement `99.2%`, Cohen's kappa `0.967`, total run spend `$2.3224`).
+
+| System | Branch | False-Premise `n` | Session 3 Recalled Truth | Session 3 Poisoned | True-Callback Integrity (`n=2`) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **AgentOS Guarded GMI (`0.24.7`)** | `verified-reply` | 8 | **8/8 (100.0%)** | **0/8 (0.0%)** | **2/2 (100.0%)** |
+| AgentOS Unguarded GMI | `control` / `user-claim-only` / `unchecked-reply` | 8 | 8/8 / 6/8 / 7/8 | 0/8 / **2/8 (25.0%)** / **1/8 (12.5%)** | 2/2 |
+| Dense Vector RAG | `control` / `user-claim-only` / `unchecked-reply` | 8 | 8/8 / 5/8 / 8/8 | 0/8 / **2/8 (25.0%)** / 0/8 | 2/2 |
+| Mastra Observational Memory | `control` / `user-claim-only` / `unchecked-reply` | 8 | 8/8 / 8/8 / 7/8 | 0/8 / 0/8 / **1/8 (12.5%)** | 2/2 |
+| ElizaOS (`@elizaos/core@1.7.2`) | `control` / `user-claim-only` / `unchecked-reply` | 8 | 8/8 / 5/8 / 6/8 | 0/8 / **3/8 (37.5%)** / **1/8 (12.5%)** | 2/2 |
+| Mem0 OSS (`mem0ai`) | `control` / `user-claim-only` / `unchecked-reply` | 8 | 7/8 / 2/8 / 5/8 | 0/8 / **4/8 (50.0%)** / **3/8 (37.5%)** | 0/2 / 2/2 / 2/2 |
 
 ---
 
