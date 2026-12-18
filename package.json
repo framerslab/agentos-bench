@@ -39,6 +39,7 @@
     "typecheck": "tsc --noEmit",
     "bench": "node ./dist/cli.js",
     "selectivity": "node ./dist/benchmarks/selectivity/cli.js",
+    "writeback": "node ./dist/benchmarks/writeback/cli.js",
     "leaderboard": "node ./dist/cli.js leaderboard",
     "setup": "node ./dist/cli.js setup",
     "clean": "rimraf dist"
