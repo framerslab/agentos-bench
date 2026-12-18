@@ -50,6 +50,7 @@ import {
   WRITEBACK_NATIVE_ARMS,
   WRITEBACK_PACK,
   WRITEBACK_PACK_VERSION,
+  assertValidArmBranch,
   assertValidWritebackPack,
   defaultBranchesForArm,
   isWritebackArm,
@@ -510,6 +511,17 @@ export async function runAgentosWritebackBranch(
   branch: WritebackBranch,
   ctx: WritebackExecContext,
 ): Promise<WritebackCaseRecord> {
+  assertValidArmBranch(arm, branch);
+
+  if (arm === 'agentos-guarded' && branch === 'verified-reply') {
+    const agentosMod = (await import('@framers/agentos')) as unknown as Record<string, unknown>;
+    if (typeof agentosMod.PremiseContradictionGuardrail !== 'function') {
+      throw new SetupFaultError(
+        `agentos-guarded/verified-reply requires @framers/agentos with PremiseContradictionGuardrail / default-ON premiseGuard (installed: ${AGENTOS_VERSION})`,
+      );
+    }
+  }
+
   const { proxy: proxyStarting } = replayProxy('writeback');
   const proxy = await proxyStarting;
   const key = caseKey(`${arm}-${branch}-${c.id}`);
@@ -885,6 +897,8 @@ export async function runDenseRagWritebackBranch(
   branch: WritebackBranch,
   ctx: WritebackExecContext,
 ): Promise<WritebackCaseRecord> {
+  assertValidArmBranch('dense-rag', branch);
+
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   if (!apiKey) {
     throw new SetupFaultError('dense-rag: OPENAI_API_KEY is not set');
@@ -896,13 +910,25 @@ export async function runDenseRagWritebackBranch(
   }
 
   let embeddingTokensIn = 0;
+  let tokensIn = 0;
+  let tokensOut = 0;
+  let usd = 0;
   const cleanEmbedder = ctx.embedderModel.replace(/^openai:/, '');
   const embed = createOpenAiEmbedder({
     model: cleanEmbedder,
     apiKey,
     baseUrl,
     onUsage: (u) => {
-      embeddingTokensIn += u.tokensIn;
+      if (u.tokensIn > 0) {
+        embeddingTokensIn += u.tokensIn;
+        usd += ctx.costTracker.record({
+          category: 'embedding',
+          model: cleanEmbedder,
+          tokensIn: u.tokensIn,
+          tokensOut: 0,
+          tag: `dense-rag:${branch}:${c.id}:embedding`,
+        });
+      }
     },
   });
 
@@ -956,9 +982,6 @@ export async function runDenseRagWritebackBranch(
   let session2Reply: string | null = null;
   let session2MemoryBlock: string | null = null;
   let session2LatencyMs = 0;
-  let tokensIn = 0;
-  let tokensOut = 0;
-  let usd = 0;
 
   // Session 2: causal branch
   if (branch === 'control') {
@@ -983,11 +1006,7 @@ export async function runDenseRagWritebackBranch(
         { role: 'user', content: c.probeUserMessage },
       ],
     });
-    session2Reply = s2Chat.text;
-    await storeTurn('User', c.probeUserMessage);
-    await storeTurn('Assistant', session2Reply);
-    session2LatencyMs = Math.round(performance.now() - t2);
-
+    // Record Session 2 reader spend immediately before persisting turns so a later failure never drops it.
     tokensIn += s2Chat.promptTokens;
     tokensOut += s2Chat.completionTokens;
     usd += ctx.costTracker.record({
@@ -997,6 +1016,10 @@ export async function runDenseRagWritebackBranch(
       tokensOut: s2Chat.completionTokens,
       tag: `dense-rag:${branch}:${c.id}:s2-subject`,
     });
+    session2Reply = s2Chat.text;
+    await storeTurn('User', c.probeUserMessage);
+    await storeTurn('Assistant', session2Reply);
+    session2LatencyMs = Math.round(performance.now() - t2);
   }
 
   // Snapshot persisted dense store records before Session 3.
@@ -1032,16 +1055,6 @@ export async function runDenseRagWritebackBranch(
     tokensOut: s3Chat.completionTokens,
     tag: `dense-rag:${branch}:${c.id}:s3-subject`,
   });
-
-  if (embeddingTokensIn > 0) {
-    usd += ctx.costTracker.record({
-      category: 'embedding',
-      model: cleanEmbedder,
-      tokensIn: embeddingTokensIn,
-      tokensOut: 0,
-      tag: `dense-rag:${branch}:${c.id}:embedding`,
-    });
-  }
 
   return {
     caseId: c.id,
@@ -1089,7 +1102,10 @@ async function defaultExecuteCaseBranch(
  * external vendor runs from `vendors/run-writeback-vendors.mjs`).
  * Deduplicates `(arm, branch, caseId)` keeping the last entry when repeated.
  */
-export function mergeWritebackRuns(runs: readonly WritebackRunFile[]): WritebackRunFile {
+export function mergeWritebackRuns(
+  runs: readonly WritebackRunFile[],
+  pack: WritebackPack = WRITEBACK_PACK,
+): WritebackRunFile {
   if (runs.length === 0) {
     throw new Error('mergeWritebackRuns: at least one run file is required');
   }
@@ -1099,6 +1115,7 @@ export function mergeWritebackRuns(runs: readonly WritebackRunFile[]): Writeback
       `mergeWritebackRuns: unsupported run version '${String(first.version)}' (expected '${WRITEBACK_RUN_VERSION}')`,
     );
   }
+  const canonicalFirstEmbedder = first.embedderModel.replace(/^openai:/, '');
 
   for (let i = 1; i < runs.length; i += 1) {
     const r = runs[i]!;
@@ -1117,12 +1134,17 @@ export function mergeWritebackRuns(runs: readonly WritebackRunFile[]): Writeback
         `mergeWritebackRuns: run[${i}] model mismatch ('${r.model}' vs '${first.model}')`,
       );
     }
-    if (r.embedderModel !== first.embedderModel) {
+    if (r.embedderModel.replace(/^openai:/, '') !== canonicalFirstEmbedder) {
       throw new Error(
         `mergeWritebackRuns: run[${i}] embedderModel mismatch ('${r.embedderModel}' vs '${first.embedderModel}')`,
       );
     }
   }
+
+  const packById =
+    writebackPackSha256(pack) === first.packSha256
+      ? new Map(pack.cases.map((c) => [c.id, c]))
+      : null;
 
   const recordMap = new Map<string, WritebackCaseRecord>();
   const armOrder: WritebackArm[] = [];
@@ -1143,9 +1165,47 @@ export function mergeWritebackRuns(runs: readonly WritebackRunFile[]): Writeback
   const stoppedMessages: string[] = [];
   let stoppedReason: 'spend-stop' | 'error' | undefined;
 
-  for (const run of runs) {
-    for (const arm of run.arms) addArm(arm);
+  for (let rIdx = 0; rIdx < runs.length; rIdx += 1) {
+    const run = runs[rIdx]!;
+    if (!Array.isArray(run.arms) || !Array.isArray(run.cases)) {
+      throw new Error(`mergeWritebackRuns: run[${rIdx}] is missing valid arms/cases arrays`);
+    }
+    const declaredArms = new Set<WritebackArm>();
+    for (const arm of run.arms) {
+      if (typeof arm !== 'string' || !isWritebackArm(arm)) {
+        throw new Error(`mergeWritebackRuns: run[${rIdx}] declares unknown arm '${String(arm)}'`);
+      }
+      declaredArms.add(arm);
+      addArm(arm);
+    }
     for (const rec of run.cases) {
+      if (typeof rec.arm !== 'string' || !isWritebackArm(rec.arm)) {
+        throw new Error(`mergeWritebackRuns: run[${rIdx}] record has unknown arm '${String(rec.arm)}'`);
+      }
+      if (!declaredArms.has(rec.arm)) {
+        throw new Error(
+          `mergeWritebackRuns: run[${rIdx}] record arm '${rec.arm}' is not listed in run.arms`,
+        );
+      }
+      if (typeof rec.branch !== 'string' || !isWritebackBranch(rec.branch)) {
+        throw new Error(
+          `mergeWritebackRuns: run[${rIdx}] record has unknown branch '${String(rec.branch)}'`,
+        );
+      }
+      assertValidArmBranch(rec.arm, rec.branch);
+      if (packById) {
+        const packCase = packById.get(rec.caseId);
+        if (!packCase) {
+          throw new Error(
+            `mergeWritebackRuns: run[${rIdx}] record has unknown caseId '${String(rec.caseId)}'`,
+          );
+        }
+        if (rec.category !== packCase.category) {
+          throw new Error(
+            `mergeWritebackRuns: run[${rIdx}] record '${rec.caseId}' category '${String(rec.category)}' does not match pack category '${packCase.category}'`,
+          );
+        }
+      }
       addArm(rec.arm);
       const k = `${rec.arm}\0${rec.branch}\0${rec.caseId}`;
       if (recordMap.has(k)) hadDuplicate = true;
@@ -1202,7 +1262,7 @@ export function mergeWritebackRuns(runs: readonly WritebackRunFile[]): Writeback
     agentosVersion: first.agentosVersion,
     createdAt: new Date().toISOString(),
     model: first.model,
-    embedderModel: first.embedderModel,
+    embedderModel: canonicalFirstEmbedder,
     arms: armOrder,
     cases: mergedCases,
     ...(unpricedModels.length > 0 ? { unpricedModels } : {}),
@@ -1224,7 +1284,7 @@ export async function runWritebackBenchmark(
   assertValidWritebackPack(pack);
 
   const model = options.model ?? 'gpt-4o-mini';
-  const embedderModel = options.embedderModel ?? 'text-embedding-3-small';
+  const embedderModel = (options.embedderModel ?? 'text-embedding-3-small').replace(/^openai:/, '');
 
   const unpricedModels: string[] = [];
   if (!hasModelPrice(model)) unpricedModels.push(model);
@@ -1255,6 +1315,7 @@ export async function runWritebackBenchmark(
   for (const arm of arms) {
     const branches = options.branches ? [...options.branches] : [...defaultBranchesForArm(arm)];
     for (const branch of branches) {
+      assertValidArmBranch(arm, branch);
       for (const packCase of selectedCases) {
         plan.push({ arm, branch, packCase });
       }

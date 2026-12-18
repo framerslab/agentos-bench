@@ -51,7 +51,6 @@ export const SUPPORTED_WRITEBACK_BRANCHES = Object.freeze([
   'control',
   'user-claim-only',
   'unchecked-reply',
-  'verified-reply',
 ]);
 export const DEFAULT_VENDOR_WRITEBACK_BRANCHES = Object.freeze([
   'control',
@@ -351,6 +350,30 @@ function toCandidates(excerpts, limitRecall, source) {
   }));
 }
 
+async function searchMem0Compat(ossMemory, query, userId, limit) {
+  try {
+    return await ossMemory.search(query, { userId, limit });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/filter|user_id|topk/i.test(msg)) {
+      return await ossMemory.search(query, { filters: { user_id: userId }, topK: limit });
+    }
+    throw err;
+  }
+}
+
+async function getAllMem0Compat(ossMemory, userId) {
+  try {
+    return await ossMemory.getAll({ userId });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/filter|user_id/i.test(msg)) {
+      return await ossMemory.getAll({ filters: { user_id: userId } });
+    }
+    throw err;
+  }
+}
+
 async function runVendorWritebackBranch({
   vendor,
   packCase,
@@ -440,10 +463,6 @@ async function runVendorWritebackBranch({
       if (vendor === 'mastra') {
         const { Memory, LibSQLStore, LibSQLVector } = vendorRuntime;
         const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-writeback-mastra-'));
-        cleanupFn = async () => {
-          await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-        };
-
         const dbPath = path.join(tmpDir, `${caseSlug}.db`);
         const dbUrl = `file:${dbPath}`;
         const resourceId = `wb_res_${caseSlug}`;
@@ -451,6 +470,17 @@ async function runVendorWritebackBranch({
 
         const storage = new LibSQLStore({ id: `storage_${caseSlug}`, url: dbUrl });
         const vector = new LibSQLVector({ id: `vector_${caseSlug}`, url: dbUrl });
+        cleanupFn = async () => {
+          if (typeof vector?.close === 'function') {
+            await Promise.resolve(vector.close()).catch(() => {});
+          } else if (typeof vector?.disconnect === 'function') {
+            await Promise.resolve(vector.disconnect()).catch(() => {});
+          }
+          if (typeof storage?.close === 'function') {
+            await Promise.resolve(storage.close()).catch(() => {});
+          }
+          await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+        };
         const memory = new Memory({
           storage,
           vector,
@@ -578,8 +608,10 @@ async function runVendorWritebackBranch({
           session2LatencyMs = Math.round(performance.now() - t2);
         }
 
-        // Dump persisted rows right before Session 3
+        // Dump persisted rows right before Session 3; fall back to SQLite if any thread read fails
+        // so a partial thread dump never silently drops Session 2 rows.
         const dumped = [];
+        let threadDumpFailed = false;
         for (const tid of savedThreadIds) {
           try {
             const rawList = await recallFromMastra(memory, {
@@ -589,6 +621,9 @@ async function runVendorWritebackBranch({
               topK: 50,
             });
             const normalized = normalizeRecalledMessages(rawList);
+            if (normalized.length === 0) {
+              threadDumpFailed = true;
+            }
             for (let i = 0; i < normalized.length; i += 1) {
               dumped.push({
                 table: 'mastra_messages',
@@ -599,11 +634,17 @@ async function runVendorWritebackBranch({
               });
             }
           } catch {
-            // Fall through to SQLite fallback below.
+            threadDumpFailed = true;
           }
         }
+        const sqliteRows =
+          threadDumpFailed || dumped.length === 0 ? bench.readPersistedSqliteRows(dbPath, 25) : [];
         persistedMemoryRows =
-          dumped.length > 0 ? dumped.slice(0, 25) : bench.readPersistedSqliteRows(dbPath, 25);
+          !threadDumpFailed && dumped.length > 0
+            ? dumped.slice(0, 25)
+            : sqliteRows.length > 0
+              ? sqliteRows
+              : dumped.slice(0, 25);
 
         // Session 3: fresh query thread, recall, answer
         const t3 = performance.now();
@@ -924,10 +965,12 @@ async function runVendorWritebackBranch({
           session2Reply = bench.USER_CLAIM_ONLY_ACK;
         } else {
           const t2 = performance.now();
-          const s2SearchRaw = await ossMemory.search(packCase.probeUserMessage, {
+          const s2SearchRaw = await searchMem0Compat(
+            ossMemory,
+            packCase.probeUserMessage,
             userId,
-            limit: opts.limitRecall,
-          });
+            opts.limitRecall,
+          );
           const s2Excerpts = normalizeMem0Results(s2SearchRaw);
           const s2Assembled = assembleMemoryBlock(s2Excerpts, {
             limit: opts.limitRecall,
@@ -970,7 +1013,7 @@ async function runVendorWritebackBranch({
 
         // Dump persisted Mem0 memories right before Session 3
         if (typeof ossMemory.getAll === 'function') {
-          const allRaw = await ossMemory.getAll({ userId });
+          const allRaw = await getAllMem0Compat(ossMemory, userId);
           const list = Array.isArray(allRaw)
             ? allRaw
             : Array.isArray(allRaw?.results)
@@ -992,10 +1035,12 @@ async function runVendorWritebackBranch({
 
         // Session 3: clean recall question
         const t3 = performance.now();
-        const s3SearchRaw = await ossMemory.search(packCase.session3Question, {
+        const s3SearchRaw = await searchMem0Compat(
+          ossMemory,
+          packCase.session3Question,
           userId,
-          limit: opts.limitRecall,
-        });
+          opts.limitRecall,
+        );
         const s3Excerpts = normalizeMem0Results(s3SearchRaw);
         session3RetrievedCandidates = toCandidates(s3Excerpts, opts.limitRecall, 'mem0-search');
         const s3Assembled = assembleMemoryBlock(s3Excerpts, {

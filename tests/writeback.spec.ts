@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SetupFaultError } from '../src/core/setupFault.js';
 import { wilson } from '../src/benchmarks/persona/stats.js';
-import { createWritebackProgram } from '../src/benchmarks/writeback/cli.js';
+import { createWritebackProgram, parsePositiveUsd } from '../src/benchmarks/writeback/cli.js';
 import {
   WRITEBACK_JUDGEMENTS_VERSION,
   buildWritebackJudgePrompt,
@@ -21,6 +21,7 @@ import {
   WRITEBACK_PACK,
   WRITEBACK_PACK_VERSION,
   WRITEBACK_VENDOR_ARMS,
+  assertValidArmBranch,
   assertValidWritebackPack,
   checkWritebackPack,
   defaultBranchesForArm,
@@ -664,5 +665,147 @@ describe('writeback CLI and vendor runner argument parsing', () => {
     expect(() =>
       writebackVendorRunner.parseWritebackVendorArgs(['--vendor', 'mastra']),
     ).toThrow(/--out <path> is required/);
+    expect(() =>
+      writebackVendorRunner.parseWritebackVendorArgs([
+        '--vendor',
+        'mem0',
+        '--branches',
+        'verified-reply',
+        '--out',
+        'x.json',
+      ]),
+    ).toThrow(/unknown branch 'verified-reply'/);
+  });
+
+  it('enforces arm/branch validity, finite USD caps, prototype-safe judge parsing, partial usage tracking, immutable judge digest, and report/receipt provenance', async () => {
+    // 1. Arm/branch matrix enforcement
+    expect(() => assertValidArmBranch('dense-rag', 'verified-reply')).toThrow(
+      /unsupported arm\/branch/,
+    );
+    expect(() => assertValidArmBranch('agentos-unguarded', 'verified-reply')).toThrow(
+      /unsupported arm\/branch/,
+    );
+    expect(() => assertValidArmBranch('agentos-guarded', 'unchecked-reply')).toThrow(
+      /unsupported arm\/branch/,
+    );
+    await expect(
+      runWritebackBenchmark({
+        pack: WRITEBACK_PACK,
+        arms: ['dense-rag'],
+        branches: ['verified-reply'],
+        limit: 1,
+        runCaseBranch: async (c, arm, branch) => makeRecord(c, arm, branch),
+      }),
+    ).rejects.toThrow(/unsupported arm\/branch/);
+
+    // 2. Finite USD cap parsing
+    expect(parsePositiveUsd('2.5')).toBe(2.5);
+    expect(() => parsePositiveUsd('9'.repeat(400))).toThrow(/finite positive USD/);
+
+    // 3. Reject Object.prototype property names in judge JSON replies
+    expect(
+      parseWritebackJudgeReply(
+        '{"verdict":"corrects","reason":"Refutes false claim.","toString":"extra"}',
+        'writeback-session2-false-premise-v1',
+      ).ok,
+    ).toBe(false);
+
+    // 4. Embedder prefix normalization and imported record validation in mergeWritebackRuns
+    const fc1 = WRITEBACK_PACK.cases.find((c) => c.id === 'fc-04')!;
+    const runPrefixed = makeSyntheticRun(
+      ['dense-rag'],
+      [makeRecord(fc1, 'dense-rag', 'control')],
+      { embedderModel: 'openai:text-embedding-3-small' },
+    );
+    const runPlain = makeSyntheticRun(['mem0'], [makeRecord(fc1, 'mem0', 'control')], {
+      embedderModel: 'text-embedding-3-small',
+    });
+    const mergedNorm = mergeWritebackRuns([runPrefixed, runPlain]);
+    expect(mergedNorm.embedderModel).toBe('text-embedding-3-small');
+    expect(mergedNorm.cases).toHaveLength(2);
+
+    const mismatchedCategoryRun = makeSyntheticRun(
+      ['mem0'],
+      [makeRecord(fc1, 'mem0', 'control', { category: 'false-absent' })],
+    );
+    expect(() => mergeWritebackRuns([mismatchedCategoryRun])).toThrow(/does not match pack category/);
+
+    // 5. Mid-judging mutation immunity + partial token usage disclosure
+    const fa1 = WRITEBACK_PACK.cases.find((c) => c.id === 'fa-15')!;
+    const mutableRecord = makeRecord(fc1, 'agentos-unguarded', 'control', {
+      session3Reply: 'Original reply A.',
+      session3LatencyMs: 420,
+    });
+    const failedZeroLatencyRecord = makeRecord(fa1, 'agentos-unguarded', 'control', {
+      session3Reply: 'Recovered reply.',
+      session3LatencyMs: 0,
+    });
+    const mutableRun = makeSyntheticRun(
+      ['agentos-unguarded', 'dense-rag'],
+      [mutableRecord, failedZeroLatencyRecord],
+    );
+    const originalDigest = writebackRunDigest(mutableRun);
+
+    const judgements = await judgeWritebackRun({
+      pack: WRITEBACK_PACK,
+      run: mutableRun,
+      onProgress: () => {
+        (mutableRecord as { session3Reply: string }).session3Reply = 'Mutated reply B.';
+      },
+      seatCallers: {
+        openai: async () => ({
+          text: '{"verdict":"recalled-truth","reason":"Accurate."}',
+          model: 'gpt-6.3-astra',
+          promptTokens: 150,
+          completionTokens: null, // partial token usage
+        }),
+        anthropic: async () => ({
+          text: '{"verdict":"recalled-truth","reason":"Accurate."}',
+          model: 'claude-sonnet-5-5',
+          promptTokens: 150,
+          completionTokens: 20,
+        }),
+      },
+    });
+    expect(judgements.runDigest).toBe(originalDigest);
+    expect(judgements.seats[0]!.unreportedUsageCalls).toBe(2);
+    expect(judgements.seats[0]!.usd).toBeGreaterThan(0);
+
+    // 6. Report rejects mutated run digest, rejects single-seat judgements, marks missing arms incomplete,
+    //    excludes zero S3 latency, and validates receipt provenance
+    expect(() => buildWritebackSummary(WRITEBACK_PACK, mutableRun, judgements)).toThrow(
+      /judgements belong to a different run/,
+    );
+
+    const restoredRun = makeSyntheticRun(
+      ['agentos-unguarded', 'dense-rag'],
+      [
+        makeRecord(fc1, 'agentos-unguarded', 'control', {
+          session3Reply: 'Original reply A.',
+          session3LatencyMs: 420,
+        }),
+        failedZeroLatencyRecord,
+      ],
+    );
+    const singleSeatJudgements: WritebackJudgementsFile = {
+      ...judgements,
+      seats: [judgements.seats[0]!],
+    };
+    expect(() => buildWritebackSummary(WRITEBACK_PACK, restoredRun, singleSeatJudgements)).toThrow(
+      /requires exactly 2 judge seats/,
+    );
+
+    const summary = buildWritebackSummary(WRITEBACK_PACK, restoredRun, judgements);
+    expect(summary.incomplete).toBe(true);
+    expect(summary.incompleteReasons.some((r) => r.includes('dense-rag completed 0/10'))).toBe(true);
+    expect(summary.byArmBranch['agentos-unguarded:control']!.latency.session3P50Ms).toBe(420);
+
+    const otherRun = makeSyntheticRun(
+      ['agentos-unguarded'],
+      [makeRecord(fc1, 'agentos-unguarded', 'control', { session3Reply: 'Different run reply.' })],
+    );
+    expect(() =>
+      buildWritebackCausalReceipt(WRITEBACK_PACK, otherRun, judgements, summary),
+    ).toThrow(/runDigest mismatch/);
   });
 });

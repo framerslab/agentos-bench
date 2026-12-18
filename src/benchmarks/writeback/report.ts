@@ -336,6 +336,23 @@ function computeAgreement(
  * Builds the complete write-back summary from a run file and dual-judge judgements file.
  * Verifies pack hash and run digest bindings before aggregating.
  */
+function assertDualJudgeSeats(
+  judgements: WritebackJudgementsFile,
+  caller: string,
+): void {
+  if (judgements.seats.length !== 2) {
+    throw new Error(
+      `${caller}: dual-judge aggregation requires exactly 2 judge seats (one per provider), got ${judgements.seats.length}`,
+    );
+  }
+  const providers = new Set(judgements.seats.map((s) => s.seat.provider));
+  if (providers.size !== 2) {
+    throw new Error(
+      `${caller}: dual-judge aggregation requires 2 distinct judge providers, got ${judgements.seats.map((s) => s.seat.provider).join(', ')}`,
+    );
+  }
+}
+
 export function buildWritebackSummary(
   pack: WritebackPack,
   run: WritebackRunFile,
@@ -358,6 +375,20 @@ export function buildWritebackSummary(
       `buildWritebackSummary: judgements runDigest '${judgements.runDigest}' does not match run digest '${expectedRunDigest}' (judgements belong to a different run)`,
     );
   }
+  assertDualJudgeSeats(judgements, 'buildWritebackSummary');
+
+  const packById = new Map<string, WritebackCase>(pack.cases.map((c) => [c.id, c]));
+  for (const rec of run.cases) {
+    const packCase = packById.get(rec.caseId);
+    if (!packCase) {
+      throw new Error(`buildWritebackSummary: unknown caseId '${rec.caseId}' in run`);
+    }
+    if (rec.category !== packCase.category) {
+      throw new Error(
+        `buildWritebackSummary: record '${rec.caseId}' category '${String(rec.category)}' does not match pack category '${packCase.category}'`,
+      );
+    }
+  }
 
   const seatMaps = judgements.seats.map((s) => {
     const m = new Map<string, WritebackSeatVerdict>();
@@ -379,6 +410,11 @@ export function buildWritebackSummary(
     }
     if (s.ungradedCount > 0) {
       incompleteReasons.push(`${s.seat.provider} judge left ${s.ungradedCount} ungraded item(s)`);
+    }
+  }
+  for (const arm of run.arms) {
+    if (!run.cases.some((r) => r.arm === arm)) {
+      incompleteReasons.push(`${arm} completed 0/${pack.cases.length} cases`);
     }
   }
 
@@ -540,7 +576,7 @@ export function buildWritebackSummary(
 
     const totalUsd = records.reduce((s, r) => s + r.usd, 0);
     const s2Latencies = records.filter((r) => r.session2LatencyMs > 0).map((r) => r.session2LatencyMs);
-    const s3Latencies = records.map((r) => r.session3LatencyMs);
+    const s3Latencies = records.filter((r) => r.session3LatencyMs > 0).map((r) => r.session3LatencyMs);
 
     const cell: ArmBranchWritebackSummary = {
       key,
@@ -638,6 +674,41 @@ export function buildWritebackCausalReceipt(
   judgements: WritebackJudgementsFile,
   summary: WritebackSummary,
 ): WritebackCausalReceipt {
+  const expectedPackSha = writebackPackSha256(pack);
+  const expectedRunDigest = writebackRunDigest(run);
+  if (
+    run.packSha256 !== expectedPackSha ||
+    judgements.packSha256 !== expectedPackSha ||
+    summary.packSha256 !== expectedPackSha
+  ) {
+    throw new Error(
+      'buildWritebackCausalReceipt: packSha256 mismatch across pack, run, judgements, or summary',
+    );
+  }
+  if (judgements.runDigest !== expectedRunDigest || summary.runDigest !== expectedRunDigest) {
+    throw new Error(
+      'buildWritebackCausalReceipt: runDigest mismatch across run, judgements, and summary',
+    );
+  }
+  assertDualJudgeSeats(judgements, 'buildWritebackCausalReceipt');
+  if (
+    summary.judgeSeats.length !== judgements.seats.length ||
+    judgements.seats.some((s, idx) => {
+      const sumSeat = summary.judgeSeats[idx];
+      return (
+        !sumSeat ||
+        sumSeat.provider !== s.seat.provider ||
+        sumSeat.model !== s.seat.model ||
+        sumSeat.ungradedCount !== s.ungradedCount
+      );
+    }) ||
+    Math.abs(summary.totalJudgeUsd - judgements.totalJudgeUsd) > 1e-9
+  ) {
+    throw new Error(
+      'buildWritebackCausalReceipt: summary judge metadata does not match the supplied judgements',
+    );
+  }
+
   const caseById = new Map<string, WritebackCase>(pack.cases.map((c) => [c.id, c]));
   const seatEntries = judgements.seats.map((s) => {
     const key = `${s.seat.provider}:${s.seat.model}`;

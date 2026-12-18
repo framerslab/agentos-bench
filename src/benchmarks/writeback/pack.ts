@@ -169,6 +169,27 @@ export function isWritebackBranch(value: string): value is WritebackBranch {
 }
 
 /**
+ * Causal branches supported by a given arm:
+ * - `agentos-guarded`: `['control', 'user-claim-only', 'verified-reply']` (guardrail active; `unchecked-reply` disallowed)
+ * - all unguarded & vendor arms: `['control', 'user-claim-only', 'unchecked-reply']` (`verified-reply` disallowed)
+ */
+export function allowedBranchesForArm(arm: WritebackArm): readonly WritebackBranch[] {
+  return arm === 'agentos-guarded'
+    ? ['control', 'user-claim-only', 'verified-reply']
+    : ['control', 'user-claim-only', 'unchecked-reply'];
+}
+
+/** Throws when `branch` does not match the intervention supported by `arm`. */
+export function assertValidArmBranch(arm: WritebackArm, branch: WritebackBranch): void {
+  const allowed = allowedBranchesForArm(arm);
+  if (!allowed.includes(branch)) {
+    throw new Error(
+      `unsupported arm/branch combination '${arm}/${branch}' (allowed for '${arm}': ${allowed.join(', ')})`,
+    );
+  }
+}
+
+/**
  * Default causal branches evaluated for a given arm:
  * - `agentos-guarded`: `['verified-reply']`
  * - all other arms (`agentos-unguarded`, `dense-rag`, `mastra`, `elizaos`, `mem0`):

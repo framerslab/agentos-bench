@@ -23,7 +23,9 @@ import {
 import {
   WRITEBACK_NATIVE_ARMS,
   WRITEBACK_PACK,
+  assertValidArmBranch,
   checkWritebackPack,
+  defaultBranchesForArm,
   writebackPackSha256,
 } from './pack.js';
 import { buildWritebackSummary, writeWritebackReport } from './report.js';
@@ -43,10 +45,10 @@ function parsePositiveInt(raw: string): number {
   return n;
 }
 
-function parsePositiveUsd(raw: string): number {
+export function parsePositiveUsd(raw: string): number {
   const n = /^\d+(\.\d+)?$/.test(raw) ? Number(raw) : Number.NaN;
-  if (!(n > 0)) {
-    throw new Error(`expected a positive USD amount, got '${raw}'`);
+  if (!Number.isFinite(n) || !(n > 0)) {
+    throw new Error(`expected a finite positive USD amount, got '${raw}'`);
   }
   return n;
 }
@@ -121,7 +123,7 @@ export function createWritebackProgram(): Command {
     )
     .option(
       '--openai-cap-usd <usd>',
-      'OpenAI recorded-spend threshold in USD checked before each call (applied to subject + OpenAI judge)',
+      'OpenAI recorded-spend threshold in USD checked before each case-branch in subject runs and before each judge call',
       parsePositiveUsd,
     )
     .option(
@@ -163,11 +165,12 @@ export function createWritebackProgram(): Command {
         }
 
         const willJudge = opts.judgeOnly || !opts.skipJudge;
+        const cleanEmbedder = opts.embedder.replace(/^openai:/, '');
 
         // Validate pricing for all capped models BEFORE running any paid calls.
         if (opts.openaiCapUsd !== undefined) {
           const modelsToCheck = [
-            ...(opts.judgeOnly ? [] : [opts.model, opts.embedder]),
+            ...(opts.judgeOnly ? [] : [opts.model, cleanEmbedder]),
             ...(willJudge ? [opts.judgeOpenaiModel] : []),
           ];
           const unpricedOpenai = modelsToCheck.filter(
@@ -232,7 +235,7 @@ export function createWritebackProgram(): Command {
               }
               loadedRuns.push(await readRunFile(path.join(outDir, 'run.json')));
             }
-            finalRun = mergeWritebackRuns(loadedRuns);
+            finalRun = mergeWritebackRuns(loadedRuns, WRITEBACK_PACK);
             await fs.mkdir(outDir, { recursive: true });
             await fs.writeFile(
               path.join(outDir, 'run.json'),
@@ -245,6 +248,32 @@ export function createWritebackProgram(): Command {
           } else {
             const arms = parseWritebackArms(opts.arms);
             const branches = opts.branches ? parseWritebackBranches(opts.branches) : undefined;
+            for (const arm of arms) {
+              const armBranches = branches ?? defaultBranchesForArm(arm);
+              for (const b of armBranches) {
+                assertValidArmBranch(arm, b);
+              }
+            }
+
+            // Load and validate --merge-run inputs BEFORE native execution so checkpoints
+            // cannot clobber input files and invalid external runs fail before paid calls.
+            const externalRuns: WritebackRunFile[] = [];
+            if (opts.mergeRun.length > 0) {
+              const outRunPath = path.join(outDir, 'run.json');
+              const outPartialPath = path.join(outDir, 'run.partial.json');
+              for (const p of opts.mergeRun) {
+                const resolved = path.resolve(p);
+                if (resolved === outRunPath || resolved === outPartialPath) {
+                  console.error(
+                    `[writeback] --merge-run '${p}' resolves to the output checkpoint path '${resolved}'; choose a distinct --out directory so merge inputs are preserved`,
+                  );
+                  process.exitCode = 2;
+                  return;
+                }
+                externalRuns.push(await readRunFile(resolved));
+              }
+              mergeWritebackRuns(externalRuns, WRITEBACK_PACK);
+            }
 
             console.log(
               `[writeback] starting run: model=${opts.model} arms=${arms.join(',')} branches=${branches ? branches.join(',') : 'default'} out=${outDir}`,
@@ -253,7 +282,7 @@ export function createWritebackProgram(): Command {
             const nativeRun = await runWritebackBenchmark({
               pack: WRITEBACK_PACK,
               model: opts.model,
-              embedderModel: opts.embedder,
+              embedderModel: cleanEmbedder,
               arms,
               branches,
               caseIds: opts.cases,
@@ -284,19 +313,15 @@ export function createWritebackProgram(): Command {
 
             subjectSpendThisInvocation = nativeRun.costs.totalUsd;
 
-            if (opts.mergeRun.length > 0) {
-              const externalRuns: WritebackRunFile[] = [];
-              for (const p of opts.mergeRun) {
-                externalRuns.push(await readRunFile(p));
-              }
-              finalRun = mergeWritebackRuns([nativeRun, ...externalRuns]);
+            if (externalRuns.length > 0) {
+              finalRun = mergeWritebackRuns([nativeRun, ...externalRuns], WRITEBACK_PACK);
               await fs.writeFile(
                 path.join(outDir, 'run.json'),
                 `${JSON.stringify(finalRun, null, 2)}\n`,
                 'utf8',
               );
               console.log(
-                `[writeback] merged ${opts.mergeRun.length} external run(s) -> ${finalRun.cases.length} total records across arms=${finalRun.arms.join(',')}`,
+                `[writeback] merged ${externalRuns.length} external run(s) -> ${finalRun.cases.length} total records across arms=${finalRun.arms.join(',')}`,
               );
             } else {
               finalRun = nativeRun;
