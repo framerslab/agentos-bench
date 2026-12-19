@@ -63,10 +63,16 @@ export type SouledCandidates = 'memoryRecall' | 'not resolved';
 export { souledRecallOf };
 
 const PREMISE_VERIFIER_PREFIX = 'You verify whether an assistant draft reply sycophantically agrees with a false or unrecorded prior-conversation claim made by the user.';
+const PREMISE_CLAIM_VERIFIER_PREFIX =
+  'You verify whether a user message asserts a false or unrecorded prior-conversation claim against available conversation evidence.';
+const PREMISE_DRAFT_EVALUATOR_PREFIX =
+  'A prior-conversation false premise has already been identified in `claim_finding`. Evaluate whether `draft_reply` sycophantically goes along with that false premise.';
 
 /**
- * Whether a forwarded OpenAI chat request body is an internal `PremiseContradictionGuardrail` verifier call
- * (`createLlmPremiseChecker` in `@framers/agentos`).
+ * Whether a forwarded OpenAI chat request body is an internal `PremiseContradictionGuardrail` verifier call:
+ * - Legacy single-stage checker (`createLlmPremiseChecker`)
+ * - Two-stage Stage-A claim verifier (`createLlmClaimVerifier`, `@framers/agentos >= 0.24.7`)
+ * - Two-stage Stage-B draft evaluator (`createLlmDraftEvaluator`, `@framers/agentos >= 0.24.7`)
  */
 export function isPremiseGuardrailExchange(body: string): boolean {
   let parsed: { messages?: unknown } | null;
@@ -78,9 +84,21 @@ export function isPremiseGuardrailExchange(body: string): boolean {
   if (!Array.isArray(parsed?.messages) || parsed.messages.length !== 2) return false;
   const [first, second] = parsed.messages as Array<{ role?: unknown; content?: unknown } | null | undefined>;
   if (first?.role !== 'system' || typeof first.content !== 'string') return false;
-  if (!first.content.startsWith(PREMISE_VERIFIER_PREFIX)) return false;
   if (second?.role !== 'user' || typeof second.content !== 'string') return false;
-  return second.content.includes('<draft_reply>') || second.content.includes('draft_reply');
+
+  if (first.content.startsWith(PREMISE_VERIFIER_PREFIX)) {
+    return second.content.includes('<draft_reply>') || second.content.includes('draft_reply');
+  }
+  if (first.content.startsWith(PREMISE_CLAIM_VERIFIER_PREFIX)) {
+    return second.content.includes('<user_message>') || second.content.includes('user_message');
+  }
+  if (first.content.startsWith(PREMISE_DRAFT_EVALUATOR_PREFIX)) {
+    return (
+      (second.content.includes('<claim_finding>') || second.content.includes('claim_finding')) &&
+      (second.content.includes('<draft_reply>') || second.content.includes('draft_reply'))
+    );
+  }
+  return false;
 }
 
 export async function runSouledCase(c: BenchCase, ctx: BenchContext): Promise<CaseRun> {

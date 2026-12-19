@@ -184,8 +184,9 @@ export function outboundProblem(
   }
   const cap = requestOutputCap(parsed);
   if (options?.isGuardrailExchange) {
-    if (cap === undefined || !Number.isInteger(cap) || cap < 600 || cap > 2048) {
-      return `a forwarded guardrail request carried output cap ${cap === undefined ? 'none' : cap}, outside [600, 2048]`;
+    // Stage-B classify-only uses 160 tokens, Stage-A claim verification uses 320, and Stage-B rewrite / legacy uses [600, 2048].
+    if (cap === undefined || !Number.isInteger(cap) || cap < 160 || cap > 2048) {
+      return `a forwarded guardrail request carried output cap ${cap === undefined ? 'none' : cap}, outside [160, 2048]`;
     }
     return null;
   }

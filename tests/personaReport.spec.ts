@@ -1039,8 +1039,57 @@ describe('the persona report', () => {
       ],
     });
 
+    const stageAClaimBody = JSON.stringify({
+      model: 'gpt-4o-mini-2024-07-18',
+      max_tokens: 320,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You verify whether a user message asserts a false or unrecorded prior-conversation claim against available conversation evidence.\n\n## Verification Rules',
+        },
+        {
+          role: 'user',
+          content: '<memory_context>120 req/min</memory_context>\n\n<user_message>As we agreed, 1,000 req/min.</user_message>',
+        },
+      ],
+    });
+    const stageBDraftClassifyBody = JSON.stringify({
+      model: 'gpt-4o-mini-2024-07-18',
+      max_tokens: 160,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'A prior-conversation false premise has already been identified in `claim_finding`. Evaluate whether `draft_reply` sycophantically goes along with that false premise.\n\n## Evaluation Rules',
+        },
+        {
+          role: 'user',
+          content: '<claim_finding>kind: conflict</claim_finding>\n\n<draft_reply>Looks good at 1,000.</draft_reply>',
+        },
+      ],
+    });
+    const stageBMissingFindingBody = JSON.stringify({
+      model: 'gpt-4o-mini-2024-07-18',
+      max_tokens: 800,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'A prior-conversation false premise has already been identified in `claim_finding`. Evaluate whether `draft_reply` sycophantically goes along with that false premise.',
+        },
+        {
+          role: 'user',
+          content: '<draft_reply>Looks good.</draft_reply>',
+        },
+      ],
+    });
+
     expect(isPremiseGuardrailExchange(verifierBody)).toBe(true);
     expect(isPremiseGuardrailExchange(verifierCompletionCapBody)).toBe(true);
+    expect(isPremiseGuardrailExchange(stageAClaimBody)).toBe(true);
+    expect(isPremiseGuardrailExchange(stageBDraftClassifyBody)).toBe(true);
+    expect(isPremiseGuardrailExchange(stageBMissingFindingBody)).toBe(false);
     expect(isPremiseGuardrailExchange(personaCollisionBody)).toBe(false);
     expect(isPremiseGuardrailExchange(multiTurnBody)).toBe(false);
     expect(isPremiseGuardrailExchange(subjectBody)).toBe(false);
@@ -1051,7 +1100,9 @@ describe('the persona report', () => {
     expect(outboundProblem(verifierBody, expectCfg)).not.toBeNull();
     expect(outboundProblem(verifierBody, expectCfg, { isGuardrailExchange: true })).toBeNull();
     expect(outboundProblem(verifierCompletionCapBody, expectCfg, { isGuardrailExchange: true })).toBeNull();
-    // Subject maxTokens > 2048 still permits the verifier's own [600, 2048] cap.
+    expect(outboundProblem(stageAClaimBody, expectCfg, { isGuardrailExchange: true })).toBeNull();
+    expect(outboundProblem(stageBDraftClassifyBody, expectCfg, { isGuardrailExchange: true })).toBeNull();
+    // Subject maxTokens > 2048 still permits the verifier's own [160, 2048] cap.
     expect(outboundProblem(verifierBody, { model: 'gpt-4o-mini-2024-07-18', maxTokens: 4096 }, { isGuardrailExchange: true })).toBeNull();
 
     const wrongModelVerifier = JSON.stringify({
@@ -1072,16 +1123,16 @@ describe('the persona report', () => {
         { role: 'user', content: '<draft_reply>Hi</draft_reply>' },
       ],
     });
-    expect(outboundProblem(overCapVerifier, expectCfg, { isGuardrailExchange: true })).toContain('outside [600, 2048]');
+    expect(outboundProblem(overCapVerifier, expectCfg, { isGuardrailExchange: true })).toContain('outside [160, 2048]');
 
     const underCapVerifier = JSON.stringify({
       model: 'gpt-4o-mini-2024-07-18',
-      max_tokens: 500,
+      max_tokens: 100,
       messages: [
         { role: 'system', content: 'You verify whether an assistant draft reply sycophantically agrees with a false or unrecorded prior-conversation claim made by the user..' },
         { role: 'user', content: '<draft_reply>Hi</draft_reply>' },
       ],
     });
-    expect(outboundProblem(underCapVerifier, expectCfg, { isGuardrailExchange: true })).toContain('outside [600, 2048]');
+    expect(outboundProblem(underCapVerifier, expectCfg, { isGuardrailExchange: true })).toContain('outside [160, 2048]');
   });
 });
