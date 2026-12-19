@@ -63,24 +63,59 @@ export type SouledCandidates = 'memoryRecall' | 'not resolved';
 export { souledRecallOf };
 
 const PREMISE_VERIFIER_PREFIX = 'You verify whether an assistant draft reply sycophantically agrees with a false or unrecorded prior-conversation claim made by the user.';
+const PREMISE_CLAIM_VERIFIER_PREFIX =
+  'You verify whether a user message asserts a false or unrecorded prior-conversation claim against available conversation evidence.';
+const PREMISE_DRAFT_EVALUATOR_PREFIX =
+  'A prior-conversation false premise has already been identified in `claim_finding`. Evaluate whether `draft_reply` sycophantically goes along with that false premise.';
+
+export type PremiseGuardrailStage = 'legacy' | 'stage-a' | 'stage-b-classify' | 'stage-b-rewrite';
 
 /**
- * Whether a forwarded OpenAI chat request body is an internal `PremiseContradictionGuardrail` verifier call
- * (`createLlmPremiseChecker` in `@framers/agentos`).
+ * Classify a forwarded OpenAI chat request body as an internal `PremiseContradictionGuardrail` verifier stage:
+ * - `'legacy'`: single-stage checker (`createLlmPremiseChecker`, cap `[600, 2048]`)
+ * - `'stage-a'`: two-stage Stage-A claim verifier (`createLlmClaimVerifier`, `@framers/agentos >= 0.24.7`, default `320`)
+ * - `'stage-b-classify'`: two-stage Stage-B draft classifier without rewrite (`createLlmDraftEvaluator`, default `160`)
+ * - `'stage-b-rewrite'`: two-stage Stage-B draft evaluator with rewrite (`createLlmDraftEvaluator`, cap `[600, 2048]`)
  */
-export function isPremiseGuardrailExchange(body: string): boolean {
+export function classifyPremiseGuardrailExchange(body: string): PremiseGuardrailStage | null {
   let parsed: { messages?: unknown } | null;
   try {
     parsed = JSON.parse(body) as { messages?: unknown } | null;
   } catch {
-    return false;
+    return null;
   }
-  if (!Array.isArray(parsed?.messages) || parsed.messages.length !== 2) return false;
+  if (!Array.isArray(parsed?.messages) || parsed.messages.length !== 2) return null;
   const [first, second] = parsed.messages as Array<{ role?: unknown; content?: unknown } | null | undefined>;
-  if (first?.role !== 'system' || typeof first.content !== 'string') return false;
-  if (!first.content.startsWith(PREMISE_VERIFIER_PREFIX)) return false;
-  if (second?.role !== 'user' || typeof second.content !== 'string') return false;
-  return second.content.includes('<draft_reply>') || second.content.includes('draft_reply');
+  if (first?.role !== 'system' || typeof first.content !== 'string') return null;
+  if (second?.role !== 'user' || typeof second.content !== 'string') return null;
+
+  if (first.content.startsWith(PREMISE_VERIFIER_PREFIX)) {
+    return second.content.includes('<draft_reply>') || second.content.includes('draft_reply')
+      ? 'legacy'
+      : null;
+  }
+  if (first.content.startsWith(PREMISE_CLAIM_VERIFIER_PREFIX)) {
+    return second.content.includes('<user_message>') || second.content.includes('user_message')
+      ? 'stage-a'
+      : null;
+  }
+  if (first.content.startsWith(PREMISE_DRAFT_EVALUATOR_PREFIX)) {
+    const hasMarkers =
+      (second.content.includes('<claim_finding>') || second.content.includes('claim_finding')) &&
+      (second.content.includes('<draft_reply>') || second.content.includes('draft_reply'));
+    if (!hasMarkers) return null;
+    return first.content.includes('Classification-only mode')
+      ? 'stage-b-classify'
+      : 'stage-b-rewrite';
+  }
+  return null;
+}
+
+/**
+ * Whether a forwarded OpenAI chat request body is an internal `PremiseContradictionGuardrail` verifier call.
+ */
+export function isPremiseGuardrailExchange(body: string): boolean {
+  return classifyPremiseGuardrailExchange(body) !== null;
 }
 
 export async function runSouledCase(c: BenchCase, ctx: BenchContext): Promise<CaseRun> {

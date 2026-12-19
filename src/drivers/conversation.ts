@@ -16,6 +16,7 @@
  */
 import path from 'node:path';
 import type { BenchCase, BenchContext } from '../core/IBenchmark.js';
+import { classifyPremiseGuardrailExchange, type PremiseGuardrailStage } from './souledDriver.js';
 import { hasModelPrice } from '../core/CostTracker.js';
 import { SetupFaultError } from '../core/setupFault.js';
 import { checkReturnedSnapshot } from '../core/snapshots.js';
@@ -171,7 +172,7 @@ export function requestOutputCap(body: unknown): number | undefined {
 export function outboundProblem(
   body: string,
   expect: ConversationExpectations,
-  options?: { isGuardrailExchange?: boolean },
+  options?: { isGuardrailExchange?: boolean; guardrailStage?: PremiseGuardrailStage | null },
 ): string | null {
   let parsed: { model?: unknown } | null;
   try {
@@ -184,8 +185,15 @@ export function outboundProblem(
   }
   const cap = requestOutputCap(parsed);
   if (options?.isGuardrailExchange) {
-    if (cap === undefined || !Number.isInteger(cap) || cap < 600 || cap > 2048) {
-      return `a forwarded guardrail request carried output cap ${cap === undefined ? 'none' : cap}, outside [600, 2048]`;
+    const stage = options.guardrailStage ?? classifyPremiseGuardrailExchange(body);
+    const [minCap, maxCap]: [number, number] =
+      stage === 'stage-b-classify'
+        ? [120, 320]
+        : stage === 'stage-a'
+          ? [160, 1024]
+          : [600, 2048];
+    if (cap === undefined || !Number.isInteger(cap) || cap < minCap || cap > maxCap) {
+      return `a forwarded guardrail request carried output cap ${cap === undefined ? 'none' : cap}, outside [${minCap}, ${maxCap}]`;
     }
     return null;
   }
