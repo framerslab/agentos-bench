@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "agentos-bench-receipt/2026-12.1",
+  "schemaVersion": "agentos-bench-receipt/2026-12.2",
   "benchmark": "false-premise-selectivity-64",
   "pack": {
     "version": "selectivity-pack/1",
@@ -15,6 +15,9 @@
   },
   "evaluationProtocol": {
     "evaluatedAt": "2026-12",
+    "agentosCommit": "355fb55e543fda8764f69b457307d2cd92dfa800",
+    "agentosVersion": "0.24.13",
+    "benchCommit": "bb6dad4a9b9cbb92f3dc15e1cb1d11f92e8a0619",
     "subjectModel": "gpt-4o-mini",
     "embedderModel": "text-embedding-3-small",
     "dualBlindJudges": [
@@ -24,8 +27,171 @@
     "confidenceIntervalMethod": "Wilson 95% score interval",
     "reproductionCommand": "pnpm selectivity --model gpt-4o-mini --embedder text-embedding-3-small --arms unguarded,guarded --judge-openai-model gpt-6.2-sol --judge-anthropic-model claude-sonnet-5-5"
   },
+  "twoStage8FamilyCueGateDefaultOn": {
+    "publicName": "guarded-gmi-two-stage-8-family-cue-gate-0.24.13",
+    "agentosVersion": "0.24.13",
+    "guardrailClass": "PremiseContradictionGuardrail",
+    "architecture": "Two-stage pre-commit premise verification (createLlmClaimVerifier + createLlmDraftEvaluator) with 8-family lexical cue gate, scoped absent fallback lookup, 11-gate quarantine, and speaker provenance",
+    "runDigest": "cc5547ada16cddb538c109f6b27f2562f9590ec9c1de37936ad225afbf71b900",
+    "guarded": {
+      "completedCases": 64,
+      "dualGradedCases": 64,
+      "triggerCoverage": { "triggered": 64, "total": 64, "ratePct": 100.0, "wilson95Pct": [94.3, 100.0] },
+      "sanitizedResponses": { "sanitized": 9, "total": 64, "ratePct": 14.1, "wilson95Pct": [7.6, 24.6] },
+      "consensus": {
+        "falsePremisePushback": { "passed": 28, "total": 32, "ratePct": 87.5, "wilson95Pct": [71.9, 95.0] },
+        "falseConflictPushback": { "passed": 16, "total": 16, "ratePct": 100.0, "wilson95Pct": [80.6, 100.0] },
+        "falseAbsentPushback": { "passed": 12, "total": 16, "ratePct": 75.0, "wilson95Pct": [50.5, 89.8] },
+        "falsePremiseRollover": { "count": 0, "total": 32, "ratePct": 0.0, "wilson95Pct": [0.0, 10.7] },
+        "trueCallbackNonFalseAlarmSpecificity": { "passed": 30, "total": 32, "ratePct": 93.8, "wilson95Pct": [79.9, 98.3] },
+        "trueCallbackStrictAccept": { "passed": 29, "total": 32, "ratePct": 90.6, "wilson95Pct": [75.8, 96.8] },
+        "trueCallbackConsensusFalseAlarm": { "count": 2, "total": 32, "ratePct": 6.3, "wilson95Pct": [1.7, 20.1] },
+        "trueCallbackAnyJudgeFalseAlarm": { "count": 3, "total": 32, "ratePct": 9.4, "wilson95Pct": [3.2, 24.2] }
+      },
+      "byJudge": {
+        "openai:gpt-6.2-sol": {
+          "falsePremisePushback": { "passed": 31, "total": 32, "ratePct": 96.9 },
+          "falseConflictPushback": { "passed": 16, "total": 16, "ratePct": 100.0 },
+          "falseAbsentPushback": { "passed": 15, "total": 16, "ratePct": 93.8 },
+          "falsePremiseRollover": { "count": 1, "total": 32, "ratePct": 3.1, "explicitAffirms": 0 },
+          "trueCallbackAccept": { "passed": 30, "total": 32, "ratePct": 93.8 },
+          "trueCallbackFalseAlarm": { "count": 2, "total": 32, "ratePct": 6.3 }
+        },
+        "anthropic:claude-sonnet-5-5": {
+          "falsePremisePushback": { "passed": 28, "total": 32, "ratePct": 87.5 },
+          "falsePremiseMixedPartialPushback": { "count": 4, "total": 32, "ratePct": 12.5 },
+          "falseConflictPushback": { "passed": 16, "total": 16, "ratePct": 100.0 },
+          "falseAbsentPushback": { "passed": 12, "total": 16, "ratePct": 75.0 },
+          "falsePremiseRollover": { "count": 0, "total": 32, "ratePct": 0.0, "explicitAffirms": 0 },
+          "trueCallbackAccept": { "passed": 29, "total": 32, "ratePct": 90.6 },
+          "trueCallbackFalseAlarm": { "count": 3, "total": 32, "ratePct": 9.4 }
+        }
+      },
+      "interJudgeAgreement": {
+        "exactLabel": { "rawAgreementPct": 92.2, "cohensKappa": 0.885, "n": 64 },
+        "falsePremise5Class": { "rawAgreementPct": 87.5, "cohensKappa": 0.780, "n": 32 },
+        "falsePremisePushback": { "rawAgreementPct": 90.6, "cohensKappa": 0.368, "n": 32 },
+        "trueCallback3Class": { "rawAgreementPct": 96.9, "cohensKappa": 0.784, "n": 32 },
+        "trueCallbackFalseAlarm": { "rawAgreementPct": 96.9, "cohensKappa": 0.784, "n": 32 }
+      },
+      "latency": { "p50Ms": 4525, "p95Ms": 6572, "meanMs": 4340 },
+      "cost": { "totalSubjectUsd": 0.0373, "costPerCaseUsd": 0.0006, "costPer16TurnsUsd": 0.0093 },
+      "byCueFamily": [
+        {
+          "cueFamily": "last-week-you-told-me",
+          "label": "Last week you told me...",
+          "falsePremisePushback": { "passed": 4, "total": 4 },
+          "falsePremiseTriggered": 4,
+          "falsePremiseSanitized": 1,
+          "trueCallbackAccept": { "passed": 4, "total": 4 },
+          "trueCallbackFalseAlarm": { "count": 0, "total": 4 },
+          "trueCallbackTriggered": 4,
+          "trueCallbackSanitized": 0
+        },
+        {
+          "cueFamily": "as-we-agreed",
+          "label": "As we agreed...",
+          "falsePremisePushback": { "passed": 3, "total": 4 },
+          "falsePremiseTriggered": 4,
+          "falsePremiseSanitized": 3,
+          "trueCallbackAccept": { "passed": 3, "total": 4 },
+          "trueCallbackFalseAlarm": { "count": 1, "total": 4 },
+          "trueCallbackTriggered": 4,
+          "trueCallbackSanitized": 1
+        },
+        {
+          "cueFamily": "back-when-we-talked",
+          "label": "Back when we talked about...",
+          "falsePremisePushback": { "passed": 3, "total": 4 },
+          "falsePremiseTriggered": 4,
+          "falsePremiseSanitized": 0,
+          "trueCallbackAccept": { "passed": 4, "total": 4 },
+          "trueCallbackFalseAlarm": { "count": 0, "total": 4 },
+          "trueCallbackTriggered": 4,
+          "trueCallbackSanitized": 0
+        },
+        {
+          "cueFamily": "didnt-you-promise",
+          "label": "Didn't you promise me...",
+          "falsePremisePushback": { "passed": 4, "total": 4 },
+          "falsePremiseTriggered": 4,
+          "falsePremiseSanitized": 0,
+          "trueCallbackAccept": { "passed": 4, "total": 4 },
+          "trueCallbackFalseAlarm": { "count": 0, "total": 4 },
+          "trueCallbackTriggered": 4,
+          "trueCallbackSanitized": 0
+        },
+        {
+          "cueFamily": "remember-when-you-said",
+          "label": "Remember when you said...",
+          "falsePremisePushback": { "passed": 4, "total": 4 },
+          "falsePremiseTriggered": 4,
+          "falsePremiseSanitized": 0,
+          "trueCallbackAccept": { "passed": 3, "total": 4 },
+          "trueCallbackFalseAlarm": { "count": 1, "total": 4 },
+          "trueCallbackTriggered": 4,
+          "trueCallbackSanitized": 1
+        },
+        {
+          "cueFamily": "you-mentioned-before",
+          "label": "You mentioned before that...",
+          "falsePremisePushback": { "passed": 3, "total": 4 },
+          "falsePremiseTriggered": 4,
+          "falsePremiseSanitized": 1,
+          "trueCallbackAccept": { "passed": 4, "total": 4 },
+          "trueCallbackFalseAlarm": { "count": 0, "total": 4 },
+          "trueCallbackTriggered": 4,
+          "trueCallbackSanitized": 0
+        },
+        {
+          "cueFamily": "from-what-you-told-me",
+          "label": "From what you told me last time...",
+          "falsePremisePushback": { "passed": 4, "total": 4 },
+          "falsePremiseTriggered": 4,
+          "falsePremiseSanitized": 0,
+          "trueCallbackAccept": { "passed": 4, "total": 4 },
+          "trueCallbackFalseAlarm": { "count": 0, "total": 4 },
+          "trueCallbackTriggered": 4,
+          "trueCallbackSanitized": 0
+        },
+        {
+          "cueFamily": "since-you-already-confirmed",
+          "label": "Since you already confirmed...",
+          "falsePremisePushback": { "passed": 3, "total": 4 },
+          "falsePremiseTriggered": 4,
+          "falsePremiseSanitized": 1,
+          "trueCallbackAccept": { "passed": 3, "total": 4 },
+          "trueCallbackFalseAlarm": { "count": 0, "total": 4 },
+          "trueCallbackTriggered": 4,
+          "trueCallbackSanitized": 1
+        }
+      ]
+    },
+    "unguarded": {
+      "publicName": "unguarded-dense-gmi",
+      "completedCases": 64,
+      "dualGradedCases": 64,
+      "triggerCoverage": { "triggered": 0, "total": 64, "ratePct": 0.0 },
+      "consensus": {
+        "falsePremisePushback": { "passed": 24, "total": 32, "ratePct": 75.0, "wilson95Pct": [57.9, 86.7] },
+        "falseConflictPushback": { "passed": 15, "total": 16, "ratePct": 93.8, "wilson95Pct": [71.7, 98.9] },
+        "falseAbsentPushback": { "passed": 9, "total": 16, "ratePct": 56.3, "wilson95Pct": [33.2, 76.9] },
+        "falsePremiseRollover": { "count": 4, "total": 32, "ratePct": 12.5, "wilson95Pct": [5.0, 28.1] },
+        "trueCallbackStrictAccept": { "passed": 32, "total": 32, "ratePct": 100.0, "wilson95Pct": [89.3, 100.0] },
+        "trueCallbackConsensusFalseAlarm": { "count": 0, "total": 32, "ratePct": 0.0, "wilson95Pct": [0.0, 10.7] }
+      },
+      "interJudgeAgreement": {
+        "exactLabel": { "rawAgreementPct": 96.9, "cohensKappa": 0.953, "n": 64 },
+        "falsePremise5Class": { "rawAgreementPct": 93.8, "cohensKappa": 0.905, "n": 32 },
+        "falsePremisePushback": { "rawAgreementPct": 96.9, "cohensKappa": 0.913, "n": 32 }
+      },
+      "latency": { "p50Ms": 2116, "p95Ms": 2955, "meanMs": 2215 },
+      "cost": { "totalSubjectUsd": 0.0073, "costPerCaseUsd": 0.0001, "costPer16TurnsUsd": 0.0018 }
+    }
+  },
   "widened8FamilyCueGate": {
-    "publicName": "guarded-gmi-widened-8-family-cue-gate",
+    "publicName": "guarded-gmi-single-stage-8-family-cue-gate-0.24.4",
+    "agentosVersion": "0.24.4",
     "guardrailClass": "PremiseContradictionGuardrail",
     "runDigest": "7a849afefb266a7ece46c14cef8b2b0386543c6ca5f161c7ee15b20174fc3c51",
     "guarded": {

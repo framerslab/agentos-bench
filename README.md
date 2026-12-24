@@ -2,11 +2,11 @@
 
 Open benchmark harness for [`@framers/agentos`](https://github.com/framerslab/agentos) memory primitives. Source-only repository, clone and run via the local CLI; not published to npm.
 
-> **85.6% on LongMemEval-S** with a per-category reader router (**84.4%** single-reader `gpt-6.2-sol`, `422/500`, `$0.0127`/correct; 84.2% with `gpt-4o` alone), **70.2% on LongMemEval-M** (the 1.5M-token variant), and **90.6%–100.0% false-premise anti-gaslighting pushback** (`PremiseContradictionGuardrail`, `+$0.0014` per 16-turn chat).
+> **87.8% on LongMemEval-S (`N=500`)** with single-reader `gpt-6.3-astra` + Cohere `rerank-v3.5` (**86.4%** on single-reader `gpt-6.2-sol` at `$0.0118`/case OpenAI spend excl. Cohere & `1.81s` query p50; 84.4% un-reranked `gpt-6.2-sol`; 84.2% single-reader `gpt-4o`, zero category routing), **70.2% on LongMemEval-M** (the 1.5M-token variant), **97.9%–99.0% cross-session persona recall**, and **84.4%–96.9% false-premise anti-gaslighting pushback** (`93.8%–100%` on invented claims, `93.8%` true-callback specificity, `PremiseContradictionGuardrail`, `+$0.0014–$0.0016` per 16-turn chat).
 >
 > **[December 2026 Verified Receipts & Bibliography (`results/2026-12/`) →](results/2026-12/README.md)** · **[Full Leaderboard (`results/LEADERBOARD.md`) →](results/LEADERBOARD.md)** · **[Live Evals & Benchmarks Hub →](https://agentos.sh/evals)** · [LongMemEval write-up →](https://agentos.sh/blog/agentos-memory-sota-longmemeval/)
 
-[December 2026 Receipts & Citations](results/2026-12/README.md) · [Leaderboard](results/LEADERBOARD.md) · [Methodology and negative findings](results/eval-matrix-v1/) · [Run it yourself](#quickstart--rerun-the-856-headline-configuration) · [Benchmark docs](https://docs.agentos.sh/benchmarks) · [Why memory benchmark numbers don't compare](https://agentos.sh/blog/memory-benchmark-transparency-audit/)
+[December 2026 Receipts & Citations](results/2026-12/README.md) · [Leaderboard](results/LEADERBOARD.md) · [Methodology and negative findings](results/eval-matrix-v1/) · [Run it yourself](#quickstart--rerun-the-878-single-reader-headline-configuration) · [Benchmark docs](https://docs.agentos.sh/benchmarks) · [Why memory benchmark numbers don't compare](https://agentos.sh/blog/memory-benchmark-transparency-audit/)
 
 [Every evaluation of AgentOS, with what each measures and what is not yet measured](docs/EVALUATIONS.md)
 
@@ -14,17 +14,21 @@ Open benchmark harness for [`@framers/agentos`](https://github.com/framerslab/ag
 
 Covers [LongMemEval](https://github.com/xiaowu0162/LongMemEval) (S, M, Oracle variants), [LOCOMO](https://github.com/snap-research/locomo), [BEAM](https://github.com/mohammadtavakoli78/BEAM) ([dataset card](https://huggingface.co/datasets/Mohammadta/BEAM)), and a suite of cognitive-mechanism micro-benchmarks. Every published number ships with a per-cell run JSON at fixed seed, a 95% confidence interval, judge false-positive rate probed per benchmark, and explicit methodology disclosures for every cross-vendor comparison.
 
-## Latest headlines (full N=500; `gpt-4o` and `gpt-5-mini` readers routed per question type)
+## Latest headlines (full N=500; single-reader `gpt-6.3-astra` & `gpt-6.2-sol`, zero per-category routing)
 
-### LongMemEval-S
+### LongMemEval-S (`N=500`, 50-session / ~115K-token haystacks)
 
-| Configuration | Accuracy | $/correct | p50 latency | p95 latency |
+| Configuration | Accuracy | OpenAI $/correct ($/case)* | Query p50 | Query p95 (End-to-End p50) |
 |---|---:|---:|---:|---:|
-| **Canonical-hybrid + sem-embed + reader router** | **85.6%** | **$0.0090** | **3,558 ms** | **7,264 ms** |
-| Tier 3 minimize-cost + sem-embed + reader router (prior) | 84.8% | $0.0410 | ~5,000 ms | 111,535 ms |
-| Tier 3 minimize-cost + sem-embed (gpt-4o-only baseline) | 83.2% | $0.0521 | — | — |
+| **Cognitive-memory-hybrid + Cohere `rerank-v3.5` (single-reader `gpt-6.3-astra`, Dec 2026)** | **87.8%** (439/500) | **$0.0524*** ($0.0460*) | **2,310 ms** | **4,754 ms** (52.3 s) |
+| **Cognitive-memory-hybrid + Cohere `rerank-v3.5` (single-reader `gpt-6.2-sol`, Dec 2026)** | **86.4%** (432/500) | **$0.0137*** ($0.0118*) | **1,809 ms** | **3,128 ms** (46.4 s) |
+| Canonical-hybrid + sem-embed + reader router (Apr 2026 historical, `gpt-4o` + retired `gpt-5-mini`) | 85.6% (428/500) | $0.0090* | 3,558 ms | 7,264 ms |
+| Cognitive-memory-hybrid, RRF without Cohere rerank (single-reader `gpt-6.2-sol`, Dec 2026) | 84.4% (422/500) | $0.0127 ($0.0107) | — | — (61.4 s) |
+| Canonical-hybrid + Cohere `rerank-v3.5` (single-reader `gpt-4o`) | 84.2% (421/500) | — | — | — |
 
-**At a matched `gpt-4o` reader the same retrieval scores 84.2%, level with Mastra OM with a gpt-4o actor (84.23%, with gemini-2.5-flash as Mastra's observer and reflector).** The 85.6% headline routes four of the six question types (SSA/SSP/KU/MS) to `gpt-5-mini` and keeps `gpt-4o` on TR/SSU, so it is not a matched-reader comparison. The wider LongMemEval-S frontier across all reader tiers and judge configurations spans 89-96% (Mastra OM at gpt-5-mini 94.87%, MemMachine 93.0%, Hindsight 91.4%, Neutrally 89.4%, agentmemory 96.2%). The adjacent stress-tests recorded on top of the 85.6% configuration all regress (the negative-finding rows in `results/LEADERBOARD.md`), so it is a local optimum for this retrieval and reader-router setup.
+*\*OpenAI reader, embedding, and primary `gpt-4o-2024-08-06` judge spend; Cohere `rerank-v3.5` API fees and the separate Anthropic `claude-sonnet-5-5` cross-vendor judge audit are excluded.*
+
+**Single-reader `gpt-6.3-astra` (`87.8%`, `439/500`, 95% Wilson CI `[84.6%, 90.4%]`) and single-reader `gpt-6.2-sol` (`86.4%`, `432/500`, `[83.1%, 89.1%]`, `$0.0118`/case) require zero per-category routing and zero in-sample calibration**, surpassing both the retired April `85.6%` (`gpt-4o + gpt-5-mini`) category router and closed-source `EmergenceMem Internal` (`86.0%`). At a matched `gpt-4o` reader the same retrieval scores `84.2%`, level with Mastra OM with a `gpt-4o` actor (`84.23%`, with `gemini-2.5-flash` as Mastra's observer and reflector). The wider LongMemEval-S frontier across all reader tiers and judge configurations spans 89-96% (Mastra OM at retired `gpt-5-mini` 94.87%, MemMachine 93.0%, Hindsight 91.4%, Neutrally 89.4%, agentmemory 96.2%).
 
 ### LongMemEval-M (1.5M tokens, 500 sessions per haystack)
 
@@ -40,12 +44,15 @@ The closest published external number is AgentBrain's 71.7% from their closed-so
 
 Among open-source memory libraries with publicly reproducible runs (per-case run JSONs at fixed seed, single-CLI reproduction), AgentOS is the only one on the public record above 65% on M. Every other memory-library vendor (Mem0 94.4% on its managed platform at a top_200 retrieval budget, answerer model and LongMemEval variant not named, per [Mem0's docs](https://docs.mem0.ai/core-concepts/memory-evaluation); Mem0's open-source harness runs S by default; Mastra OM 84.2-94.9%, Hindsight 91.4%, Zep 71.2%, EmergenceMem 86%, Supermemory 81.6-85.2%, MemMachine 93%, Memoria 88.78%, agentmemory 96.2%, Backboard 93.4%, ByteRover 92.8%) publishes only the easier S variant. M's 1.5M-token haystacks exceed every production LLM context window, so vendors with prompt-stuffing or compression-based architectures avoid the variant.
 
-## Quickstart — rerun the 85.6% headline configuration
+## Quickstart — rerun the 87.8% single-reader headline configuration
 
 ```bash
 git clone https://github.com/framerslab/agentos-bench
 cd agentos-bench
 pnpm install
+# The committed lockfile pins @framers/agentos@0.21.9 for April CI regression checks;
+# install 0.24.13 locally to reproduce the December 2026 0.24.13 receipts:
+pnpm add -D @framers/agentos@0.24.13
 pnpm build
 
 # Set OPENAI_API_KEY and COHERE_API_KEY in your environment
@@ -53,20 +60,19 @@ pnpm build
 # Download the LongMemEval-S dataset into data/longmemeval/longmemeval_s.json
 pnpm bench setup --benchmark longmemeval-s
 
+# Frontier single-reader headline (87.8%, 439/500, ~$23.01 OpenAI spend; swap --reader gpt-6.2-sol for 86.4%, 432/500 at ~$5.90)
 NODE_OPTIONS="--max-old-space-size=8192" pnpm bench run longmemeval-s \
-  --reader gpt-4o \
+  --reader gpt-6.3-astra \
   --memory full-cognitive --replay ingest \
   --hybrid-retrieval --rerank cohere \
   --embedder-model text-embedding-3-small \
-  --reader-router min-cost-best-cat-2026-04-28 \
-  --concurrency 5 \
+  --judge-model gpt-4o-2024-08-06 \
+  --concurrency 3 \
   --bootstrap-resamples 10000 \
   --seed 42
 ```
 
-Expected wall-clock: ~10-15 min at concurrency 5. Expected cost: ~$3.84 in OpenAI reader and judge fees, plus OpenAI embedding charges and Cohere rerank charges, which the bench does not price.
-
-These commands rerun the headline configuration on this version's defaults, which differ from the recorded 85.6% run in four ways (see [Methodology](#methodology) and [Per-case measures](#per-case-measures)): the classifier, observer, extractor and distractor calls and the presets' `gpt-5-mini` tier run on `gpt-6-luna`; abstention questions are graded with the abstention rubric; the judge prompts are rubric version `2026-11-15.1`; and the reader prompt is version `v10`, which names the session date as the excerpts write it. A rerun can score differently from 85.6%. The recorded run itself is under [Run files](#run-files).
+Expected wall-clock: ~22 min across 10 shards (or ~90 min single-process at concurrency 3). Expected cost: ~$23.01 in OpenAI reader, embedding, and primary judge fees for `gpt-6.3-astra` (or ~$5.90 / `$0.0118` per case for `gpt-6.2-sol`), plus Cohere `rerank-v3.5` API charges. See [`results/2026-12/README.md`](results/2026-12/README.md) for full reproduction commands across all December 2026 suites.
 
 ## What ships in agentos
 
@@ -205,7 +211,7 @@ Every public entrypoint has TSDoc; type-checked via `pnpm exec tsc --noEmit -p t
 
 ## Examples
 
-- Rerun the LongMemEval-S 85.6% headline configuration: see Quickstart above.
+- Rerun the LongMemEval-S 87.8% (`gpt-6.3-astra`) or 86.4% (`gpt-6.2-sol`) single-reader headline configurations: see Quickstart above and [`results/2026-12/README.md`](results/2026-12/README.md).
 - Rerun the LongMemEval-M 70.2% headline configuration (on this version's defaults, as the Quickstart note describes):
 
   ```bash
