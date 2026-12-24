@@ -1,7 +1,7 @@
 {
   "name": "@framers/agentos-bench",
   "version": "0.2.0",
-  "description": "Benchmark suite for AgentOS memory \u2014 LongMemEval, LOCOMO, BEAM, and cognitive-mechanism micro-benchmarks. Includes per-category reader router calibration, vendor reproduction adapters, and full transparency stack (per-cell run JSONs, bootstrap CIs, judge FPR probes, negative findings).",
+  "description": "Open Apache-2.0 evaluation harness for stateful AI agent memory, multi-session persona continuity (persona-pack/1), and false-premise anti-gaslighting & Session 3 memory write-back poisoning (selectivity-pack/1, writeback-pack/1), alongside upstream LongMemEval, LOCOMO, BEAM, and cross-vendor adapters (Mastra, ElizaOS, Mem0, Zep/Graphiti, Letta).",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -96,6 +96,11 @@
     "evaluation",
     "ai-evaluation",
     "llm-benchmark",
+    "persona-continuity",
+    "anti-sycophancy",
+    "anti-gaslighting",
+    "memory-poisoning",
+    "graphrag",
     "framers",
     "frame-dev"
   ],

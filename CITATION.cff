@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+title: "agentos-bench: Open Memory, Multi-Session Persona Continuity, and Anti-Gaslighting Evaluation Suites for Stateful AI Agents"
+message: "If you use agentos-bench, persona-pack/1, selectivity-pack/1, or writeback-pack/1 in your research or framework benchmarks, please cite this repository."
+type: software
+authors:
+  - name: "Framers Lab"
+    website: "https://frame.dev"
+repository-code: "https://github.com/framerslab/agentos-bench"
+url: "https://agentos.sh/evals"
+license: Apache-2.0
+version: "0.2.0"
+date-released: "2026-12-24"
+keywords:
+  - ai-agents
+  - agent-memory
+  - persona-continuity
+  - anti-gaslighting
+  - anti-sycophancy
+  - memory-poisoning
+  - longmemeval
+  - graphrag
+  - benchmark
