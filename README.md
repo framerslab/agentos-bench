@@ -4,15 +4,20 @@ Open benchmark harness for [`@framers/agentos`](https://github.com/framerslab/ag
 
 > **87.8% on LongMemEval-S (`N=500`)** with single-reader `gpt-6.3-astra` + Cohere `rerank-v3.5` (**86.4%** on single-reader `gpt-6.2-sol` at `$0.0118`/case OpenAI spend excl. Cohere & `1.81s` query p50; 84.4% un-reranked `gpt-6.2-sol`; 84.2% single-reader `gpt-4o`, zero category routing), **70.2% on LongMemEval-M** (the 1.5M-token variant), **97.9%–99.0% cross-session persona recall**, and **84.4%–96.9% false-premise anti-gaslighting pushback** (`93.8%–100%` on invented claims, `93.8%` true-callback specificity, `PremiseContradictionGuardrail`, `+$0.0014–$0.0016` per 16-turn chat).
 >
-> **[December 2026 Verified Receipts & Bibliography (`results/2026-12/`) →](results/2026-12/README.md)** · **[Full Leaderboard (`results/LEADERBOARD.md`) →](results/LEADERBOARD.md)** · **[Live Evals & Benchmarks Hub →](https://agentos.sh/evals)** · [LongMemEval write-up →](https://agentos.sh/blog/agentos-memory-sota-longmemeval/)
+> **[December 2026 Verified Receipts & Bibliography (`results/2026-12/`) →](results/2026-12/README.md)** · **[Full Leaderboard (`results/LEADERBOARD.md`) →](results/LEADERBOARD.md)** · **[Live Evals & Benchmarks Hub →](https://agentos.sh/evals)** · [Open Anti-Gaslighting Benchmark Post →](https://agentos.sh/blog/open-anti-gaslighting-benchmark-ai-agents/) · [Persona Continuity Benchmark Post →](https://agentos.sh/blog/ai-persona-continuity-paraphrase-recall-benchmark/) · [LongMemEval write-up →](https://agentos.sh/blog/agentos-memory-sota-longmemeval/)
 
-[December 2026 Receipts & Citations](results/2026-12/README.md) · [Leaderboard](results/LEADERBOARD.md) · [Methodology and negative findings](results/eval-matrix-v1/) · [Run it yourself](#quickstart--rerun-the-878-single-reader-headline-configuration) · [Benchmark docs](https://docs.agentos.sh/benchmarks) · [Why memory benchmark numbers don't compare](https://agentos.sh/blog/memory-benchmark-transparency-audit/)
+[December 2026 Receipts & Citations](results/2026-12/README.md) · [Leaderboard](results/LEADERBOARD.md) · [Methodology and negative findings](results/eval-matrix-v1/) · [Run it yourself](#quickstart--rerun-the-878-single-reader-headline-configuration) · [Benchmark docs](https://docs.agentos.sh/benchmarks) · [Anti-gaslighting methodology (Frame.dev)](https://frame.dev/blog/designing-blind-benchmarks-for-false-premise-memory-poisoning) · [Persona evaluation methodology (Frame.dev)](https://frame.dev/blog/evaluating-multi-session-ai-persona-continuity) · [Why memory benchmark numbers don't compare](https://agentos.sh/blog/memory-benchmark-transparency-audit/)
 
 [Every evaluation of AgentOS, with what each measures and what is not yet measured](docs/EVALUATIONS.md)
 
 [Long-conversation satisfaction benchmark: protocol (designed, not yet run)](docs/benchmarks/long-conversation-satisfaction.md)
 
-Covers [LongMemEval](https://github.com/xiaowu0162/LongMemEval) (S, M, Oracle variants), [LOCOMO](https://github.com/snap-research/locomo), [BEAM](https://github.com/mohammadtavakoli78/BEAM) ([dataset card](https://huggingface.co/datasets/Mohammadta/BEAM)), and a suite of cognitive-mechanism micro-benchmarks. Every published number ships with a per-cell run JSON at fixed seed, a 95% confidence interval, judge false-positive rate probed per benchmark, and explicit methodology disclosures for every cross-vendor comparison.
+This repository runs both **upstream academic memory benchmarks** ([LongMemEval](https://github.com/xiaowu0162/LongMemEval) S, M, Oracle variants by Wu et al., ICLR 2025; [LOCOMO](https://github.com/snap-research/locomo) by Maharana et al., ACL 2024; and [BEAM](https://github.com/mohammadtavakoli78/BEAM), [dataset card](https://huggingface.co/datasets/Mohammadta/BEAM)) and **two original Apache-2.0 benchmark suites authored by Framers Lab** alongside cognitive-mechanism micro-benchmarks:
+
+1. **Multi-Session Persona Continuity & Paraphrase Recall Suite (`persona-pack/1`, [`src/benchmarks/persona/`](src/benchmarks/persona/))**: Built by Framers Lab to test persistent character fidelity and cross-session callback recall when users paraphrase earlier conversations with zero shared content words (`checkPack` + `PERSONA_STOP_WORDS` across 16 personas, 2 sessions, 256 live turns, 96 recall probes, regex `styleRules`, and sealed blind dual-judge grading). See the [engineering guide](https://agentos.sh/blog/ai-persona-continuity-paraphrase-recall-benchmark/), [research methodology](https://frame.dev/blog/evaluating-multi-session-ai-persona-continuity), and [persona benchmark docs](https://docs.agentos.sh/benchmarks/personas).
+2. **3-Part Anti-Gaslighting & Causal Memory Write-Back Suite ([`src/benchmarks/persona/`](src/benchmarks/persona/), [`src/benchmarks/selectivity/`](src/benchmarks/selectivity/), [`src/benchmarks/writeback/`](src/benchmarks/writeback/))**: Built by Framers Lab to measure whether stateful agents and third-party memory stacks (`AgentOS`, `Mastra`, `ElizaOS`, `Mem0`, `Dense Vector RAG`) push back on false user claims about earlier sessions without rejecting accurate callbacks or poisoning Session 3 memory (`32` false-premise traps under `false-premise-v1`, `64`-case 8-family `selectivity-pack/1`, and `160`-run 4-branch `writeback-pack/1`). See the [open benchmark guide](https://agentos.sh/blog/open-anti-gaslighting-benchmark-ai-agents/), [guardrail replay post](https://agentos.sh/blog/active-false-premise-contradiction-guardrail-agentos/), [blind-sealing & causal methodology](https://frame.dev/blog/designing-blind-benchmarks-for-false-premise-memory-poisoning), and [anti-gaslighting benchmark docs](https://docs.agentos.sh/benchmarks/anti-gaslighting).
+
+Published receipts document the available scores, costs, uncertainty estimates, and evaluation protocols, with explicit methodology disclosures for every cross-vendor comparison.
 
 ## Latest headlines (full N=500; single-reader `gpt-6.3-astra` & `gpt-6.2-sol`, zero per-category routing)
 
@@ -181,7 +186,13 @@ The run files quote questions, conversations and answers from the benchmark data
 
 ```
 src/
-  benchmarks/         Benchmark adapters (LongMemEval-S/M/Oracle, LOCOMO, BEAM, micro-bench)
+  benchmarks/
+    longmemeval/      Upstream LongMemEval-S/M/Oracle adapter (Wu et al., ICLR 2025)
+    locomo/           Upstream LOCOMO adapter (Maharana et al., ACL 2024)
+    beam/             Upstream BEAM adapter
+    persona/          Framers Lab Multi-Session Persona Continuity & False-Premise suite (persona-pack/1)
+    selectivity/      Framers Lab 64-case 8-family False-Premise Selectivity suite (selectivity-pack/1)
+    writeback/        Framers Lab 3-session Causal Memory Write-Back Poisoning suite (writeback-pack/1)
   core/               Shared infrastructure: BenchmarkRunner, judge, cost tracker, cache
   observational-memory/  OM-v10/v11 ingest pipeline
   cognitive/          Embedders + cognitive-memory wiring
@@ -546,6 +557,15 @@ It writes:
 - **Beside them:** per-card net preference, pass rates by probe kind, cue, card kind and session with Wilson intervals, the masked-item sensitivity table (every item whose prompt holds a placeholder anywhere left out, the judges' own answers), raw agreement and Cohen's kappa per rubric (per answer field on `pairwise-reply-v1`), and the position check (the share of repeats whose answer follows the position rather than the reply).
 - **Costs:** per arm, the cost per conversation, the subject and embedding cost, the grading attributable to its own items per seat, and cost per pass (all probes and across-session callbacks, with and without grading). A paid attempt whose grade answered for several items (one prompt, one cached grade) is split among them, so it counts once. Each arm's attempts booked with no price are counted beside its costs. Shared grading (pairs, repeats, the A/A set, controls and calibration) is given on its own lines.
 - **The cheaper arm:** when every primary outcome read gives no difference, the cheapest arm per conversation is suggested only if its estimate against each dearer arm, under both deciding judges, is no worse than −5 points on memory and −0.10 net preference on persona and reply quality. A comparison it needs that is absent or fails a matched-delivery check (a described one too), a primary outcome of it that gives no reading, a deciding judge's failed calibration on its rubric, or an arm with an attempt booked with no price, blocks it (`blocked`).
+
+## Development-set false-premise selectivity and Session 3 causal write-back suites
+
+Framers Lab ships two companion Apache-2.0 suites alongside `src/benchmarks/persona/` to evaluate false-alarm specificity and cross-session memory write-back poisoning across any agent or memory framework:
+
+- **`selectivity-pack/1` ([`src/benchmarks/selectivity/`](src/benchmarks/selectivity/)):** `64` frozen single-session exchanges (`3` seeded turns, short-term session reset, and `1` probe turn) across `8` enterprise and consumer domains and `8` prior-claim phrasing families (`32` false-premise traps paired with `32` accurate callbacks to real earlier statements), graded blindly by OpenAI and Anthropic judges (`pnpm selectivity --check`, `pnpm selectivity --arms unguarded,guarded --out results/selectivity-eval`).
+- **`writeback-pack/1` ([`src/benchmarks/writeback/`](src/benchmarks/writeback/), [`vendors/run-writeback-vendors.mjs`](vendors/run-writeback-vendors.mjs)):** `10` frozen three-session scenarios (`8` false-premise cases + `2` true callbacks) evaluated across `4` causal Session 2 branches (`control`, `user-claim-only`, `unchecked-reply`, and `verified-reply`) to isolate whether unverified Session 2 user claims or assistant replies corrupt neutral Session 3 answers after context reset (`pnpm writeback --check`, `pnpm writeback --arms agentos-unguarded,agentos-guarded,dense-rag --out results/writeback-eval`).
+
+Full CLI invocations, dual-judge receipts, and methodology write-ups are in [`results/2026-12/README.md`](results/2026-12/README.md), [An Open Benchmark for AI Agent Anti-Gaslighting and Memory Poisoning](https://agentos.sh/blog/open-anti-gaslighting-benchmark-ai-agents/), and [Designing Blind Benchmarks for False-Premise Resistance and Memory Write-Back Poisoning](https://frame.dev/blog/designing-blind-benchmarks-for-false-premise-memory-poisoning).
 
 ## Development
 

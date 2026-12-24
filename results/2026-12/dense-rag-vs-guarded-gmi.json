@@ -5,6 +5,9 @@
   "guardrailSourceUrl": "https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/builtin/PremiseContradictionGuardrail.ts",
   "evaluationProtocol": {
     "evaluatedAt": "2026-12",
+    "packId": "persona-pack/1",
+    "packSha256": "0f242d55ee5211f117278827a9617262a94684cdf4a9abb328314f34fd1e46ce",
+    "packAvailability": "Held-out 16-card Framers Lab evaluation pack kept off public GitHub to prevent prompt-tuning and pretraining contamination; validate custom persona-pack/1 bundles via pnpm bench persona check (see tests/helpers/personaFixture.ts for the 2-card schema fixture).",
     "personas": 16,
     "sessionsPerPersona": 2,
     "turnsPerPersona": 16,
