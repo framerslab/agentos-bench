@@ -169,7 +169,7 @@ curl -L -O https://media.githubusercontent.com/media/framerslab/agentos-bench/ma
 
 That file is the 85.6% LongMemEval-S run (`passedCases` 428 of `totalCases` 500).
 
-Four run files are not published, because their per-case error text holds local build paths. Their pointers stay in the tree and their downloads answer 404. Three are crashed runs (the BEAM 100K and two LongMemEval-S runs below); the fourth is the superseded LongMemEval-M top-K=50 run (57.6%, 288/500) that `results/LEADERBOARD.md` and `results/eval-matrix-v1/comparison-table.md` cite:
+In December 2026 the stored error text in eleven run files was edited. In the string values of `error` and `scoringError` keys, a local checkout path became `<local-checkout>` and a saved HTML error page became `<html error page removed>`; the rest of each message, such as the module that was not found or the HTTP status, is as the run wrote it. No answer, score or measurement was touched, and applying those two replacements to a file's earlier LFS object gives its current one. Seven of those files were already published, and their LFS object ids changed with the edit. The other four had been held back until then and are published as edited. Three of the four are crashed runs (the BEAM 100K and two LongMemEval-S runs below); the fourth is the superseded LongMemEval-M top-K=50 run (57.6%, 288/500) that `results/LEADERBOARD.md` and `results/eval-matrix-v1/comparison-table.md` cite:
 
 - `2026-04-27T02-57-10-370--beam-100k--gpt-4o--full-cognitive--ingest.json`
 - `2026-04-28T23-35-11-601--longmemeval-m--gpt-4o--full-cognitive--ingest.json`
