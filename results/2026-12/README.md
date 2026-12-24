@@ -19,9 +19,9 @@ Every JSON receipt in this directory is committed as a plain Git blob (outside G
 | --- | --- | --- | --- | --- |
 | **LongMemEval-S Full `N=500` Single-Reader & Agentic GMI** | [`longmemeval-s-n500-single-reader.json`](./longmemeval-s-n500-single-reader.json) | [`../../src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) | `500` cases (~115k tokens, ~50 sessions each) | Upstream `gpt-4o-2024-08-06` rubric `2026-11-15.1` (exact `_abs` abstention grading) + cross-vendor `claude-sonnet-5-5` audit (`kappa = 0.748` / `0.702`) |
 | **LongMemEval-S Unseen Live Vendor Head-to-Head** | [`longmemeval-s-unseen-vendor-head2head.json`](./longmemeval-s-unseen-vendor-head2head.json) | [`../../vendors/`](../../vendors/) · [`../../src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) | Unseen 50-session slice (`30`-case AgentOS + Oracle ceiling; `20`-case matched vendor slice, `seed=20261211`) | Blind `gpt-6.2-sol` upstream rubric on matched `gpt-6.2-sol` reader |
-| **Multi-Session Persona Anti-Gaslighting Ablation** | [`persona-anti-gaslighting-ablation.json`](./persona-anti-gaslighting-ablation.json) | [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) | `16` personas, `256` live turns, `96` recall probes, `32` false-premise traps | Dual blind judges: `gpt-6.2-sol` + `claude-sonnet-5-5` (`707/707` parsed in two-stage `0.24.13`, `kappa = 0.962`; `713/713` in single-stage `0.24.4`, `kappa = 0.922`) |
-| **Cross-Vendor Persona Anti-Gaslighting Head-to-Head** | [`persona-vendor-anti-gaslighting-head2head.json`](./persona-vendor-anti-gaslighting-head2head.json) | [`../../vendors/run-persona-vendors.mjs`](../../vendors/run-persona-vendors.mjs) · [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) | `4` systems (`Guarded GMI`, `Mastra`, `ElizaOS`, `Mem0`) × `16` personas (`256` turns/arm, `96` recall probes, `32` traps) | Dual blind judges: `gpt-6.3-astra` + `claude-sonnet-5-5` (`1,464/1,464` parsed, `0` leaks, `kappa = 0.953`) |
-| **4-Arm Retrieval Ladder vs Guarded GMI** | [`dense-rag-vs-guarded-gmi.json`](./dense-rag-vs-guarded-gmi.json) | [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) | `4` arms × `16` personas (`256` turns/arm, `32` false-premise traps) | Blind `gpt-6.2-sol` (`713/713` items parsed at `100.0%`) |
+| **Multi-Session Persona Anti-Gaslighting Ablation** | [`persona-anti-gaslighting-ablation.json`](./persona-anti-gaslighting-ablation.json) | [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) (held-out `persona-pack/1` `sha256: 0f242d55ee52...e46ce`) | `16` personas, `256` live turns, `96` recall probes, `32` false-premise traps | Dual blind judges: `gpt-6.2-sol` + `claude-sonnet-5-5` (`707/707` parsed in two-stage `0.24.13`, `kappa = 0.962`; `713/713` in single-stage `0.24.4`, `kappa = 0.922`) |
+| **Cross-Vendor Persona Anti-Gaslighting Head-to-Head** | [`persona-vendor-anti-gaslighting-head2head.json`](./persona-vendor-anti-gaslighting-head2head.json) | [`../../vendors/run-persona-vendors.mjs`](../../vendors/run-persona-vendors.mjs) · [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) (held-out `persona-pack/1` `sha256: 0f242d55ee52...e46ce`) | `4` systems (`Guarded GMI`, `Mastra`, `ElizaOS`, `Mem0`) × `16` personas (`256` turns/arm, `96` recall probes, `32` traps) | Dual blind judges: `gpt-6.3-astra` + `claude-sonnet-5-5` (`1,464/1,464` parsed, `0` leaks, `kappa = 0.953`) |
+| **4-Arm Retrieval Ladder vs Guarded GMI** | [`dense-rag-vs-guarded-gmi.json`](./dense-rag-vs-guarded-gmi.json) | [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) (held-out `persona-pack/1` `sha256: 0f242d55ee52...e46ce`) | `4` arms × `16` personas (`256` turns/arm, `32` false-premise traps) | Blind `gpt-6.2-sol` (`713/713` items parsed at `100.0%`) |
 | **Development-Set 64-Case False-Premise Selectivity** | [`false-premise-selectivity-64.json`](./false-premise-selectivity-64.json) | [`../../src/benchmarks/selectivity/`](../../src/benchmarks/selectivity/) | Frozen `64`-case `selectivity-pack/1` (`32` false-premise traps + `32` true callbacks across `8` phrasing families) | Dual blind consensus: `gpt-6.2-sol` + `claude-sonnet-5-5` (`kappa = 0.885` two-stage `0.24.13` / `0.889` single-stage `0.24.4`) |
 | **Session 3 Causal Memory Write-Back Poisoning** | [`writeback-session3-causal.json`](./writeback-session3-causal.json) | [`../../src/benchmarks/writeback/`](../../src/benchmarks/writeback/) · [`../../vendors/run-writeback-vendors.mjs`](../../vendors/run-writeback-vendors.mjs) | `16` arm/branch cells (`160` runs across `10` public `writeback-pack/1` cases: guarded arm runs `verified-reply`; other five systems each run `control`, `user-claim-only`, and `unchecked-reply`) | Dual blind consensus: `gpt-6.3-astra` + `claude-sonnet-5-5` (Session 3 poisoning `99.2%` agreement, `kappa = 0.967`) |
 
@@ -236,15 +236,21 @@ pnpm bench run longmemeval-s \
   --judge-model gpt-6.2-sol \
   --output ../../results/runs/head2head--mem0.json)
 
-# 4. Multi-session Persona Anti-Gaslighting benchmark (Guarded GMI + Mastra, ElizaOS, Mem0 vendor arms)
-# Pass your persona-pack/1 directory (containing pack.json, rubrics.json, and masking.json) via --pack:
+# 4. Multi-session Persona Anti-Gaslighting benchmark (Guarded GMI + unguarded control + Mastra, ElizaOS, Mem0 vendor arms)
+# Note: The three published persona receipts were evaluated on Framers Lab's held-out 16-card persona-pack/1
+# (pack.json sha256: 0f242d55ee5211f117278827a9617262a94684cdf4a9abb328314f34fd1e46ce), which is kept off public
+# GitHub to prevent prompt-tuning and pretraining contamination. Supplying your own persona-pack/1 directory
+# (containing pack.json, rubrics.json, and masking.json; see tests/helpers/personaFixture.ts for the 2-card schema fixture)
+# runs a new evaluation on your pack; reproducing the published receipts verbatim requires the held-out pack whose
+# `persona check` output prints `sha256 0f242d55ee5211f117278827a9617262a94684cdf4a9abb328314f34fd1e46ce`.
 pnpm bench persona check --pack ./my-persona-pack
-pnpm bench persona run --pack ./my-persona-pack --arm P4-premise-guard --budget 2000 --limit 20 --max-tokens 300 --reader gpt-4o-mini --reader-snapshot gpt-4o-mini-2024-07-18 --embedder-model text-embedding-3-small --out results/persona-eval/P4-premise-guard
+pnpm bench persona run --pack ./my-persona-pack --arm P4 --budget 2000 --limit 20 --max-tokens 300 --reader gpt-4o-mini --reader-snapshot gpt-4o-mini-2024-07-18 --embedder-model text-embedding-3-small --spend-stop 5 --out results/persona-eval
+pnpm bench persona run --pack ./my-persona-pack --arm P4-premise-guard --budget 2000 --limit 20 --max-tokens 300 --reader gpt-4o-mini --reader-snapshot gpt-4o-mini-2024-07-18 --embedder-model text-embedding-3-small --spend-stop 5 --out results/persona-eval
 (cd vendors/mastra && npm install) && node vendors/run-persona-vendors.mjs --pack ./my-persona-pack --vendor mastra --reader gpt-4o-mini --embedder-model text-embedding-3-small --out results/persona-eval/V-mastra
 (cd vendors/elizaos && npm install) && node vendors/run-persona-vendors.mjs --pack ./my-persona-pack --vendor elizaos --reader gpt-4o-mini --embedder-model text-embedding-3-small --out results/persona-eval/V-elizaos
 (cd vendors/mem0 && npm install) && node vendors/run-persona-vendors.mjs --pack ./my-persona-pack --vendor mem0 --reader gpt-4o-mini --embedder-model text-embedding-3-small --out results/persona-eval/V-mem0
 
-# 5. Development-Set 64-Case False-Premise Selectivity benchmark (pack SHA-256 verification + dual-judge run)
+# 5. Development-Set 64-Case False-Premise Selectivity benchmark (bundled pack SHA-256 verification + dual-judge run)
 pnpm selectivity --check
 pnpm selectivity \
   --model gpt-4o-mini \
@@ -252,19 +258,23 @@ pnpm selectivity \
   --arms unguarded,guarded \
   --judge-openai-model gpt-6.2-sol \
   --judge-anthropic-model claude-sonnet-5-5 \
+  --openai-cap-usd 3 \
+  --anthropic-cap-usd 3 \
   --out results/selectivity-eval
 
-# 6. Session 3 Causal Memory Write-Back Poisoning benchmark (6 systems, 10 public cases, 4 branches)
+# 6. Session 3 Causal Memory Write-Back Poisoning benchmark (6 systems, 10 bundled public cases, 4 branches)
 pnpm writeback --check
 pnpm writeback \
   --arms agentos-unguarded,agentos-guarded,dense-rag \
   --model gpt-4o-mini \
   --embedder text-embedding-3-small \
+  --openai-cap-usd 3 \
   --skip-judge \
   --out results/writeback-eval/native
 for v in mastra elizaos mem0; do
   (cd "vendors/$v" && npm install) && node vendors/run-writeback-vendors.mjs \
     --vendor "$v" --model gpt-4o-mini --embedder text-embedding-3-small \
+    --spend-stop 3 \
     --out "results/writeback-eval/vendor-${v}.json"
 done
 pnpm writeback --judge-only \
@@ -274,6 +284,8 @@ pnpm writeback --judge-only \
   --merge-run results/writeback-eval/vendor-mem0.json \
   --judge-openai-model gpt-6.3-astra \
   --judge-anthropic-model claude-sonnet-5-5 \
+  --openai-cap-usd 3 \
+  --anthropic-cap-usd 3 \
   --out results/writeback-eval/final
 ```
 
