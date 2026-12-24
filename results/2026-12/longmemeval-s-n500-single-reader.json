@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "agentos-bench-receipt/2026-12.1",
+  "schemaVersion": "agentos-bench-receipt/2026-12.2",
   "benchmark": "longmemeval-s",
   "dataset": {
     "name": "LongMemEval-S",
@@ -12,19 +12,173 @@
   },
   "evaluationProtocol": {
     "evaluatedAt": "2026-12",
+    "agentosCommit": "355fb55e543fda8764f69b457307d2cd92dfa800",
+    "agentosVersion": "0.24.13",
+    "benchCommit": "bb6dad4a9b9cbb92f3dc15e1cb1d11f92e8a0619",
     "shards": 10,
     "embedderModel": "text-embedding-3-small",
-    "judgeModel": "gpt-4o-2024-08-06",
+    "primaryJudgeModel": "gpt-4o-2024-08-06",
+    "crossVendorSecondJudgeModel": "claude-sonnet-5-5",
     "judgeRubricVersion": "2026-11-15.1",
     "judgeRubricNote": "Character-for-character match to upstream LongMemEval evaluate_qa.py get_anscheck_prompt, including dedicated _abs abstention rubric.",
     "confidenceIntervalMethod": "Wilson 95% score interval",
     "missingCasePolicy": "All 500 cases enter the denominator; any case with a runtime or transport error is scored as 0 (incorrect)."
   },
   "configurations": {
-    "cognitive_memory_hybrid_gpt_6_2_sol": {
-      "publicName": "cognitive-memory-hybrid (gpt-6.2-sol single reader)",
-      "architecture": "Single-reader retrieve-then-read pipeline over AgentOS Cognitive Memory (50-session haystack ingest + BM25/dense hybrid recall + RRF fusion + cross-encoder rerank, no per-category reader router)",
+    "cognitive_memory_hybrid_cohere_gpt_6_3_astra": {
+      "publicName": "cognitive-memory-hybrid + Cohere rerank-v3.5 (gpt-6.3-astra single reader)",
+      "architecture": "Single-reader retrieve-then-read pipeline over AgentOS Cognitive Memory (50-session haystack ingest + BM25/dense hybrid recall + RRF fusion + Cohere rerank-v3.5 cross-encoder rerank, zero per-category reader routing)",
+      "readerModel": "gpt-6.3-astra",
+      "reranker": "cohere:rerank-v3.5",
+      "replayMode": "ingest",
+      "totalCases": 500,
+      "passedCases": 439,
+      "erroredCases": 0,
+      "accuracyPct": 87.80,
+      "accuracy": 0.8780,
+      "wilson95Pct": [84.64, 90.38],
+      "abstentionCases": {
+        "passed": 25,
+        "total": 30,
+        "accuracyPct": 83.33
+      },
+      "crossVendorJudge": {
+        "judgeModel": "claude-sonnet-5-5",
+        "passedCases": 413,
+        "totalCases": 500,
+        "accuracyPct": 82.60,
+        "rawAgreementCases": 468,
+        "rawAgreementPct": 93.60,
+        "cohensKappa": 0.748,
+        "judgeUsd": 0.2957
+      },
+      "queryOnlyLatencyMs": {
+        "p50": 2310,
+        "p95": 4754,
+        "mean": 2605,
+        "scope": "Per-case query phase after haystack ingest: hybrid recall + Cohere rerank-v3.5 + gpt-6.3-astra reader + gpt-4o-2024-08-06 judge"
+      },
+      "p50LatencyMs": 52289,
+      "p95LatencyMs": 67736,
+      "meanLatencyMs": 53385,
+      "latencyScope": "End-to-end per case: 50-session haystack ingest + hybrid recall + Cohere rerank-v3.5 + gpt-6.3-astra reader + gpt-4o-2024-08-06 judge",
+      "totalUsd": 23.0120,
+      "costPerCaseUsd": 0.0460,
+      "costPerCorrectUsd": 0.0524,
+      "costNote": "Counts OpenAI reader, embedder, and primary judge tokens; excludes Cohere rerank-v3.5 API calls and separate $0.2957 Anthropic cross-vendor judge audit.",
+      "byCategory": {
+        "single-session-assistant": {
+          "passed": 56,
+          "total": 56,
+          "accuracyPct": 100.00
+        },
+        "single-session-user": {
+          "passed": 69,
+          "total": 70,
+          "accuracyPct": 98.57
+        },
+        "knowledge-update": {
+          "passed": 72,
+          "total": 78,
+          "accuracyPct": 92.31
+        },
+        "single-session-preference": {
+          "passed": 26,
+          "total": 30,
+          "accuracyPct": 86.67
+        },
+        "temporal-reasoning": {
+          "passed": 111,
+          "total": 133,
+          "accuracyPct": 83.46
+        },
+        "multi-session": {
+          "passed": 105,
+          "total": 133,
+          "accuracyPct": 78.95
+        }
+      },
+      "reproductionCommand": "pnpm bench run longmemeval-s --memory full-cognitive --replay ingest --hybrid-retrieval --rerank cohere --embedder-model text-embedding-3-small --reader gpt-6.3-astra --judge-model gpt-4o-2024-08-06"
+    },
+    "cognitive_memory_hybrid_cohere_gpt_6_2_sol": {
+      "publicName": "cognitive-memory-hybrid + Cohere rerank-v3.5 (gpt-6.2-sol single reader)",
+      "architecture": "Single-reader retrieve-then-read pipeline over AgentOS Cognitive Memory (50-session haystack ingest + BM25/dense hybrid recall + RRF fusion + Cohere rerank-v3.5 cross-encoder rerank, zero per-category reader routing)",
       "readerModel": "gpt-6.2-sol",
+      "reranker": "cohere:rerank-v3.5",
+      "replayMode": "ingest",
+      "totalCases": 500,
+      "passedCases": 432,
+      "erroredCases": 0,
+      "accuracyPct": 86.40,
+      "accuracy": 0.8640,
+      "wilson95Pct": [83.12, 89.13],
+      "abstentionCases": {
+        "passed": 25,
+        "total": 30,
+        "accuracyPct": 83.33
+      },
+      "crossVendorJudge": {
+        "judgeModel": "claude-sonnet-5-5",
+        "passedCases": 395,
+        "totalCases": 500,
+        "accuracyPct": 79.00,
+        "rawAgreementCases": 457,
+        "rawAgreementPct": 91.40,
+        "cohensKappa": 0.702,
+        "judgeUsd": 0.2853
+      },
+      "queryOnlyLatencyMs": {
+        "p50": 1809,
+        "p95": 3128,
+        "mean": 1953,
+        "scope": "Per-case query phase after haystack ingest: hybrid recall + Cohere rerank-v3.5 + gpt-6.2-sol reader + gpt-4o-2024-08-06 judge"
+      },
+      "p50LatencyMs": 46395,
+      "meanLatencyMs": 47983,
+      "latencyScope": "End-to-end per case: 50-session haystack ingest + hybrid recall + Cohere rerank-v3.5 + gpt-6.2-sol reader + gpt-4o-2024-08-06 judge",
+      "totalUsd": 5.9024,
+      "costPerCaseUsd": 0.0118,
+      "costPerCorrectUsd": 0.0137,
+      "costNote": "Counts OpenAI reader, embedder, and primary judge tokens; excludes Cohere rerank-v3.5 API calls and separate $0.2853 Anthropic cross-vendor judge audit.",
+      "byCategory": {
+        "single-session-assistant": {
+          "passed": 56,
+          "total": 56,
+          "accuracyPct": 100.00
+        },
+        "single-session-user": {
+          "passed": 67,
+          "total": 70,
+          "accuracyPct": 95.71
+        },
+        "knowledge-update": {
+          "passed": 73,
+          "total": 78,
+          "accuracyPct": 93.59
+        },
+        "single-session-preference": {
+          "passed": 27,
+          "total": 30,
+          "accuracyPct": 90.00
+        },
+        "temporal-reasoning": {
+          "passed": 110,
+          "total": 133,
+          "accuracyPct": 82.71
+        },
+        "multi-session": {
+          "passed": 99,
+          "total": 133,
+          "accuracyPct": 74.44
+        }
+      },
+      "reproductionCommand": "pnpm bench run longmemeval-s --memory full-cognitive --replay ingest --hybrid-retrieval --rerank cohere --embedder-model text-embedding-3-small --reader gpt-6.2-sol --judge-model gpt-4o-2024-08-06"
+    },
+    "cognitive_memory_hybrid_gpt_6_2_sol": {
+      "publicName": "cognitive-memory-hybrid, RRF without external cross-encoder rerank (gpt-6.2-sol single reader)",
+      "architecture": "Single-reader retrieve-then-read pipeline over AgentOS Cognitive Memory (50-session haystack ingest + BM25/dense hybrid recall + RRF fusion, no Cohere cross-encoder rerank and no per-category reader router)",
+      "readerModel": "gpt-6.2-sol",
+      "reranker": "none",
       "replayMode": "ingest",
       "totalCases": 500,
       "passedCases": 422,
