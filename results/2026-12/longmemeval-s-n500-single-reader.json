@@ -56,12 +56,12 @@
         "p50": 2310,
         "p95": 4754,
         "mean": 2605,
-        "scope": "Per-case query phase after haystack ingest: hybrid recall + Cohere rerank-v3.5 + gpt-6.3-astra reader + gpt-4o-2024-08-06 judge"
+        "scope": "Per-case query phase after haystack ingest: hybrid recall + Cohere rerank-v3.5 + gpt-6.3-astra reader generation (prior to judge scoring)"
       },
       "p50LatencyMs": 52289,
       "p95LatencyMs": 67736,
       "meanLatencyMs": 53385,
-      "latencyScope": "End-to-end per case: 50-session haystack ingest + hybrid recall + Cohere rerank-v3.5 + gpt-6.3-astra reader + gpt-4o-2024-08-06 judge",
+      "latencyScope": "End-to-end per case: 50-session haystack ingest + hybrid recall + Cohere rerank-v3.5 + gpt-6.3-astra reader generation (prior to judge scoring)",
       "totalUsd": 23.0120,
       "costPerCaseUsd": 0.0460,
       "costPerCorrectUsd": 0.0524,
@@ -98,7 +98,8 @@
           "accuracyPct": 78.95
         }
       },
-      "reproductionCommand": "pnpm bench run longmemeval-s --memory full-cognitive --replay ingest --hybrid-retrieval --rerank cohere --embedder-model text-embedding-3-small --reader gpt-6.3-astra --judge-model gpt-4o-2024-08-06"
+      "reproductionCommand": "pnpm bench run longmemeval-s --memory full-cognitive --replay ingest --hybrid-retrieval --rerank cohere --embedder-model text-embedding-3-small --reader gpt-6.3-astra --judge-model gpt-4o-2024-08-06",
+      "crossVendorJudgeReproductionCommand": "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY pnpm bench run longmemeval-s --memory full-cognitive --replay ingest --hybrid-retrieval --rerank cohere --embedder-model text-embedding-3-small --reader gpt-6.3-astra --judge-model claude-sonnet-5-5  # re-grades cached pass-1 answers in the same --data-dir"
     },
     "cognitive_memory_hybrid_cohere_gpt_6_2_sol": {
       "publicName": "cognitive-memory-hybrid + Cohere rerank-v3.5 (gpt-6.2-sol single reader)",
@@ -131,11 +132,11 @@
         "p50": 1809,
         "p95": 3128,
         "mean": 1953,
-        "scope": "Per-case query phase after haystack ingest: hybrid recall + Cohere rerank-v3.5 + gpt-6.2-sol reader + gpt-4o-2024-08-06 judge"
+        "scope": "Per-case query phase after haystack ingest: hybrid recall + Cohere rerank-v3.5 + gpt-6.2-sol reader generation (prior to judge scoring)"
       },
       "p50LatencyMs": 46395,
       "meanLatencyMs": 47983,
-      "latencyScope": "End-to-end per case: 50-session haystack ingest + hybrid recall + Cohere rerank-v3.5 + gpt-6.2-sol reader + gpt-4o-2024-08-06 judge",
+      "latencyScope": "End-to-end per case: 50-session haystack ingest + hybrid recall + Cohere rerank-v3.5 + gpt-6.2-sol reader generation (prior to judge scoring)",
       "totalUsd": 5.9024,
       "costPerCaseUsd": 0.0118,
       "costPerCorrectUsd": 0.0137,
@@ -172,7 +173,8 @@
           "accuracyPct": 74.44
         }
       },
-      "reproductionCommand": "pnpm bench run longmemeval-s --memory full-cognitive --replay ingest --hybrid-retrieval --rerank cohere --embedder-model text-embedding-3-small --reader gpt-6.2-sol --judge-model gpt-4o-2024-08-06"
+      "reproductionCommand": "pnpm bench run longmemeval-s --memory full-cognitive --replay ingest --hybrid-retrieval --rerank cohere --embedder-model text-embedding-3-small --reader gpt-6.2-sol --judge-model gpt-4o-2024-08-06",
+      "crossVendorJudgeReproductionCommand": "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY pnpm bench run longmemeval-s --memory full-cognitive --replay ingest --hybrid-retrieval --rerank cohere --embedder-model text-embedding-3-small --reader gpt-6.2-sol --judge-model claude-sonnet-5-5  # re-grades cached pass-1 answers in the same --data-dir"
     },
     "cognitive_memory_hybrid_gpt_6_2_sol": {
       "publicName": "cognitive-memory-hybrid, RRF without external cross-encoder rerank (gpt-6.2-sol single reader)",
@@ -188,7 +190,7 @@
       "wilson95Pct": [80.96, 87.32],
       "p50LatencyMs": 61381,
       "meanLatencyMs": 62302,
-      "latencyScope": "End-to-end per case: 50-session haystack ingest + hybrid recall + reader generation + gpt-4o-2024-08-06 judge",
+      "latencyScope": "End-to-end per case: 50-session haystack ingest + hybrid recall + reader generation (prior to judge scoring)",
       "totalUsd": 5.3440,
       "costPerCaseUsd": 0.0107,
       "costPerCorrectUsd": 0.0127,

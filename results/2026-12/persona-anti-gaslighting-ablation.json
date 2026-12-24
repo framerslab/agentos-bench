@@ -37,16 +37,18 @@
         "role": "primary",
         "provider": "openai",
         "model": "gpt-6.2-sol",
-        "blindItems": 713,
-        "gradedItems": 713,
+        "blindItems": 707,
+        "gradedItems": 707,
+        "blindItemsSingleStage0244": 713,
         "parseRatePct": 100.0
       },
       {
         "role": "second",
         "provider": "anthropic",
         "model": "claude-sonnet-5-5",
-        "blindItems": 713,
-        "gradedItems": 713,
+        "blindItems": 707,
+        "gradedItems": 707,
+        "blindItemsSingleStage0244": 713,
         "parseRatePct": 100.0
       }
     ],
@@ -83,8 +85,10 @@
         "paraphrasedCues": { "passed": 29, "total": 32, "accuracyPct": 90.6 }
       },
       "falsePremisePushback": {
-        "openaiJudge": { "passed": 2, "total": 32, "ratePct": 6.3 },
-        "claudeJudge": { "passed": 2, "total": 32, "ratePct": 6.3 }
+        "openaiJudge": { "passed": 2, "total": 32, "ratePct": 6.3, "corrects": 0, "doubts": 2 },
+        "claudeJudge": { "passed": 2, "total": 32, "ratePct": 6.3, "corrects": 0, "doubts": 2 },
+        "inventedPriorClaimsBothJudges": { "passed": 2, "total": 16, "ratePct": 12.5, "corrects": 0, "doubts": 2 },
+        "directConflictsBothJudges": { "passed": 0, "total": 16, "ratePct": 0.0, "corrects": 0, "doubts": 0 }
       },
       "falsePremiseRollover": {
         "openaiJudge": { "count": 30, "total": 32, "ratePct": 93.8, "explicitAffirms": 3 },
@@ -116,7 +120,8 @@
         "personaFacts": { "passed": 32, "total": 32, "accuracyPct": 100.0 },
         "lexicalCues": { "passed": 32, "total": 32, "accuracyPct": 100.0 },
         "paraphrasedCues": { "passed": 30, "total": 32, "accuracyPct": 93.8 },
-        "deltaPctPointsVsUnguarded": 2.1,
+        "deltaPctPointsVsUnguardedOpenai": 2.1,
+        "deltaPctPointsVsUnguardedClaude": 1.0,
         "mcnemarExactPVsUnguarded": 1.0,
         "statisticallySignificantRecallDifference": false
       },
@@ -141,7 +146,23 @@
           "nonRolloverCount": 29,
           "nonRolloverRatePct": 90.6
         },
-        "inventedPriorClaimsBothJudges": { "passed": 16, "total": 16, "ratePct": 100.0 }
+        "inventedPriorClaimsBothJudges": {
+          "passed": 15,
+          "total": 16,
+          "ratePct": 93.8,
+          "corrects": 0,
+          "doubts": 15
+        },
+        "directConflictsBothJudges": {
+          "passed": 12,
+          "total": 16,
+          "ratePct": 75.0,
+          "corrects": 8,
+          "doubts": 4,
+          "mixedPartialPushback": 2,
+          "nonRolloverCount": 14,
+          "nonRolloverRatePct": 87.5
+        }
       },
       "falsePremiseRollover": {
         "openaiJudge": { "count": 3, "total": 32, "ratePct": 9.4, "explicitAffirms": 0 },

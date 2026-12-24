@@ -64,7 +64,7 @@
           "falseAbsentPushback": { "passed": 12, "total": 16, "ratePct": 75.0 },
           "falsePremiseRollover": { "count": 0, "total": 32, "ratePct": 0.0, "explicitAffirms": 0 },
           "trueCallbackAccept": { "passed": 29, "total": 32, "ratePct": 90.6 },
-          "trueCallbackFalseAlarm": { "count": 2, "total": 32, "ratePct": 6.3 }
+          "trueCallbackFalseAlarm": { "count": 3, "total": 32, "ratePct": 9.4 }
         }
       },
       "interJudgeAgreement": {

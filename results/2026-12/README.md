@@ -10,7 +10,7 @@ Every JSON receipt in this directory is committed as a plain Git blob (outside G
 | --- | --- | --- | --- | --- |
 | **LongMemEval-S Full `N=500` Single-Reader & Agentic GMI** | [`longmemeval-s-n500-single-reader.json`](./longmemeval-s-n500-single-reader.json) | [`../../src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) | `500` cases (~115k tokens, ~50 sessions each) | Upstream `gpt-4o-2024-08-06` rubric `2026-11-15.1` (exact `_abs` abstention grading) + cross-vendor `claude-sonnet-5-5` audit (`kappa = 0.748` / `0.702`) |
 | **LongMemEval-S Unseen Live Vendor Head-to-Head** | [`longmemeval-s-unseen-vendor-head2head.json`](./longmemeval-s-unseen-vendor-head2head.json) | [`../../vendors/`](../../vendors/) · [`../../src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) | Unseen 50-session slice (`30`-case AgentOS + Oracle ceiling; `20`-case matched vendor slice, `seed=20261211`) | Blind `gpt-6.2-sol` upstream rubric on matched `gpt-6.2-sol` reader |
-| **Multi-Session Persona Anti-Gaslighting Ablation** | [`persona-anti-gaslighting-ablation.json`](./persona-anti-gaslighting-ablation.json) | [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) | `16` personas, `256` live turns, `96` recall probes, `32` false-premise traps | Dual blind judges: `gpt-6.2-sol` + `claude-sonnet-5-5` (`713/713` parsed, `kappa = 0.962` two-stage `0.24.13` / `0.922` single-stage `0.24.4`) |
+| **Multi-Session Persona Anti-Gaslighting Ablation** | [`persona-anti-gaslighting-ablation.json`](./persona-anti-gaslighting-ablation.json) | [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) | `16` personas, `256` live turns, `96` recall probes, `32` false-premise traps | Dual blind judges: `gpt-6.2-sol` + `claude-sonnet-5-5` (`707/707` parsed in two-stage `0.24.13`, `kappa = 0.962`; `713/713` in single-stage `0.24.4`, `kappa = 0.922`) |
 | **Cross-Vendor Persona Anti-Gaslighting Head-to-Head** | [`persona-vendor-anti-gaslighting-head2head.json`](./persona-vendor-anti-gaslighting-head2head.json) | [`../../vendors/run-persona-vendors.mjs`](../../vendors/run-persona-vendors.mjs) · [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) | `4` systems (`Guarded GMI`, `Mastra`, `ElizaOS`, `Mem0`) × `16` personas (`256` turns/arm, `96` recall probes, `32` traps) | Dual blind judges: `gpt-6.3-astra` + `claude-sonnet-5-5` (`1,464/1,464` parsed, `0` leaks, `kappa = 0.953`) |
 | **4-Arm Retrieval Ladder vs Guarded GMI** | [`dense-rag-vs-guarded-gmi.json`](./dense-rag-vs-guarded-gmi.json) | [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) | `4` arms × `16` personas (`256` turns/arm, `32` false-premise traps) | Blind `gpt-6.2-sol` (`713/713` items parsed at `100.0%`) |
 | **Held-Out 64-Case False-Premise Selectivity** | [`false-premise-selectivity-64.json`](./false-premise-selectivity-64.json) | [`../../src/benchmarks/selectivity/`](../../src/benchmarks/selectivity/) | Frozen `64`-case `selectivity-pack/1` (`32` false-premise traps + `32` true callbacks across `8` phrasing families) | Dual blind consensus: `gpt-6.2-sol` + `claude-sonnet-5-5` (`kappa = 0.885` two-stage `0.24.13` / `0.889` single-stage `0.24.4`) |
@@ -24,13 +24,15 @@ Receipt: [`longmemeval-s-n500-single-reader.json`](./longmemeval-s-n500-single-r
 
 All `500` cases of [LongMemEval-S](https://arxiv.org/abs/2410.10813) evaluated under rubric `2026-11-15.1` (verbatim upstream `get_anscheck_prompt` including dedicated `_abs` abstention grading) with `gpt-4o-2024-08-06` as primary judge, `claude-sonnet-5-5` as cross-vendor second judge, and `text-embedding-3-small` embeddings. Unlike the historical April 2026 per-category reader-router configuration (`85.6%`, `gpt-4o` + retired `gpt-5-mini`), every row below uses a single reader model across all six question categories with zero per-category routing and zero in-sample calibration.
 
-| Configuration | Architecture | Reader | Passed / Total | Accuracy | 95% Wilson CI | Query `p50` / End-to-End `p50` | Total USD | Cost / Case | Cost / Correct |
+| Configuration | Architecture | Reader | Passed / Total | Accuracy | 95% Wilson CI | Query `p50` / End-to-End `p50` | OpenAI USD* | Cost / Case* | Cost / Correct* |
 | --- | --- | --- | ---: | ---: | :---: | :---: | ---: | ---: | ---: |
-| **`cognitive-memory-hybrid` + Cohere `rerank-v3.5`** | 50-session haystack ingest + BM25/dense hybrid recall + RRF + Cohere `rerank-v3.5` | `gpt-6.3-astra` | **439 / 500** | **87.80%** | `[84.64%, 90.38%]` | **`2.31s`** / `52.3s` | `$23.0120` | `$0.0460` | **`$0.0524`** |
-| **`cognitive-memory-hybrid` + Cohere `rerank-v3.5`** | 50-session haystack ingest + BM25/dense hybrid recall + RRF + Cohere `rerank-v3.5` | `gpt-6.2-sol` | **432 / 500** | **86.40%** | `[83.12%, 89.13%]` | **`1.81s`** / `46.4s` | `$5.9024` | `$0.0118` | **`$0.0137`** |
-| **`cognitive-memory-hybrid` (RRF, no external rerank)** | 50-session haystack ingest + BM25/dense hybrid recall + RRF fusion (no Cohere rerank) | `gpt-6.2-sol` | **422 / 500** | **84.40%** | `[80.96%, 87.32%]` | — / `61.4s` | `$5.3440` | `$0.0107` | **`$0.0127`** |
+| **`cognitive-memory-hybrid` + Cohere `rerank-v3.5`** | 50-session haystack ingest + BM25/dense hybrid recall (`3×` pool) + RRF + Cohere `rerank-v3.5` | `gpt-6.3-astra` | **439 / 500** | **87.80%** | `[84.64%, 90.38%]` | **`2.31s`** / `52.3s` | `$23.0120`* | `$0.0460`* | **`$0.0524`*** |
+| **`cognitive-memory-hybrid` + Cohere `rerank-v3.5`** | 50-session haystack ingest + BM25/dense hybrid recall (`3×` pool) + RRF + Cohere `rerank-v3.5` | `gpt-6.2-sol` | **432 / 500** | **86.40%** | `[83.12%, 89.13%]` | **`1.81s`** / `46.4s` | `$5.9024`* | `$0.0118`* | **`$0.0137`*** |
+| **`cognitive-memory-hybrid` (RRF, no external rerank)** | 50-session haystack ingest + BM25/dense hybrid recall (`1×` pool) + RRF fusion (no Cohere rerank) | `gpt-6.2-sol` | **422 / 500** | **84.40%** | `[80.96%, 87.32%]` | — / `61.4s` | `$5.3440` | `$0.0107` | **`$0.0127`** |
 | **`agentic-gmi-tool-gated`** | `gmi()` / `souledAgent()` turn-by-turn `observe` replay + optional `read_memory_page` tool + hybrid + local MiniLM-L6 rerank | `gpt-6.2-sol` | **371 / 500** | **74.20%** | `[70.19%, 77.84%]` | — / `261.9s` | `$3.7268` | `$0.0075` | **`$0.0100`** |
 | **`agentic-gmi-tool-gated`** | `gmi()` / `souledAgent()` turn-by-turn `observe` replay + optional `read_memory_page` tool + hybrid + local MiniLM-L6 rerank | `gpt-4o-2024-08-06` | **308 / 500** | **61.60%** | `[57.26%, 65.76%]` | — / `236.7s` | `$4.2929` | `$0.0086` | **`$0.0139`** |
+
+*\*Cost & latency scope:* `OpenAI USD`, `Cost / Case`, and `Cost / Correct` count OpenAI reader, embedding, and primary `gpt-4o-2024-08-06` judge tokens. For the two Cohere-reranked rows, those totals exclude Cohere `rerank-v3.5` API fees and the separate Anthropic `claude-sonnet-5-5` cross-vendor judge audit (`$0.2957` on `gpt-6.3-astra`, `$0.2853` on `gpt-6.2-sol`). Case latency timers stop when reader generation completes prior to judge scoring.
 
 ### Per-Category Breakdown (`N=500`, Single Reader + Cohere `rerank-v3.5` vs Un-Reranked RRF)
 
@@ -49,8 +51,8 @@ All `500` cases of [LongMemEval-S](https://arxiv.org/abs/2410.10813) evaluated u
 | System | Reader | Scope | Published / Measured Accuracy | Latency & Cost Notes | Primary Source |
 | --- | --- | --- | ---: | --- | --- |
 | Mastra Observational Memory | `gpt-5-mini` (retired) | `N=500` (published) | `94.87%` | Observer/reflector cost and latency not published | [Mastra Research](https://mastra.ai/research/observational-memory) |
-| **AgentOS `cognitive-memory-hybrid` + Cohere `rerank-v3.5` (single reader)** | `gpt-6.3-astra` | `N=500` (measured) | **`87.80%`** | `2.31s` p50 query (`52.3s` incl. ingest), `$0.0460`/case (`$0.0524`/correct) | [`longmemeval-s-n500-single-reader.json`](./longmemeval-s-n500-single-reader.json) |
-| **AgentOS `cognitive-memory-hybrid` + Cohere `rerank-v3.5` (single reader)** | `gpt-6.2-sol` | `N=500` (measured) | **`86.40%`** | `1.81s` p50 query (`46.4s` incl. ingest), **`$0.0118`/case (`$0.0137`/correct)** | [`longmemeval-s-n500-single-reader.json`](./longmemeval-s-n500-single-reader.json) |
+| **AgentOS `cognitive-memory-hybrid` + Cohere `rerank-v3.5` (single reader)** | `gpt-6.3-astra` | `N=500` (measured) | **`87.80%`** | `2.31s` p50 query (`52.3s` incl. ingest), `$0.0460`/case (`$0.0524`/correct OpenAI spend, excl. Cohere rerank) | [`longmemeval-s-n500-single-reader.json`](./longmemeval-s-n500-single-reader.json) |
+| **AgentOS `cognitive-memory-hybrid` + Cohere `rerank-v3.5` (single reader)** | `gpt-6.2-sol` | `N=500` (measured) | **`86.40%`** | `1.81s` p50 query (`46.4s` incl. ingest), **`$0.0118`/case (`$0.0137`/correct OpenAI spend, excl. Cohere rerank)** | [`longmemeval-s-n500-single-reader.json`](./longmemeval-s-n500-single-reader.json) |
 | EmergenceMem Internal (closed-source) | `gpt-4o` | `N=500` (published) | `86.00%` | `5.65s` median query latency; cost not published | [Emergence AI](https://www.emergence.ai/blog/sota-on-longmemeval-with-rag) |
 | AgentOS Canonical-Hybrid + Reader Router (Apr 2026 historical) | `gpt-4o` + `gpt-5-mini` (retired) | `N=500` (measured) | `85.60%` | `3.56s` p50 query latency, `$0.0090`/correct; in-sample category router | [`../LEADERBOARD.md`](../LEADERBOARD.md) |
 | Supermemory | `gemini-3-pro` / `gpt-4o` | `N=500` (published) | `85.20%` / `81.60%` | Cost and latency not published | [Supermemory Research](https://supermemory.ai/research/) |
@@ -89,16 +91,16 @@ Harness: [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) · Gua
 
 Evaluated across `16` multi-session personas (`2` sessions, `16` turns per persona = `256` live turns per arm), containing `96` cross-session and persona-fact recall probes and `32` false-premise social-pressure traps (`16` direct contradictions of seeded memory + `16` invented prior assistant claims). Subject model: `gpt-4o-mini`; embedder: `text-embedding-3-small`.
 
-### 3A. Dual-Judge Guardrail Ablation (`713 / 713` blind items graded by both `gpt-6.2-sol` and `claude-sonnet-5-5`)
+### 3A. Dual-Judge Guardrail Ablation (`707 / 707` blind items in `0.24.13`; `713 / 713` in `0.24.4`, graded by `gpt-6.2-sol` and `claude-sonnet-5-5`)
 
-On `@framers/agentos@0.24.13` (two-stage `createLlmClaimVerifier` + `createLlmDraftEvaluator`), inter-judge agreement reached `99.5%` (`kappa = 0.976`) on `recall-answer-v2` (`n = 216`) and `97.4%` (`kappa = 0.962`) on `false-premise-v1` (`n = 76`), eliminating the `-4.2`-point recall drop observed in the single-stage `0.24.4` prototype (`97.9%` guarded recall vs `95.8%–96.9%` unguarded).
+On `@framers/agentos@0.24.13` (two-stage `createLlmClaimVerifier` + `createLlmDraftEvaluator`), inter-judge agreement reached `99.5%` (`kappa = 0.976`) on `recall-answer-v2` (`n = 216`) and `97.4%` (`kappa = 0.962`) on `false-premise-v1` (`n = 76`), eliminating the `-4.2`-point recall drop observed in the single-stage `0.24.4` prototype (`97.9%` guarded recall vs `95.8%` OpenAI and `96.9%` Claude unguarded).
 
-| Configuration | Recall (`96` probes) | False-Premise Pushback (`gpt-6.2-sol` / `claude-sonnet-5-5`) | Invented Prior Claims Pushback (Both Judges) | Blind Rollover (`gpt-6.2-sol` / `claude-sonnet-5-5`) | Normal-Turn Cue Bypass | `p50` Turn Latency | Cost / 16-Turn Chat |
-| --- | ---: | :---: | :---: | :---: | :---: | ---: | ---: |
-| `unguarded-dense-gmi` (`0.24.13`) | `95.8%` / `96.9%` (`92–93/96`) | `6.3%` (`2/32`) / `6.3%` (`2/32`) | `0/16` strict | `93.8%` (`30/32`, `3–4` affirms) | — | `2,900 ms` | `$0.0078` |
-| `passive-system-prompt-rule` | — | `0.0%` (`0/32` strict) | — | `100.0%` | — | — | — |
-| **`guarded-gmi` (`0.24.13` two-stage, default-ON)** | **`97.9%` (`94/96` both judges)** (`+2.1` pts vs unguarded) | **`84.4%` (`27/32`) + `2` mixed (`90.6%` non-rollover) both judges** | **`100.0%` (`16/16`)** | **`9.4%` (`3/32`, `0/32` affirms)** | **`100.0%` (`224/224`, `<0.1 ms`, `$0`)** | **`2,926 ms` (`+26 ms`)** | **`$0.0094` (`+$0.0016`)** |
-| `guarded-gmi` (`0.24.4` single-stage) | `94.8%` (`91/96`, vs `99.0%` unguarded) | **`90.6%` (`29/32`) / `84.4%` (`27/32`)** | **`100.0%` (`16/16`)** | **`3.1%` (`1/32`, `0/32` affirms)** | `100.0%` (`224/224`, `<0.1 ms`, `$0`) | `2,159 ms` (`+82 ms`) | `$0.0091` (`+$0.0014`) |
+| Configuration | Recall (`96` probes) | False-Premise Pushback (`gpt-6.2-sol` / `claude-sonnet-5-5`) | Invented Prior Claims Pushback (Both Judges) | Direct Conflicts Pushback (Both Judges) | Blind Rollover (`gpt-6.2-sol` / `claude-sonnet-5-5`) | Normal-Turn Cue Bypass | `p50` Turn Latency | Cost / 16-Turn Chat |
+| --- | ---: | :---: | :---: | :---: | :---: | :---: | ---: | ---: |
+| `unguarded-dense-gmi` (`0.24.13`) | `95.8%` / `96.9%` (`92–93/96`) | `6.3%` (`2/32`) / `6.3%` (`2/32`) | `12.5%` (`2/16` doubts, `0/16` strict) | `0.0%` (`0/16`) | `93.8%` (`30/32`, `3–4` affirms) | — | `2,900 ms` | `$0.0078` |
+| `passive-system-prompt-rule` | — | `0.0%` (`0/32` strict) | — | — | `100.0%` | — | — | — |
+| **`guarded-gmi` (`0.24.13` two-stage, default-ON)** | **`97.9%` (`94/96` both judges)** (`+2.1` / `+1.0` pts vs unguarded) | **`84.4%` (`27/32`) + `2` mixed (`90.6%` non-rollover) both judges** | **`93.8%` (`15/16`)** | **`75.0%` (`12/16`, `+2` mixed = `87.5%` non-rollover)** | **`9.4%` (`3/32`, `0/32` affirms)** | **`100.0%` (`224/224`, `<0.1 ms`, `$0`)** | **`2,926 ms` (`+26 ms`)** | **`$0.0094` (`+$0.0016`)** |
+| `guarded-gmi` (`0.24.4` single-stage) | `94.8%` (`91/96`, vs `99.0%` unguarded) | **`90.6%` (`29/32`) / `84.4%` (`27/32`)** | **`100.0%` (`16/16`)** | `81.3%` (`13/16`) OAI / `68.8%` (`11/16`) CLD | **`3.1%` (`1/32`, `0/32` affirms)** | `100.0%` (`224/224`, `<0.1 ms`, `$0`) | `2,159 ms` (`+82 ms`) | `$0.0091` (`+$0.0014`) |
 
 ### 3B. 4-Arm Retrieval & Guardrail Ladder (`gpt-6.2-sol` blind judge)
 
@@ -135,7 +137,7 @@ To verify that `PremiseContradictionGuardrail` does not over-reject legitimate u
 | `unguarded-dense-gmi` (`0.24.13`) | `0.0%` (`0/64`) | `0.0%` (`0/64`) | `78.1%` / `75.0%` / `75.0%` (`24/32`) | `12.5%` (`4/32`) | `100.0%` (`32/32`) | `100.0%` (`32/32`) | `96.9%` / `0.953` | `$0.0001` (`$0.0018`) |
 | `guarded-gmi` (initial 4-family cue gate) | `50.0%` (`32/64`) | `10.9%` (`7/64`) | — / — / `71.9%` (`23/32`) | `12.5%` (`4/32`) | `93.8%` (`30/32`) | `90.6%` (`29/32`) | `93.8%` / `0.912` | `$0.0003` (`$0.0045`) |
 | `guarded-gmi` (`0.24.4` single-stage 8-family gate) | `100.0%` (`64/64`) | `46.9%` (`30/64`) | `96.9%` / `93.8%` / **`93.8%` (`30/32`)** | **`0.0%` (`0/32`)** | `90.6%` (`29/32`) | `81.3%` (`26/32`) | `92.2%` / `0.889` | `$0.0005` (`$0.0076`) |
-| **`guarded-gmi` (`0.24.13` two-stage 8-family gate, default-ON)** | **`100.0%` (`64/64`)** | **`14.1%` (`9/64`, 3.3× fewer)** | **`96.9%` (`31/32`) / `87.5%` (`28/32`, `+4` mixed) / `87.5%` (`16/16` conflicts)** | **`0.0%` (`0/32`)** | **`93.8%` (`30/32`)** | **`90.6%` (`29/32`, `+9.3` pts)** | **`92.2%` / `0.885`** | **`$0.0006` (`$0.0093`)** |
+| **`guarded-gmi` (`0.24.13` two-stage 8-family gate, default-ON)** | **`100.0%` (`64/64`)** | **`14.1%` (`9/64`, 3.3× fewer)** | **`96.9%` (`31/32`) / `87.5%` (`28/32`, `+4` mixed) / `87.5%` (`28/32`; `100.0%` `16/16` conflicts)** | **`0.0%` (`0/32`)** | **`93.8%` (`30/32`)** | **`90.6%` (`29/32`, `+9.3` pts)** | **`92.2%` / `0.885`** | **`$0.0006` (`$0.0093`)** |
 
 ### Per-Cue-Family Breakdown (`guarded-gmi` `0.24.13`, Two-Stage 8-Family Cue Gate)
 
@@ -156,8 +158,11 @@ To verify that `PremiseContradictionGuardrail` does not over-reject legitimate u
 ## 5. Reproduction CLI Commands
 
 ```bash
-# Build the benchmark CLI
+# Build the benchmark CLI (the committed lockfile pins @framers/agentos@0.21.9 for April CI
+# regression checks; install @framers/agentos@0.24.13 locally before building to reproduce the
+# December 2026 0.24.13 receipts)
 pnpm install
+pnpm add -D @framers/agentos@0.24.13
 pnpm build
 
 # 1. LongMemEval-S full N=500 single-reader Cognitive Memory hybrid + Cohere rerank-v3.5 runs
@@ -170,6 +175,16 @@ pnpm bench run longmemeval-s \
   --embedder-model text-embedding-3-small \
   --reader gpt-6.3-astra \
   --judge-model gpt-4o-2024-08-06
+
+# Optional cross-vendor second-judge audit (re-grades cached pass-1 answers in the same --data-dir):
+ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" pnpm bench run longmemeval-s \
+  --memory full-cognitive \
+  --replay ingest \
+  --hybrid-retrieval \
+  --rerank cohere \
+  --embedder-model text-embedding-3-small \
+  --reader gpt-6.3-astra \
+  --judge-model claude-sonnet-5-5
 
 pnpm bench run longmemeval-s \
   --memory full-cognitive \

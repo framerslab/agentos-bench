@@ -2,7 +2,7 @@
 
 Open benchmark harness for [`@framers/agentos`](https://github.com/framerslab/agentos) memory primitives. Source-only repository, clone and run via the local CLI; not published to npm.
 
-> **87.8% on LongMemEval-S (`N=500`)** with single-reader `gpt-6.3-astra` + Cohere `rerank-v3.5` (**86.4%** on single-reader `gpt-6.2-sol` at `$0.0118`/case & `1.81s` query p50; 84.4% un-reranked `gpt-6.2-sol`; 84.2% single-reader `gpt-4o`, zero category routing), **70.2% on LongMemEval-M** (the 1.5M-token variant), **97.9%–99.0% cross-session persona recall**, and **84.4%–96.9% false-premise anti-gaslighting pushback** (`100%` on invented claims, `93.8%` true-callback specificity, `PremiseContradictionGuardrail`, `+$0.0014–$0.0016` per 16-turn chat).
+> **87.8% on LongMemEval-S (`N=500`)** with single-reader `gpt-6.3-astra` + Cohere `rerank-v3.5` (**86.4%** on single-reader `gpt-6.2-sol` at `$0.0118`/case OpenAI spend excl. Cohere & `1.81s` query p50; 84.4% un-reranked `gpt-6.2-sol`; 84.2% single-reader `gpt-4o`, zero category routing), **70.2% on LongMemEval-M** (the 1.5M-token variant), **97.9%–99.0% cross-session persona recall**, and **84.4%–96.9% false-premise anti-gaslighting pushback** (`93.8%–100%` on invented claims, `93.8%` true-callback specificity, `PremiseContradictionGuardrail`, `+$0.0014–$0.0016` per 16-turn chat).
 >
 > **[December 2026 Verified Receipts & Bibliography (`results/2026-12/`) →](results/2026-12/README.md)** · **[Full Leaderboard (`results/LEADERBOARD.md`) →](results/LEADERBOARD.md)** · **[Live Evals & Benchmarks Hub →](https://agentos.sh/evals)** · [LongMemEval write-up →](https://agentos.sh/blog/agentos-memory-sota-longmemeval/)
 
@@ -18,13 +18,15 @@ Covers [LongMemEval](https://github.com/xiaowu0162/LongMemEval) (S, M, Oracle va
 
 ### LongMemEval-S (`N=500`, 50-session / ~115K-token haystacks)
 
-| Configuration | Accuracy | $/correct ($/case) | Query p50 | Query p95 (End-to-End p50) |
+| Configuration | Accuracy | OpenAI $/correct ($/case)* | Query p50 | Query p95 (End-to-End p50) |
 |---|---:|---:|---:|---:|
-| **Cognitive-memory-hybrid + Cohere `rerank-v3.5` (single-reader `gpt-6.3-astra`, Dec 2026)** | **87.8%** (439/500) | **$0.0524** ($0.0460) | **2,310 ms** | **4,754 ms** (52.3 s) |
-| **Cognitive-memory-hybrid + Cohere `rerank-v3.5` (single-reader `gpt-6.2-sol`, Dec 2026)** | **86.4%** (432/500) | **$0.0137** ($0.0118) | **1,809 ms** | **3,128 ms** (46.4 s) |
-| Canonical-hybrid + sem-embed + reader router (Apr 2026 historical, `gpt-4o` + retired `gpt-5-mini`) | 85.6% (428/500) | $0.0090 | 3,558 ms | 7,264 ms |
+| **Cognitive-memory-hybrid + Cohere `rerank-v3.5` (single-reader `gpt-6.3-astra`, Dec 2026)** | **87.8%** (439/500) | **$0.0524*** ($0.0460*) | **2,310 ms** | **4,754 ms** (52.3 s) |
+| **Cognitive-memory-hybrid + Cohere `rerank-v3.5` (single-reader `gpt-6.2-sol`, Dec 2026)** | **86.4%** (432/500) | **$0.0137*** ($0.0118*) | **1,809 ms** | **3,128 ms** (46.4 s) |
+| Canonical-hybrid + sem-embed + reader router (Apr 2026 historical, `gpt-4o` + retired `gpt-5-mini`) | 85.6% (428/500) | $0.0090* | 3,558 ms | 7,264 ms |
 | Cognitive-memory-hybrid, RRF without Cohere rerank (single-reader `gpt-6.2-sol`, Dec 2026) | 84.4% (422/500) | $0.0127 ($0.0107) | — | — (61.4 s) |
 | Canonical-hybrid + Cohere `rerank-v3.5` (single-reader `gpt-4o`) | 84.2% (421/500) | — | — | — |
+
+*\*OpenAI reader, embedding, and primary `gpt-4o-2024-08-06` judge spend; Cohere `rerank-v3.5` API fees and the separate Anthropic `claude-sonnet-5-5` cross-vendor judge audit are excluded.*
 
 **Single-reader `gpt-6.3-astra` (`87.8%`, `439/500`, 95% Wilson CI `[84.6%, 90.4%]`) and single-reader `gpt-6.2-sol` (`86.4%`, `432/500`, `[83.1%, 89.1%]`, `$0.0118`/case) require zero per-category routing and zero in-sample calibration**, surpassing both the retired April `85.6%` (`gpt-4o + gpt-5-mini`) category router and closed-source `EmergenceMem Internal` (`86.0%`). At a matched `gpt-4o` reader the same retrieval scores `84.2%`, level with Mastra OM with a `gpt-4o` actor (`84.23%`, with `gemini-2.5-flash` as Mastra's observer and reflector). The wider LongMemEval-S frontier across all reader tiers and judge configurations spans 89-96% (Mastra OM at retired `gpt-5-mini` 94.87%, MemMachine 93.0%, Hindsight 91.4%, Neutrally 89.4%, agentmemory 96.2%).
 
@@ -48,6 +50,9 @@ Among open-source memory libraries with publicly reproducible runs (per-case run
 git clone https://github.com/framerslab/agentos-bench
 cd agentos-bench
 pnpm install
+# The committed lockfile pins @framers/agentos@0.21.9 for April CI regression checks;
+# install 0.24.13 locally to reproduce the December 2026 0.24.13 receipts:
+pnpm add -D @framers/agentos@0.24.13
 pnpm build
 
 # Set OPENAI_API_KEY and COHERE_API_KEY in your environment
