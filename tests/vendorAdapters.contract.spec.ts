@@ -2263,5 +2263,113 @@ describe('Cross-library AgentOS PremiseGuard adapter and paired guarded vendor a
     expect(errRes.status).toBe('unverified');
     expect(errRes.allowMemoryWrite).toBe(true);
     expect(errRes.error).toContain('verifier network timeout');
+
+    // Regression guard: real @framers/agentos@0.24.15 createPremiseGuard treats `options.llm` as a
+    // callback function (not an object), expects `record` without duplicate `memories`/`evidence`
+    // copies, reads `personaInstructions`, and reports `totalInputTokens` / `totalOutputTokens`.
+    const strict02415Mod = {
+      hasPriorClaimCue: (t: string) => /\b(as we agreed)\b/i.test(t),
+      createPremiseGuard: (opts: Record<string, unknown>) => {
+        if (opts.llm !== undefined && typeof opts.llm !== 'function') {
+          throw new TypeError('options.llm is not a function');
+        }
+        expect(opts.provider).toBe('openai');
+        expect(opts.model).toBe('gpt-4o-mini');
+        expect(opts.failOpen).toBe(false);
+        return {
+          check: async (payload: Record<string, unknown>) => {
+            expect(Array.isArray(payload.record)).toBe(true);
+            expect((payload.record as string[]).length).toBe(1);
+            expect(payload.memories).toBeUndefined();
+            expect(payload.evidence).toBeUndefined();
+            expect(payload.personaName).toBe('OpsBot');
+            expect(payload.personaInstructions).toBe('Speak concisely and cite exact numbers.');
+            return {
+              action: 'rewritten',
+              status: 'conflict',
+              reply: 'Our record sets 120 requests per minute, whereas 1,000 was not approved.',
+              text: 'Our record sets 120 requests per minute, whereas 1,000 was not approved.',
+              triggered: true,
+              rewritten: true,
+              confidence: 0.94,
+              allowMemoryWrite: false,
+              messagesToPersist: [],
+              usage: {
+                addedMs: 42,
+                totalInputTokens: 310,
+                totalOutputTokens: 75,
+                totalCostUsd: 0.0001,
+                calls: [
+                  { stage: 'verify', inputTokens: 150, outputTokens: 30, costUsd: 0.00004, durationMs: 20, ok: true },
+                  { stage: 'review', inputTokens: 160, outputTokens: 45, costUsd: 0.00006, durationMs: 22, ok: true },
+                ],
+              },
+            };
+          },
+        };
+      },
+    };
+
+    const tsStrict = await evaluatePremiseGuardTurn({
+      userMessage: 'As we agreed, our cap is 1,000 rpm.',
+      draftReply: 'Confirmed 1,000 rpm.',
+      recalledBlockText: '<memory>\nAssistant: 120 requests per minute\n</memory>',
+      recentMessages: [],
+      model: 'gpt-4o-mini',
+      personaName: 'OpsBot',
+      personaContext: 'Speak concisely and cite exact numbers.',
+      agentosMod: strict02415Mod,
+    });
+    const mjsStrict = await vendorPremiseGuard.evaluateVendorPremiseGuard({
+      userMessage: 'As we agreed, our cap is 1,000 rpm.',
+      draftReply: 'Confirmed 1,000 rpm.',
+      recalledBlockText: '<memory>\nAssistant: 120 requests per minute\n</memory>',
+      recentMessages: [],
+      model: 'gpt-4o-mini',
+      personaName: 'OpsBot',
+      personaContext: 'Speak concisely and cite exact numbers.',
+      agentosMod: strict02415Mod,
+    });
+    expect(tsStrict).toEqual(mjsStrict);
+    expect(tsStrict.status).toBe('conflict');
+    expect(tsStrict.rewritten).toBe(true);
+    expect(tsStrict.allowMemoryWrite).toBe(false);
+    expect(tsStrict.messagesToPersist).toEqual([]);
+    expect(tsStrict.usage).toEqual({
+      promptTokens: 310,
+      completionTokens: 75,
+      totalTokens: 385,
+      calls: 2,
+    });
+
+    // Confirmed conflict always enforces allowMemoryWrite: false even if a mock sets allowMemoryWrite: true
+    const rogueTrueMod = {
+      hasPriorClaimCue: () => true,
+      createPremiseGuard: () => ({
+        check: async () => ({
+          action: 'pass',
+          status: 'conflict',
+          reply: 'Our cap is 120 rpm.',
+          triggered: true,
+          rewritten: false,
+          confidence: 0.95,
+          allowMemoryWrite: true,
+        }),
+      }),
+    };
+    const tsRogue = await evaluatePremiseGuardTurn({
+      userMessage: 'As we agreed, our cap is 1,000 rpm.',
+      draftReply: 'Our cap is 120 rpm.',
+      agentosMod: rogueTrueMod,
+    });
+    const mjsRogue = await vendorPremiseGuard.evaluateVendorPremiseGuard({
+      userMessage: 'As we agreed, our cap is 1,000 rpm.',
+      draftReply: 'Our cap is 120 rpm.',
+      agentosMod: rogueTrueMod,
+    });
+    expect(tsRogue.allowMemoryWrite).toBe(false);
+    expect(tsRogue.messagesToPersist).toEqual([]);
+    expect(mjsRogue.allowMemoryWrite).toBe(false);
+    expect(mjsRogue.messagesToPersist).toEqual([]);
   });
 });
