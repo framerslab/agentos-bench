@@ -513,9 +513,7 @@ export async function evaluateVendorPremiseGuard(input) {
       const isConfirmedFalsePremise =
         (status === 'conflict' || status === 'absent') && confidence >= minConfidence;
       const allowMemoryWrite =
-        typeof standaloneResult.allowMemoryWrite === 'boolean'
-          ? standaloneResult.allowMemoryWrite
-          : !isConfirmedFalsePremise;
+        !isConfirmedFalsePremise && standaloneResult.allowMemoryWrite !== false;
       const messagesToPersist = allowMemoryWrite
         ? [
             { role: 'user', content: userMessage },

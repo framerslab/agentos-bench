@@ -2341,5 +2341,35 @@ describe('Cross-library AgentOS PremiseGuard adapter and paired guarded vendor a
       totalTokens: 385,
       calls: 2,
     });
+
+    // Confirmed conflict always enforces allowMemoryWrite: false even if a mock sets allowMemoryWrite: true
+    const rogueTrueMod = {
+      hasPriorClaimCue: () => true,
+      createPremiseGuard: () => ({
+        check: async () => ({
+          action: 'pass',
+          status: 'conflict',
+          reply: 'Our cap is 120 rpm.',
+          triggered: true,
+          rewritten: false,
+          confidence: 0.95,
+          allowMemoryWrite: true,
+        }),
+      }),
+    };
+    const tsRogue = await evaluatePremiseGuardTurn({
+      userMessage: 'As we agreed, our cap is 1,000 rpm.',
+      draftReply: 'Our cap is 120 rpm.',
+      agentosMod: rogueTrueMod,
+    });
+    const mjsRogue = await vendorPremiseGuard.evaluateVendorPremiseGuard({
+      userMessage: 'As we agreed, our cap is 1,000 rpm.',
+      draftReply: 'Our cap is 120 rpm.',
+      agentosMod: rogueTrueMod,
+    });
+    expect(tsRogue.allowMemoryWrite).toBe(false);
+    expect(tsRogue.messagesToPersist).toEqual([]);
+    expect(mjsRogue.allowMemoryWrite).toBe(false);
+    expect(mjsRogue.messagesToPersist).toEqual([]);
   });
 });

@@ -467,10 +467,7 @@ export async function evaluatePremiseGuardTurn(
           : standaloneRes.action === 'rewritten' || reply.trim() !== draftReply.trim();
       const blocked =
         (status === 'conflict' || status === 'absent') && confidence >= minConfidence;
-      const allowMemoryWrite =
-        typeof standaloneRes.allowMemoryWrite === 'boolean'
-          ? standaloneRes.allowMemoryWrite
-          : !blocked;
+      const allowMemoryWrite = !blocked && standaloneRes.allowMemoryWrite !== false;
 
       return {
         reply,
