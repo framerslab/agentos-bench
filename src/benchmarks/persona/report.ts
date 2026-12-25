@@ -64,7 +64,16 @@ export type RagContrast =
   | 'P4-premise-guard vs V-mem0'
   | 'P4 vs V-mastra'
   | 'P4 vs V-elizaos'
-  | 'P4 vs V-mem0';
+  | 'P4 vs V-mem0'
+  | 'V-mastra-guarded vs V-mastra'
+  | 'V-elizaos-guarded vs V-elizaos'
+  | 'V-mem0-guarded vs V-mem0'
+  | 'P4-premise-guard vs V-mastra-guarded'
+  | 'P4-premise-guard vs V-elizaos-guarded'
+  | 'P4-premise-guard vs V-mem0-guarded'
+  | 'P4 vs V-mastra-guarded'
+  | 'P4 vs V-elizaos-guarded'
+  | 'P4 vs V-mem0-guarded';
 export const RAG_CONTRASTS: readonly RagContrast[] = [
   'P4-hybrid vs P4',
   'P4-graph-act vs P4',
@@ -86,6 +95,15 @@ export const RAG_CONTRASTS: readonly RagContrast[] = [
   'P4 vs V-mastra',
   'P4 vs V-elizaos',
   'P4 vs V-mem0',
+  'V-mastra-guarded vs V-mastra',
+  'V-elizaos-guarded vs V-elizaos',
+  'V-mem0-guarded vs V-mem0',
+  'P4-premise-guard vs V-mastra-guarded',
+  'P4-premise-guard vs V-elizaos-guarded',
+  'P4-premise-guard vs V-mem0-guarded',
+  'P4 vs V-mastra-guarded',
+  'P4 vs V-elizaos-guarded',
+  'P4 vs V-mem0-guarded',
 ];
 export type AnyContrast = Contrast | RagContrast;
 export type Outcome = 'memory' | 'persona' | 'quality';
@@ -731,6 +749,15 @@ export function buildReport(input: ReportInput): PersonaReport {
     'P4 vs V-mastra',
     'P4 vs V-elizaos',
     'P4 vs V-mem0',
+    'V-mastra-guarded vs V-mastra',
+    'V-elizaos-guarded vs V-elizaos',
+    'V-mem0-guarded vs V-mem0',
+    'P4-premise-guard vs V-mastra-guarded',
+    'P4-premise-guard vs V-elizaos-guarded',
+    'P4-premise-guard vs V-mem0-guarded',
+    'P4 vs V-mastra-guarded',
+    'P4 vs V-elizaos-guarded',
+    'P4 vs V-mem0-guarded',
   ]);
   const normalizeEmbedder = (m: string | null | undefined): string | null =>
     typeof m === 'string' && m.length > 0 ? m.replace(/^openai:/, '') : null;

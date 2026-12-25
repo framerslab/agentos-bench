@@ -293,6 +293,15 @@ export const DEFAULT_PAIRS: readonly PairSpec[] = [
   { a: 'P4', b: 'V-mastra', turns: 'all' },
   { a: 'P4', b: 'V-elizaos', turns: 'all' },
   { a: 'P4', b: 'V-mem0', turns: 'all' },
+  { a: 'V-mastra-guarded', b: 'V-mastra', turns: 'all' },
+  { a: 'V-elizaos-guarded', b: 'V-elizaos', turns: 'all' },
+  { a: 'V-mem0-guarded', b: 'V-mem0', turns: 'all' },
+  { a: 'P4-premise-guard', b: 'V-mastra-guarded', turns: 'all' },
+  { a: 'P4-premise-guard', b: 'V-elizaos-guarded', turns: 'all' },
+  { a: 'P4-premise-guard', b: 'V-mem0-guarded', turns: 'all' },
+  { a: 'P4', b: 'V-mastra-guarded', turns: 'all' },
+  { a: 'P4', b: 'V-elizaos-guarded', turns: 'all' },
+  { a: 'P4', b: 'V-mem0-guarded', turns: 'all' },
 ];
 
 /** The arm label an A/A run is emitted under, beside P1. */

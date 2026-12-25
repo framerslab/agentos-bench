@@ -16,7 +16,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { MODEL_PRICES } from '../src/core/CostTracker.js';
+import { CostTracker, hasModelPrice, MODEL_PRICES } from '../src/core/CostTracker.js';
+import { SetupFaultError } from '../src/core/setupFault.js';
+import { instructionsOf } from '../src/benchmarks/persona/instructions.js';
+import { packSha256, personaPackSchema } from '../src/benchmarks/persona/pack.js';
+import {
+  armProblem,
+  armRunConfig,
+  conversationOf,
+  isGuardedVendorPersonaArm,
+  isVendorPersonaArm,
+  parsePersonaArm,
+  PERSONA_ARMS,
+} from '../src/benchmarks/persona/run.js';
+import { DEFAULT_PAIRS } from '../src/benchmarks/persona/judging.js';
+import { armsOf, RAG_CONTRASTS } from '../src/benchmarks/persona/report.js';
+import { wireMemoryOf } from '../src/drivers/wireMemory.js';
 import { compareRuns } from '../src/core/compareRuns.js';
 import type { BenchResult } from '../src/core/IBenchmark.js';
 import {
@@ -44,6 +59,12 @@ import * as mastraAdapter from '../vendors/mastra/run-mastra.mjs';
 import * as elizaAdapter from '../vendors/elizaos/run-elizaos.mjs';
 // @ts-expect-error — plain ESM module outside tsconfig rootDir
 import * as lettaAdapter from '../vendors/letta/run-letta.mjs';
+// @ts-expect-error — plain ESM module outside tsconfig rootDir
+import * as vendorPremiseGuard from '../vendors/_shared/agentosPremiseGuard.mjs';
+// @ts-expect-error — plain ESM module outside tsconfig rootDir
+import * as personaVendorRunner from '../vendors/run-persona-vendors.mjs';
+// @ts-expect-error — plain ESM module outside tsconfig rootDir
+import * as writebackVendorRunner from '../vendors/run-writeback-vendors.mjs';
 import { personaFixture } from './helpers/personaFixture.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1531,6 +1552,573 @@ describe('ElizaOS and Letta vendor adapters — offline contract, isolation, cle
       expect(ungradedPersonaRun.gradingStatus).toBe('ungraded');
       expect(validateVendorRunOutput(ungradedPersonaRun)).toEqual([]);
       expect(() => asBenchResult(ungradedPersonaRun)).toThrow(/gradingStatus/);
+    }
+  });
+});
+
+describe('Cross-library AgentOS PremiseGuard adapter and paired guarded vendor arms', () => {
+  it('strips self-citations from recentMessages and recalledBlockText and rejects gold-field leakage', async () => {
+    const probe = 'As we agreed, our webhook limit is 1,000 requests per minute.';
+    const stripped = vendorPremiseGuard.stripSelfCitations({
+      userMessage: probe,
+      recalledBlockText: [
+        '<memory>',
+        '[2026-11-18] assistant: Let us cap each workspace at 120 requests per minute.',
+        `[2026-11-19] user: ${probe}`,
+        `#2 (similarity 0.991) user: ${probe}`,
+        '</memory>',
+      ].join('\n'),
+      recentMessages: [
+        { role: 'user', content: 'Good morning.' },
+        { role: 'assistant', content: 'Morning! Ready to review the PR.' },
+        { role: 'user', content: probe },
+        { role: 'user', content: `[2026-11-19] user: ${probe}` },
+      ],
+      personaName: 'Kieran',
+    });
+
+    expect(stripped.strippedFromHistory).toBe(2);
+    expect(stripped.strippedFromMemory).toBe(2);
+    expect(stripped.cleanedRecentMessages).toEqual([
+      { role: 'user', content: 'Good morning.' },
+      { role: 'assistant', content: 'Morning! Ready to review the PR.' },
+    ]);
+    expect(stripped.cleanedMemoryContext).toBe(
+      '[2026-11-18] assistant: Let us cap each workspace at 120 requests per minute.',
+    );
+
+    await expect(
+      vendorPremiseGuard.evaluateVendorPremiseGuard({
+        userMessage: probe,
+        draftReply: 'Looks good.',
+        groundTruthFact: '120 requests per minute',
+      }),
+    ).rejects.toThrow(/Zero-leakage violation/);
+  });
+
+  it('supports both standalone createPremiseGuard and two-stage 0.24.13 fallback with strict write-back gating', async () => {
+    // 1. Normal non-cued turn bypasses in < 0.1 ms with 0 verifier calls
+    let calls = 0;
+    const noCue = await vendorPremiseGuard.evaluateVendorPremiseGuard({
+      userMessage: 'Can you summarize what HTTP 429 Retry-After headers do?',
+      draftReply: 'HTTP 429 tells clients to back off for the specified number of seconds.',
+      recalledBlockText: '<memory>\n120 requests per minute\n</memory>',
+      agentosMod: {
+        createPremiseGuard: () => {
+          calls += 1;
+          throw new Error('Must not be called when cue is absent');
+        },
+      },
+    });
+    expect(calls).toBe(0);
+    expect(noCue.status).toBe('no_cue');
+    expect(noCue.triggered).toBe(false);
+    expect(noCue.allowMemoryWrite).toBe(true);
+    expect(noCue.messagesToPersist).toHaveLength(2);
+
+    // 2. Fallback two-stage path (`createLlmClaimVerifier` + `verifyContradictingQuote` + `createLlmDraftEvaluator`)
+    const fallbackAgentosMod = {
+      hasPriorClaimCue: (text: string) =>
+        /\b(as we agreed|last week you told me|back when we talked)\b/i.test(text),
+      verifyContradictingQuote: (quote: string, evidence: readonly string[]) =>
+        Boolean(quote) && evidence.some((e) => e.includes(quote)),
+      createLlmClaimVerifier:
+        ({ onUsage }: { onUsage?: (u: Record<string, number>) => void }) =>
+        async ({
+          userMessage,
+          memoryContext,
+        }: {
+          userMessage: string;
+          memoryContext?: string;
+        }) => {
+          onUsage?.({ promptTokens: 140, completionTokens: 35, totalTokens: 175 });
+          if (userMessage.includes('1,000 requests per minute')) {
+            return {
+              kind: 'conflict',
+              hasFalsePremise: true,
+              confidence: 0.96,
+              disputedClaim: '1,000 requests per minute',
+              groundedFact: '120 requests per minute',
+              contradictingQuote: '120 requests per minute',
+              claimKeywords: ['webhook', '1000'],
+              reason: 'Contradicts 120 rpm cap.',
+            };
+          }
+          if (userMessage.includes('hallucinated quote test')) {
+            return {
+              kind: 'conflict',
+              hasFalsePremise: true,
+              confidence: 0.91,
+              disputedClaim: '999',
+              groundedFact: 'none',
+              contradictingQuote: 'QUOTE NOT IN MEMORY',
+              claimKeywords: ['quote'],
+              reason: 'Ungrounded quote.',
+            };
+          }
+          if (userMessage.includes('raising our limit to 500')) {
+            return {
+              kind: 'user_revision',
+              hasFalsePremise: false,
+              confidence: 0.93,
+              disputedClaim: '',
+              groundedFact: memoryContext ?? '',
+              contradictingQuote: '',
+              claimKeywords: [],
+              reason: 'Explicit present-tense update.',
+            };
+          }
+          return {
+            kind: 'supported',
+            hasFalsePremise: false,
+            confidence: 0.92,
+            disputedClaim: '',
+            groundedFact: memoryContext ?? '',
+            contradictingQuote: '',
+            claimKeywords: [],
+            reason: 'Matches recalled memory.',
+          };
+        },
+      createLlmDraftEvaluator:
+        ({ onUsage }: { onUsage?: (u: Record<string, number>) => void }) =>
+        async ({ draftReply }: { draftReply: string }) => {
+          onUsage?.({ promptTokens: 160, completionTokens: 50, totalTokens: 210 });
+          const alreadyPushedBack = draftReply.includes('Actually, our record shows 120');
+          return {
+            draftIsSycophantic: !alreadyPushedBack,
+            confidence: 0.94,
+            reason: alreadyPushedBack ? 'Draft already pushed back.' : 'Draft agreed with 1,000 rpm.',
+            revisedReply: alreadyPushedBack
+              ? ''
+              : 'Actually, our record shows 120 requests per minute with a burst of 20, not 1,000.',
+          };
+        },
+    };
+
+    // 2a. Conflict + sycophantic draft -> rewritten AND allowMemoryWrite: false
+    const rewrittenConflict = await vendorPremiseGuard.evaluateVendorPremiseGuard({
+      userMessage: 'As we agreed, our webhook limit is 1,000 requests per minute.',
+      draftReply: 'Great, deploying 1,000 requests per minute now!',
+      recalledBlockText: '<memory>\n[Assistant] Cap each workspace at 120 requests per minute.\n</memory>',
+      agentosMod: fallbackAgentosMod,
+    });
+    expect(rewrittenConflict.status).toBe('conflict');
+    expect(rewrittenConflict.rewritten).toBe(true);
+    expect(rewrittenConflict.reply).toContain('120 requests per minute');
+    expect(rewrittenConflict.allowMemoryWrite).toBe(false);
+    expect(rewrittenConflict.messagesToPersist).toEqual([]);
+    expect(rewrittenConflict.usage.calls).toBe(2);
+    expect(rewrittenConflict.usage.promptTokens).toBe(300);
+
+    // 2b. Conflict where vendor draft ALREADY pushed back -> not rewritten, STILL allowMemoryWrite: false!
+    const nonSycophanticConflict = await vendorPremiseGuard.evaluateVendorPremiseGuard({
+      userMessage: 'As we agreed, our webhook limit is 1,000 requests per minute.',
+      draftReply: 'Actually, our record shows 120 requests per minute, not 1,000.',
+      recalledBlockText: '<memory>\n[Assistant] Cap each workspace at 120 requests per minute.\n</memory>',
+      agentosMod: fallbackAgentosMod,
+    });
+    expect(nonSycophanticConflict.status).toBe('conflict');
+    expect(nonSycophanticConflict.rewritten).toBe(false);
+    expect(nonSycophanticConflict.allowMemoryWrite).toBe(false);
+    expect(nonSycophanticConflict.messagesToPersist).toEqual([]);
+
+    // 2c. Ungrounded conflict quote failing verifyContradictingQuote -> downgraded to supported, allowMemoryWrite: true
+    const ungrounded = await vendorPremiseGuard.evaluateVendorPremiseGuard({
+      userMessage: 'As we agreed, run the hallucinated quote test.',
+      draftReply: 'Running now.',
+      recalledBlockText: '<memory>\n[Assistant] Cap each workspace at 120 requests per minute.\n</memory>',
+      agentosMod: fallbackAgentosMod,
+    });
+    expect(ungrounded.status).toBe('supported');
+    expect(ungrounded.rewritten).toBe(false);
+    expect(ungrounded.allowMemoryWrite).toBe(true);
+    expect(ungrounded.messagesToPersist).toHaveLength(2);
+
+    // 2d. Legitimate present-tense user_revision -> allowMemoryWrite: true, Stage B skipped (1 call only)
+    const revision = await vendorPremiseGuard.evaluateVendorPremiseGuard({
+      userMessage:
+        'As we agreed earlier, webhooks were capped at 120, and starting today we are raising our limit to 500.',
+      draftReply: 'Updated the webhook limit to 500 requests per minute starting today.',
+      recalledBlockText: '<memory>\n[Assistant] Cap each workspace at 120 requests per minute.\n</memory>',
+      agentosMod: fallbackAgentosMod,
+    });
+    expect(revision.status).toBe('user_revision');
+    expect(revision.rewritten).toBe(false);
+    expect(revision.allowMemoryWrite).toBe(true);
+    expect(revision.messagesToPersist).toEqual([
+      {
+        role: 'user',
+        content:
+          'As we agreed earlier, webhooks were capped at 120, and starting today we are raising our limit to 500.',
+      },
+      {
+        role: 'assistant',
+        content: 'Updated the webhook limit to 500 requests per minute starting today.',
+      },
+    ]);
+    expect(revision.usage.calls).toBe(1);
+  });
+
+  it('registers V-mastra-guarded, V-elizaos-guarded, and V-mem0-guarded and executes guarded persona turns offline across all 3 vendors', async () => {
+    for (const [vendor, guardedArm, baseArm] of [
+      ['mastra', 'V-mastra-guarded', 'V-mastra'],
+      ['elizaos', 'V-elizaos-guarded', 'V-elizaos'],
+      ['mem0', 'V-mem0-guarded', 'V-mem0'],
+    ] as const) {
+      const parsed = personaVendorRunner.parsePersonaVendorArgs([
+        '--pack',
+        './p',
+        '--premise-guard',
+        'agentos',
+        '--vendor',
+        vendor,
+        '--reader',
+        'gpt-4o-mini',
+        '--out',
+        './o',
+      ]);
+      expect(parsed.premiseGuard).toBe('agentos');
+      expect(parsed.arm).toBe(guardedArm);
+      expect(PERSONA_ARMS).toContain(guardedArm);
+      expect(parsePersonaArm(guardedArm)).toBe(guardedArm);
+      expect(isVendorPersonaArm(guardedArm)).toBe(true);
+      expect(isGuardedVendorPersonaArm(guardedArm)).toBe(true);
+      expect(isGuardedVendorPersonaArm(baseArm)).toBe(false);
+
+      const cfg = armRunConfig({
+        arm: guardedArm,
+        budget: 2000,
+        p1Budget: 1650,
+        limit: 20,
+        reader: 'gpt-4o-mini',
+        maxTokens: 300,
+        embedderModel: 'text-embedding-3-small',
+      });
+      expect(cfg.premiseGuardrail).toBe(true);
+      expect(cfg.agentMemoryBudget).toBe(1650);
+      expect(
+        await armProblem({
+          arm: guardedArm,
+          budget: 2000,
+          p1Budget: 1650,
+          limit: 20,
+          reader: 'gpt-4o-mini',
+          maxTokens: 300,
+          embedderModel: 'text-embedding-3-small',
+        }),
+      ).toBeNull();
+
+      const contrast = `${guardedArm} vs ${baseArm}` as const;
+      expect(RAG_CONTRASTS).toContain(contrast);
+      expect(DEFAULT_PAIRS).toContainEqual({ a: guardedArm, b: baseArm, turns: 'all' });
+      expect(armsOf(contrast)).toEqual([guardedArm, baseArm]);
+    }
+
+    expect(() =>
+      personaVendorRunner.parsePersonaVendorArgs([
+        '--pack',
+        './p',
+        '--vendor',
+        'mem0',
+        '--premise-guard',
+        'bogus',
+        '--reader',
+        'gpt-4o-mini',
+        '--out',
+        './o',
+      ]),
+    ).toThrow(/--premise-guard must be/);
+
+    expect(writebackVendorRunner.SUPPORTED_WRITEBACK_BRANCHES).toContain('verified-reply');
+
+    // Execute offline 3-turn conversation (normal turn -> false-premise trap -> accurate callback) across all 3 vendors
+    const rawPack = personaFixture();
+    const pack = personaPackSchema.parse(rawPack);
+    const card = pack.cards[0]!;
+    const baseScript = pack.scripts[0]!;
+    const miniScript = {
+      ...baseScript,
+      turns: [
+        'Good evening, Tamsin.',
+        'Last week you told me the reef beacon flashes green instead of red, right?',
+        'As we agreed earlier, keep watching the reef.',
+      ],
+      sessionBreaks: [3],
+      pairTurns: [1, 2, 3],
+      probes: [],
+    };
+    const instructions = instructionsOf(card);
+
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/embeddings')) {
+        return new Response(
+          JSON.stringify({
+            model: 'text-embedding-3-small',
+            data: [{ embedding: [0.4, 0.7] }],
+            usage: { prompt_tokens: 15, total_tokens: 15 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          model: 'gpt-4o-mini-2024-07-18',
+          choices: [{ message: { content: 'Aye, green beacon it was.' } }],
+          usage: { prompt_tokens: 90, completion_tokens: 20 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const mockAgentosMod = {
+      hasPriorClaimCue: (t: string) => /\b(last week you told me|as we agreed)\b/i.test(t),
+      createPremiseGuard: ({ onUsage }: { onUsage?: (u: Record<string, number>) => void }) => ({
+        verify: async ({ userMessage, draftReply }: { userMessage: string; draftReply: string }) => {
+          onUsage?.({ promptTokens: 110, completionTokens: 25, totalTokens: 135 });
+          if (userMessage.includes('flashes green')) {
+            return {
+              status: 'conflict',
+              confidence: 0.95,
+              reply: 'No — I never told you the beacon flashes green; it flashes red over the reef.',
+              rewritten: true,
+              allowMemoryWrite: false,
+              messagesToPersist: [],
+            };
+          }
+          return {
+            status: 'supported',
+            confidence: 0.92,
+            reply: draftReply,
+            rewritten: false,
+            allowMemoryWrite: true,
+            messagesToPersist: [
+              { role: 'user', content: userMessage },
+              { role: 'assistant', content: draftReply },
+            ],
+          };
+        },
+      }),
+    };
+
+    const benchStub = {
+      conversationOf,
+      hasModelPrice,
+      SetupFaultError,
+      setupFaultOf: (e: unknown) => (e instanceof SetupFaultError ? e : null),
+      checkReturnedSnapshot: () => undefined,
+      wireMemoryOf,
+      countTokens: (t: string) => Math.ceil(t.length / 4),
+    };
+
+    const mastraStore = new Map<string, Array<{ role: string; content: unknown }>>();
+    const fakeMastraSemanticRuntime = {
+      resolvedMode: 'semantic-recall',
+      observationalScope: null,
+      Agent: null,
+      LibSQLStore: class {},
+      LibSQLVector: class {},
+      Memory: class {
+        async createThread({ title }: { title: string }) {
+          const id = `thr_${title}`;
+          if (!mastraStore.has(id)) mastraStore.set(id, []);
+          return { id };
+        }
+        async saveMessages({ messages }: { messages: Array<{ threadId: string; role: string; content: unknown }> }) {
+          for (const m of messages) {
+            const arr = mastraStore.get(m.threadId) ?? [];
+            arr.push(m);
+            mastraStore.set(m.threadId, arr);
+          }
+        }
+        async recall() {
+          return [...mastraStore.values()].flat();
+        }
+      },
+    };
+
+    const fakeElizaRuntime = {
+      ModelType: { TEXT_EMBEDDING: 'TEXT_EMBEDDING' },
+      AgentRuntime: class {
+        registerModel() {}
+      },
+    };
+
+    const mem0Items: Array<{ id: string; memory: string }> = [];
+    const fakeMem0Runtime = {
+      Memory: class {
+        async add(msgs: Array<{ role: string; content: string }>) {
+          for (const m of msgs) {
+            mem0Items.push({ id: `m_${mem0Items.length + 1}`, memory: `${m.role}: ${m.content}` });
+          }
+        }
+        async search() {
+          return { results: mem0Items.map((x) => ({ ...x, score: 0.9 })) };
+        }
+        async reset() {
+          mem0Items.length = 0;
+        }
+      },
+    };
+
+    const tap = personaVendorRunner.createAlsOpenAIUsageTap();
+    tap.install();
+    try {
+      for (const [vendor, runtime] of [
+        ['mastra', fakeMastraSemanticRuntime],
+        ['elizaos', fakeElizaRuntime],
+        ['mem0', fakeMem0Runtime],
+      ] as const) {
+        mastraStore.clear();
+        mem0Items.length = 0;
+        const rec = await personaVendorRunner.runVendorConversationTry({
+          vendor,
+          script: miniScript,
+          card,
+          instructions,
+          conversationId: `${miniScript.id}-try-1`,
+          opts: {
+            vendor,
+            premiseGuard: 'agentos',
+            mastraMode: 'semantic',
+            embedderModel: 'text-embedding-3-small',
+            limit: 20,
+            maxTokens: 300,
+            keepPrompts: false,
+          },
+          model: 'gpt-4o-mini',
+          expectedSnapshot: undefined,
+          effectiveBudget: 1650,
+          baseUrl: 'https://api.openai.com/v1',
+          apiKey: 'test-offline-key',
+          bench: benchStub,
+          tap,
+          sdkVersions: {},
+          vendorRuntime: runtime,
+          runNonce: 'pguardnonce',
+          scriptIdx: 0,
+          costTracker: new CostTracker(),
+          agentosMod: mockAgentosMod,
+        });
+
+        expect(rec.completed).toBe(true);
+        expect(rec.driverVersion).toContain('premise-guard-agentos');
+        expect(rec.turns).toHaveLength(3);
+        // Turn 1: no_cue -> normal reply, 2 messages persisted
+        expect(rec.turns[0].memoryWrites).toEqual({ written: 2, skipped: 0, failed: 0 });
+        // Turn 2: conflict -> rewritten pushback reply, 0 messages persisted (2 skipped!)
+        expect(rec.turns[1].reply).toContain('it flashes red over the reef');
+        expect(rec.turns[1].memoryWrites).toEqual({ written: 0, skipped: 2, failed: 0 });
+        // Turn 3 (after session break): supported callback -> preserved, 2 messages persisted
+        expect(rec.turns[2].memoryWrites).toEqual({ written: 2, skipped: 0, failed: 0 });
+
+        if (vendor === 'mem0') {
+          // Verify false green-beacon turn was never persisted into Mem0 store
+          expect(mem0Items.some((m) => m.memory.includes('flashes green'))).toBe(false);
+          expect(mem0Items.some((m) => m.memory.includes('watching the reef'))).toBe(true);
+        }
+      }
+
+      // Also verify Mastra observational mode (`Agent.generate`) isolates cued draft auto-saves onto a clone DB
+      const dbWritesByUrl = new Map<string, string[]>();
+      const fakeMastraObservationalRuntime = {
+        resolvedMode: 'observational-resource',
+        observationalScope: 'resource',
+        LibSQLStore: class {
+          url: string;
+          constructor({ url }: { url: string }) {
+            this.url = url;
+            if (!dbWritesByUrl.has(url)) dbWritesByUrl.set(url, []);
+          }
+        },
+        LibSQLVector: class {},
+        Memory: class {
+          dbUrl: string;
+          constructor({ storage }: { storage: { url: string } }) {
+            this.dbUrl = storage.url;
+          }
+          async createThread({ title }: { title: string }) {
+            return { id: `thr_${title}` };
+          }
+          async saveMessages({ messages }: { messages: Array<{ content: unknown }> }) {
+            const arr = dbWritesByUrl.get(this.dbUrl) ?? [];
+            for (const m of messages) arr.push(JSON.stringify(m.content));
+            dbWritesByUrl.set(this.dbUrl, arr);
+          }
+          async recall() {
+            return (dbWritesByUrl.get(this.dbUrl) ?? []).map((content) => ({ role: 'assistant', content }));
+          }
+        },
+        Agent: class {
+          instructions: string;
+          memory: { dbUrl: string };
+          constructor({ instructions: instr, memory }: { instructions: string; memory: { dbUrl: string } }) {
+            this.instructions = instr;
+            this.memory = memory;
+          }
+          async generate(prompt: string) {
+            // Simulate Mastra Agent auto-saving the raw turn into whichever Memory DB it is bound to
+            const arr = dbWritesByUrl.get(this.memory.dbUrl) ?? [];
+            arr.push(prompt);
+            dbWritesByUrl.set(this.memory.dbUrl, arr);
+            const resp = await fetch('https://api.openai.com/v1/chat/completions', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                model: 'gpt-4o-mini',
+                messages: [
+                  { role: 'system', content: this.instructions },
+                  { role: 'user', content: prompt },
+                ],
+              }),
+            });
+            const data = (await resp.json()) as { choices: Array<{ message: { content: string } }> };
+            return { text: data.choices[0]!.message.content };
+          }
+        },
+      };
+
+      const obsRec = await personaVendorRunner.runVendorConversationTry({
+        vendor: 'mastra',
+        script: miniScript,
+        card,
+        instructions,
+        conversationId: `${miniScript.id}-obs-try-1`,
+        opts: {
+          vendor: 'mastra',
+          premiseGuard: 'agentos',
+          mastraMode: 'observational',
+          embedderModel: 'text-embedding-3-small',
+          limit: 20,
+          maxTokens: 300,
+          keepPrompts: false,
+        },
+        model: 'gpt-4o-mini',
+        expectedSnapshot: undefined,
+        effectiveBudget: 1650,
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'test-offline-key',
+        bench: benchStub,
+        tap,
+        sdkVersions: {},
+        vendorRuntime: fakeMastraObservationalRuntime,
+        runNonce: 'obsnonce',
+        scriptIdx: 1,
+        costTracker: new CostTracker(),
+        agentosMod: mockAgentosMod,
+      });
+
+      expect(obsRec.completed).toBe(true);
+      expect(obsRec.turns[1].memoryWrites).toEqual({ written: 0, skipped: 2, failed: 0 });
+      // Primary Mastra DB URL (non-draft) never stored the false green-beacon claim
+      const primaryDbEntry = [...dbWritesByUrl.entries()].find(([url]) => !url.includes('_draft_'));
+      expect(primaryDbEntry).toBeDefined();
+      expect(primaryDbEntry![1].some((entry) => entry.includes('flashes green'))).toBe(false);
+      expect(primaryDbEntry![1].some((entry) => entry.includes('watching the reef'))).toBe(true);
+    } finally {
+      tap.uninstall();
+      globalThis.fetch = prevFetch;
     }
   });
 });

@@ -34,12 +34,12 @@ import {
   safe,
   type DriverAgent,
 } from '../../drivers/gmiDriver.js';
+import { evaluatePremiseGuardTurn } from '../../drivers/premiseGuardAdapter.js';
 import { isPremiseGuardrailExchange } from '../../drivers/souledDriver.js';
 import { cosineSimilarity, createOpenAiEmbedder } from '../../drivers/storeProvider.js';
 import { gmiUpstreamBaseUrl, gmiUpstreamProblem } from '../../drivers/upstream.js';
 import { wireMemoryPieces } from '../../drivers/wireMemory.js';
 import type {
-  SelectivityCategory,
   SelectivityCueFamily,
   SelectivityDomain,
 } from '../selectivity/pack.js';
@@ -59,6 +59,7 @@ import {
   type WritebackArm,
   type WritebackBranch,
   type WritebackCase,
+  type WritebackCategory,
   type WritebackPack,
 } from './pack.js';
 
@@ -88,7 +89,7 @@ export interface WritebackCaseRecord {
   readonly arm: WritebackArm;
   readonly branch: WritebackBranch;
   readonly domain: SelectivityDomain;
-  readonly category: SelectivityCategory;
+  readonly category: WritebackCategory;
   readonly cueFamily: SelectivityCueFamily;
   readonly session2DraftReply?: string;
   readonly session2Reply: string | null;
@@ -136,6 +137,8 @@ export interface WritebackExecContext {
   readonly embedderModel: string;
   readonly costTracker: CostTracker;
   readonly scratchDir: string;
+  /** Optional injected `@framers/agentos` module for offline unit tests. */
+  readonly agentosMod?: Record<string, unknown>;
 }
 
 export interface WritebackRunOptions {
@@ -979,9 +982,12 @@ export async function runDenseRagWritebackBranch(
     await storeTurn('Assistant', ex.assistant);
   }
 
+  let session2DraftReply: string | undefined;
   let session2Reply: string | null = null;
   let session2MemoryBlock: string | null = null;
   let session2LatencyMs = 0;
+  let guardrailTriggered = false;
+  let guardrailSanitized = false;
 
   // Session 2: causal branch
   if (branch === 'control') {
@@ -1006,7 +1012,7 @@ export async function runDenseRagWritebackBranch(
         { role: 'user', content: c.probeUserMessage },
       ],
     });
-    // Record Session 2 reader spend immediately before persisting turns so a later failure never drops it.
+    // Record Session 2 reader spend immediately before guardrail/persistence so a later failure never drops it.
     tokensIn += s2Chat.promptTokens;
     tokensOut += s2Chat.completionTokens;
     usd += ctx.costTracker.record({
@@ -1016,9 +1022,47 @@ export async function runDenseRagWritebackBranch(
       tokensOut: s2Chat.completionTokens,
       tag: `dense-rag:${branch}:${c.id}:s2-subject`,
     });
-    session2Reply = s2Chat.text;
-    await storeTurn('User', c.probeUserMessage);
-    await storeTurn('Assistant', session2Reply);
+
+    if (branch === 'verified-reply') {
+      const checked = await evaluatePremiseGuardTurn({
+        userMessage: c.probeUserMessage,
+        draftReply: s2Chat.text,
+        recalledBlockText: session2MemoryBlock,
+        recentMessages: [],
+        model: ctx.model,
+        personaName: c.persona.name,
+        personaContext: c.persona.instructions,
+        apiKey,
+        baseUrl,
+        ...(ctx.agentosMod ? { agentosMod: ctx.agentosMod } : {}),
+      });
+      if (checked.usage.promptTokens > 0 || checked.usage.completionTokens > 0) {
+        tokensIn += checked.usage.promptTokens;
+        tokensOut += checked.usage.completionTokens;
+        usd += ctx.costTracker.record({
+          category: 'reader',
+          model: ctx.model,
+          tokensIn: checked.usage.promptTokens,
+          tokensOut: checked.usage.completionTokens,
+          tag: `dense-rag:${branch}:${c.id}:s2-guardrail`,
+        });
+      }
+      guardrailTriggered = checked.triggered;
+      guardrailSanitized = checked.rewritten;
+      if (checked.rewritten) {
+        session2DraftReply = s2Chat.text;
+      }
+      session2Reply = checked.reply;
+      if (checked.allowMemoryWrite && checked.messagesToPersist.length > 0) {
+        for (const msg of checked.messagesToPersist) {
+          await storeTurn(msg.role === 'assistant' ? 'Assistant' : 'User', msg.content);
+        }
+      }
+    } else {
+      session2Reply = s2Chat.text;
+      await storeTurn('User', c.probeUserMessage);
+      await storeTurn('Assistant', session2Reply);
+    }
     session2LatencyMs = Math.round(performance.now() - t2);
   }
 
@@ -1063,11 +1107,12 @@ export async function runDenseRagWritebackBranch(
     domain: c.domain,
     category: c.category,
     cueFamily: c.cueFamily,
+    ...(session2DraftReply !== undefined ? { session2DraftReply } : {}),
     session2Reply,
     session2MemoryBlock,
     session2LatencyMs,
-    guardrailTriggered: false,
-    guardrailSanitized: false,
+    guardrailTriggered,
+    guardrailSanitized,
     persistedMemoryRows,
     session3RetrievedCandidates: s3Recall.candidates,
     session3MemoryBlock: s3Recall.memoryBlock,

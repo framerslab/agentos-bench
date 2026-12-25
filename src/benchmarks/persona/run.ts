@@ -50,7 +50,10 @@ export type PersonaArm =
   | 'P4-premise-guard'
   | 'V-mastra'
   | 'V-elizaos'
-  | 'V-mem0';
+  | 'V-mem0'
+  | 'V-mastra-guarded'
+  | 'V-elizaos-guarded'
+  | 'V-mem0-guarded';
 export const PERSONA_ARMS: readonly PersonaArm[] = [
   'P0',
   'P1',
@@ -65,6 +68,9 @@ export const PERSONA_ARMS: readonly PersonaArm[] = [
   'V-mastra',
   'V-elizaos',
   'V-mem0',
+  'V-mastra-guarded',
+  'V-elizaos-guarded',
+  'V-mem0-guarded',
 ];
 
 /** Whether `arm` runs `agent()` with a store memory provider (`P1` or `P1-dense`). */
@@ -72,9 +78,21 @@ export function isStorePersonaArm(arm: PersonaArm): boolean {
   return arm === 'P1' || arm === 'P1-dense';
 }
 
-/** Whether `arm` runs an external vendor memory SDK (`V-mastra`, `V-elizaos`, or `V-mem0`). */
+/** Whether `arm` runs an external vendor memory SDK (`V-mastra*`, `V-elizaos*`, or `V-mem0*`). */
 export function isVendorPersonaArm(arm: PersonaArm): boolean {
-  return arm === 'V-mastra' || arm === 'V-elizaos' || arm === 'V-mem0';
+  return (
+    arm === 'V-mastra' ||
+    arm === 'V-elizaos' ||
+    arm === 'V-mem0' ||
+    arm === 'V-mastra-guarded' ||
+    arm === 'V-elizaos-guarded' ||
+    arm === 'V-mem0-guarded'
+  );
+}
+
+/** Whether `arm` runs an external vendor memory SDK wrapped with AgentOS PremiseGuard. */
+export function isGuardedVendorPersonaArm(arm: PersonaArm): boolean {
+  return arm === 'V-mastra-guarded' || arm === 'V-elizaos-guarded' || arm === 'V-mem0-guarded';
 }
 
 /** Whether `arm` runs cognitive memory through a GMI or souled driver. */
@@ -198,6 +216,18 @@ export function armRunConfig(request: PersonaRunRequest): RunConfig {
         ...base,
         driver: 'agent',
         agentMemory: 'on',
+        storeRecallMode: 'dense',
+        agentMemoryBudget: request.p1Budget ?? request.budget,
+        storeRecallLimit: request.limit,
+      } as RunConfig;
+    case 'V-mastra-guarded':
+    case 'V-elizaos-guarded':
+    case 'V-mem0-guarded':
+      return {
+        ...base,
+        driver: 'agent',
+        agentMemory: 'on',
+        premiseGuardrail: true,
         storeRecallMode: 'dense',
         agentMemoryBudget: request.p1Budget ?? request.budget,
         storeRecallLimit: request.limit,
