@@ -218,21 +218,29 @@ function extractResultUsage(res: Record<string, unknown>): PremiseGuardUsage {
   let calls = 0;
   const u = res.usage && typeof res.usage === 'object' ? (res.usage as Record<string, unknown>) : null;
   if (u) {
-    if (typeof u.promptTokens === 'number' && Number.isFinite(u.promptTokens)) {
+    if (typeof u.totalInputTokens === 'number' && Number.isFinite(u.totalInputTokens)) {
+      promptTokens += u.totalInputTokens;
+    } else if (typeof u.promptTokens === 'number' && Number.isFinite(u.promptTokens)) {
       promptTokens += u.promptTokens;
     } else if (typeof u.inputTokens === 'number' && Number.isFinite(u.inputTokens)) {
       promptTokens += u.inputTokens;
     }
-    if (typeof u.completionTokens === 'number' && Number.isFinite(u.completionTokens)) {
+    if (typeof u.totalOutputTokens === 'number' && Number.isFinite(u.totalOutputTokens)) {
+      completionTokens += u.totalOutputTokens;
+    } else if (typeof u.completionTokens === 'number' && Number.isFinite(u.completionTokens)) {
       completionTokens += u.completionTokens;
     } else if (typeof u.outputTokens === 'number' && Number.isFinite(u.outputTokens)) {
       completionTokens += u.outputTokens;
     }
+    const hadTopInput = promptTokens > 0;
+    const hadTopOutput = completionTokens > 0;
     if (Array.isArray(u.calls)) {
       for (const c of u.calls as Array<Record<string, unknown> | null | undefined>) {
         calls += 1;
-        if (promptTokens === 0 && typeof c?.inputTokens === 'number') promptTokens += c.inputTokens;
-        if (completionTokens === 0 && typeof c?.outputTokens === 'number') {
+        if (!hadTopInput && typeof c?.inputTokens === 'number' && Number.isFinite(c.inputTokens)) {
+          promptTokens += c.inputTokens;
+        }
+        if (!hadTopOutput && typeof c?.outputTokens === 'number' && Number.isFinite(c.outputTokens)) {
           completionTokens += c.outputTokens;
         }
       }
@@ -273,8 +281,9 @@ export async function evaluatePremiseGuardTurn(
   const draftReply = input.draftReply;
   const model = (input.model ?? 'gpt-4o-mini').trim();
   const personaName = (input.personaName ?? '').trim();
+  const rawPersonaInstructions = (input.personaContext ?? '').trim();
   const effectivePersonaContext =
-    (input.personaContext ?? '').trim() || (personaName ? `Name: ${personaName}` : undefined);
+    rawPersonaInstructions || (personaName ? `Name: ${personaName}` : undefined);
   const minConfidence =
     typeof input.minConfidence === 'number' && Number.isFinite(input.minConfidence)
       ? input.minConfidence
@@ -358,29 +367,20 @@ export async function evaluatePremiseGuardTurn(
         ...(input.apiKey ? { apiKey: input.apiKey } : {}),
         ...(input.baseUrl ? { baseUrl: input.baseUrl } : {}),
         minConfidence,
+        failOpen: false,
         ...(effectivePersonaContext ? { personaContext: effectivePersonaContext } : {}),
         onUsage: recordUsage,
-        llm: {
-          provider: 'openai',
-          model,
-          ...(input.apiKey ? { apiKey: input.apiKey } : {}),
-          ...(input.baseUrl ? { baseUrl: input.baseUrl } : {}),
-          fallbackProviders: [],
-          onUsage: recordUsage,
-        },
       });
       const memoryItems = cleanedMemoryContext ? [cleanedMemoryContext] : [];
       const payload: Record<string, unknown> = {
         userMessage,
         draftReply,
-        memories: memoryItems,
         ...(cleanedMemoryContext ? { memoryContext: cleanedMemoryContext } : {}),
-        evidence: memoryItems,
         record: memoryItems,
-        recentMessages: cleanedRecentMessages,
         recentHistory: cleanedRecentMessages,
         history: cleanedRecentMessages,
         ...(personaName ? { personaName } : {}),
+        ...(rawPersonaInstructions ? { personaInstructions: rawPersonaInstructions } : {}),
         ...(effectivePersonaContext ? { personaContext: effectivePersonaContext } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
       };
@@ -467,6 +467,10 @@ export async function evaluatePremiseGuardTurn(
           : standaloneRes.action === 'rewritten' || reply.trim() !== draftReply.trim();
       const blocked =
         (status === 'conflict' || status === 'absent') && confidence >= minConfidence;
+      const allowMemoryWrite =
+        typeof standaloneRes.allowMemoryWrite === 'boolean'
+          ? standaloneRes.allowMemoryWrite
+          : !blocked;
 
       return {
         reply,
@@ -475,8 +479,8 @@ export async function evaluatePremiseGuardTurn(
         confidence,
         triggered: status !== 'no_cue',
         rewritten,
-        allowMemoryWrite: !blocked,
-        messagesToPersist: blocked
+        allowMemoryWrite,
+        messagesToPersist: !allowMemoryWrite
           ? []
           : [
               { role: 'user', content: userMessage },

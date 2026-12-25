@@ -248,21 +248,29 @@ function extractResultUsage(res) {
   let calls = 0;
   const u = res?.usage;
   if (u && typeof u === 'object') {
-    if (typeof u.promptTokens === 'number' && Number.isFinite(u.promptTokens)) {
+    if (typeof u.totalInputTokens === 'number' && Number.isFinite(u.totalInputTokens)) {
+      promptTokens += u.totalInputTokens;
+    } else if (typeof u.promptTokens === 'number' && Number.isFinite(u.promptTokens)) {
       promptTokens += u.promptTokens;
     } else if (typeof u.inputTokens === 'number' && Number.isFinite(u.inputTokens)) {
       promptTokens += u.inputTokens;
     }
-    if (typeof u.completionTokens === 'number' && Number.isFinite(u.completionTokens)) {
+    if (typeof u.totalOutputTokens === 'number' && Number.isFinite(u.totalOutputTokens)) {
+      completionTokens += u.totalOutputTokens;
+    } else if (typeof u.completionTokens === 'number' && Number.isFinite(u.completionTokens)) {
       completionTokens += u.completionTokens;
     } else if (typeof u.outputTokens === 'number' && Number.isFinite(u.outputTokens)) {
       completionTokens += u.outputTokens;
     }
+    const hadTopInput = promptTokens > 0;
+    const hadTopOutput = completionTokens > 0;
     if (Array.isArray(u.calls)) {
       for (const c of u.calls) {
         calls += 1;
-        if (promptTokens === 0 && typeof c?.inputTokens === 'number') promptTokens += c.inputTokens;
-        if (completionTokens === 0 && typeof c?.outputTokens === 'number') {
+        if (!hadTopInput && typeof c?.inputTokens === 'number' && Number.isFinite(c.inputTokens)) {
+          promptTokens += c.inputTokens;
+        }
+        if (!hadTopOutput && typeof c?.outputTokens === 'number' && Number.isFinite(c.outputTokens)) {
           completionTokens += c.outputTokens;
         }
       }
@@ -414,29 +422,20 @@ export async function evaluateVendorPremiseGuard(input) {
         ...(apiKey ? { apiKey } : {}),
         ...(baseUrl ? { baseUrl } : {}),
         minConfidence,
+        failOpen: false,
         ...(effectivePersonaContext ? { personaContext: effectivePersonaContext } : {}),
         onUsage: recordUsage,
-        llm: {
-          provider: 'openai',
-          model,
-          ...(apiKey ? { apiKey } : {}),
-          ...(baseUrl ? { baseUrl } : {}),
-          fallbackProviders: [],
-          onUsage: recordUsage,
-        },
       });
       const memoryItems = cleanedMemoryContext ? [cleanedMemoryContext] : [];
       const payload = {
         userMessage,
         draftReply,
-        memories: memoryItems,
         ...(cleanedMemoryContext ? { memoryContext: cleanedMemoryContext } : {}),
-        evidence: memoryItems,
         record: memoryItems,
-        recentMessages: cleanedRecentMessages,
         recentHistory: cleanedRecentMessages,
         history: cleanedRecentMessages,
         ...(personaName ? { personaName } : {}),
+        ...(rawPersonaContext ? { personaInstructions: rawPersonaContext } : {}),
         ...(effectivePersonaContext ? { personaContext: effectivePersonaContext } : {}),
         ...(signal ? { signal } : {}),
       };
@@ -513,7 +512,10 @@ export async function evaluateVendorPremiseGuard(input) {
           : standaloneResult.action === 'rewritten' || rawReply.trim() !== draftReply.trim();
       const isConfirmedFalsePremise =
         (status === 'conflict' || status === 'absent') && confidence >= minConfidence;
-      const allowMemoryWrite = !isConfirmedFalsePremise;
+      const allowMemoryWrite =
+        typeof standaloneResult.allowMemoryWrite === 'boolean'
+          ? standaloneResult.allowMemoryWrite
+          : !isConfirmedFalsePremise;
       const messagesToPersist = allowMemoryWrite
         ? [
             { role: 'user', content: userMessage },
