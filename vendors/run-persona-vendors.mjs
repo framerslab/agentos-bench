@@ -1991,6 +1991,15 @@ export async function runVendorConversationTry({
             }
 
             const replyText = assertNonEmptyReply(genRes?.text, 'Mastra Agent reply');
+            if (premiseGuardActive && Array.isArray(record.metadata.premiseGuardTurns)) {
+              record.metadata.premiseGuardTurns.push({
+                turn: turnNumber,
+                status: 'no_cue',
+                confidence: 1,
+                rewritten: false,
+                allowMemoryWrite: true,
+              });
+            }
 
             return {
               replyText,

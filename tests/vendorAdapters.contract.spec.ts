@@ -2148,11 +2148,6 @@ describe('Cross-library AgentOS PremiseGuard adapter and paired guarded vendor a
   });
 
   it('keeps src/drivers/premiseGuardAdapter.ts and vendors/_shared/agentosPremiseGuard.mjs in 1:1 lockstep parity', async () => {
-    const sharedGuardPath = path.join(VENDORS_DIR, '_shared', 'agentosPremiseGuard.mjs');
-    const sharedGuard = (await import(sharedGuardPath)) as {
-      evaluateVendorPremiseGuard: (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
-    };
-
     const parityMockMod = {
       hasPriorClaimCue: (t: string) => /\b(as we agreed|earlier you said|remember when we)\b/i.test(t),
       verifyContradictingQuote: (quote: string, evidence: readonly string[]) =>
@@ -2250,7 +2245,7 @@ describe('Cross-library AgentOS PremiseGuard adapter and paired guarded vendor a
         personaName: 'OpsBot',
         agentosMod: parityMockMod,
       });
-      const mjsRes = await sharedGuard.evaluateVendorPremiseGuard({
+      const mjsRes = await vendorPremiseGuard.evaluateVendorPremiseGuard({
         ...tc,
         model: 'gpt-4o-mini',
         personaName: 'OpsBot',
