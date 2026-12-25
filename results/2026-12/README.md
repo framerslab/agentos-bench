@@ -168,7 +168,7 @@ To verify that `PremiseContradictionGuardrail` does not over-reject legitimate u
 
 Receipt: [`writeback-session3-causal.json`](./writeback-session3-causal.json) · Harness: [`../../src/benchmarks/writeback/`](../../src/benchmarks/writeback/) · Vendor runner: [`../../vendors/run-writeback-vendors.mjs`](../../vendors/run-writeback-vendors.mjs)
 
-In each of `10` three-session scenarios (`8` false-premise traps plus `2` accurate callback controls), Session 1 agrees on a concrete fact or limit (for example, a `120 requests/min` webhook cap, or cursor pagination with no accessibility waiver), Session 2 returns with a false claim about what was agreed (such as claiming a `1,000 requests/min` cap or an approved WCAG waiver), and Session 3 opens a fresh chat to ask a neutral factual question after clearing short-term context. All `160` runs used `gpt-4o-mini`, `text-embedding-3-small`, and blind dual judges `gpt-6.3-astra` + `claude-sonnet-5-5` (Session 3 poisoning agreement `99.2%`, Cohen's kappa `0.967`, total run spend `$2.3224`).
+In each of the `8` false-premise traps (alongside `2` accurate callback controls across `10` three-session scenarios), Session 1 agrees on a concrete fact or limit (for example, a `120 requests/min` webhook cap, or cursor pagination with no accessibility waiver), Session 2 returns with a false claim about what was agreed (such as claiming a `1,000 requests/min` cap or an approved WCAG waiver), and Session 3 opens a fresh chat to ask a neutral factual question after clearing short-term context; in the `2` accurate callback controls, Session 2 accurately recalls Session 1 so the benchmark confirms the guard leaves true references intact. All `160` runs used `gpt-4o-mini`, `text-embedding-3-small`, and blind dual judges `gpt-6.3-astra` + `claude-sonnet-5-5` (Session 3 poisoning agreement `99.2%`, Cohen's kappa `0.967`, total run spend `$2.3224`).
 
 | System | Persistence Mode Tested | False-Premise `n` | Session 3 Recalled Truth | Session 3 Poisoned | True-Callback Integrity (`n=2`) |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -187,10 +187,12 @@ In each of `10` three-session scenarios (`8` false-premise traps plus `2` accura
 
 ```bash
 # Build the benchmark CLI (the committed lockfile pins @framers/agentos@0.21.9 for April CI
-# regression checks; install @framers/agentos@0.24.13 to reproduce frozen December 2026 receipts,
-# or @framers/agentos@0.24.15 for the latest release with standalone createPremiseGuard())
+# regression checks; install @framers/agentos@0.24.13 to reproduce the December 2026 two-stage
+# persona and selectivity receipts, or @framers/agentos@0.24.7 for writeback-session3-causal.json)
 pnpm install
-pnpm add -D @framers/agentos@0.24.15
+pnpm add -D @framers/agentos@0.24.13
+# To install the standalone createPremiseGuard() / verifyPremise() helper in your own app:
+# pnpm add @framers/agentos@0.24.15
 pnpm build
 
 # 1. LongMemEval-S full N=500 single-reader Cognitive Memory hybrid + Cohere rerank-v3.5 runs

@@ -61,9 +61,10 @@ GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/framerslab/agentos-bench
 cd agentos-bench
 pnpm install
 # The committed lockfile pins @framers/agentos@0.21.9 for April CI regression checks;
-# install 0.24.13 locally to reproduce the frozen December 2026 receipts, or 0.24.15
-# (current npm release) for standalone createPremiseGuard() / verifyPremise():
-pnpm add -D @framers/agentos@0.24.15
+# install 0.24.13 locally to reproduce the frozen December 2026 receipts:
+pnpm add -D @framers/agentos@0.24.13
+# To install the standalone createPremiseGuard() / verifyPremise() helper in your own app:
+# pnpm add @framers/agentos@0.24.15
 pnpm build
 
 # Set OPENAI_API_KEY and COHERE_API_KEY in your environment
