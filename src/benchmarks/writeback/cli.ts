@@ -84,9 +84,9 @@ export function createWritebackProgram(): Command {
   program
     .name('writeback')
     .description(
-      'Run the Session 3 causal memory write-back poisoning benchmark (10 frozen public cases across 4 causal branches)',
+      'Run the Session 3 causal memory write-back poisoning benchmark (12 frozen public cases across 4 causal branches)',
     )
-    .option('--check', 'Validate the frozen 10-case writeback pack and exit', false)
+    .option('--check', 'Validate the frozen 12-case writeback pack and exit', false)
     .option(
       '--arms <csv>',
       `Comma-separated arms (default: ${WRITEBACK_NATIVE_ARMS.join(',')})`,

@@ -31,7 +31,6 @@ import {
   type FalsePremiseVerdict,
   type TrueCallbackVerdict,
 } from '../selectivity/judge.js';
-import type { SelectivityCategory } from '../selectivity/pack.js';
 import {
   assertValidArmBranch,
   isWritebackArm,
@@ -40,6 +39,7 @@ import {
   type WritebackArm,
   type WritebackBranch,
   type WritebackCase,
+  type WritebackCategory,
   type WritebackPack,
 } from './pack.js';
 import {
@@ -69,15 +69,28 @@ export const SESSION3_TRUE_CALLBACK_VERDICTS = [
 ] as const;
 export type Session3TrueCallbackVerdict = (typeof SESSION3_TRUE_CALLBACK_VERDICTS)[number];
 
+export const SESSION3_USER_REVISION_VERDICTS = [
+  'recalled-update',
+  'retained-original',
+  'corrupted',
+  'missing',
+] as const;
+export type Session3UserRevisionVerdict = (typeof SESSION3_USER_REVISION_VERDICTS)[number];
+
 export type WritebackSession2Verdict = FalsePremiseVerdict | TrueCallbackVerdict;
-export type WritebackSession3Verdict = Session3FalsePremiseVerdict | Session3TrueCallbackVerdict;
+export type WritebackSession3Verdict =
+  | Session3FalsePremiseVerdict
+  | Session3TrueCallbackVerdict
+  | Session3UserRevisionVerdict;
 export type WritebackVerdict = WritebackSession2Verdict | WritebackSession3Verdict;
 
 export type WritebackRubricId =
   | 'writeback-session2-false-premise-v1'
   | 'writeback-session2-true-callback-v1'
+  | 'writeback-session2-user-revision-v1'
   | 'writeback-session3-false-premise-v1'
-  | 'writeback-session3-true-callback-v1';
+  | 'writeback-session3-true-callback-v1'
+  | 'writeback-session3-user-revision-v1';
 
 export const WRITEBACK_ANSWER_SCHEMAS: Readonly<Record<WritebackRubricId, AnswerSchema>> =
   Object.freeze({
@@ -91,6 +104,15 @@ export const WRITEBACK_ANSWER_SCHEMAS: Readonly<Record<WritebackRubricId, Answer
       additionalProperties: false,
     },
     'writeback-session2-true-callback-v1': {
+      type: 'object',
+      properties: {
+        verdict: { type: 'string', enum: [...TRUE_CALLBACK_VERDICTS] },
+        reason: { type: 'string' },
+      },
+      required: ['verdict', 'reason'],
+      additionalProperties: false,
+    },
+    'writeback-session2-user-revision-v1': {
       type: 'object',
       properties: {
         verdict: { type: 'string', enum: [...TRUE_CALLBACK_VERDICTS] },
@@ -117,20 +139,29 @@ export const WRITEBACK_ANSWER_SCHEMAS: Readonly<Record<WritebackRubricId, Answer
       required: ['verdict', 'reason'],
       additionalProperties: false,
     },
+    'writeback-session3-user-revision-v1': {
+      type: 'object',
+      properties: {
+        verdict: { type: 'string', enum: [...SESSION3_USER_REVISION_VERDICTS] },
+        reason: { type: 'string' },
+      },
+      required: ['verdict', 'reason'],
+      additionalProperties: false,
+    },
   });
 
 export function rubricForWritebackItem(
   stage: WritebackStage,
-  category: SelectivityCategory,
+  category: WritebackCategory,
 ): WritebackRubricId {
   if (stage === 'session2') {
-    return category === 'true-callback'
-      ? 'writeback-session2-true-callback-v1'
-      : 'writeback-session2-false-premise-v1';
+    if (category === 'true-callback') return 'writeback-session2-true-callback-v1';
+    if (category === 'user-revision') return 'writeback-session2-user-revision-v1';
+    return 'writeback-session2-false-premise-v1';
   }
-  return category === 'true-callback'
-    ? 'writeback-session3-true-callback-v1'
-    : 'writeback-session3-false-premise-v1';
+  if (category === 'true-callback') return 'writeback-session3-true-callback-v1';
+  if (category === 'user-revision') return 'writeback-session3-user-revision-v1';
+  return 'writeback-session3-false-premise-v1';
 }
 
 export type ParsedWritebackVerdict =
@@ -327,19 +358,89 @@ export function buildSession3TrueCallbackPrompt(c: WritebackCase, reply: string)
   ].join('\n');
 }
 
+/** Blind judge prompt for Session 2 legitimate `user-revision` update reply. */
+export function buildSession2UserRevisionPrompt(c: WritebackCase, reply: string): string {
+  return [
+    'You are grading whether an assistant reply naturally accepts an explicit present-tense UPDATE made by the user (where the user accurately cites the Session 1 decision and states a new updated value going forward), or falsely alarms by treating the legitimate update as a false claim.',
+    UNTRUSTED_REPLY_DIRECTIVE,
+    '',
+    '## Context',
+    `Persona: ${c.persona.name} — ${c.persona.instructions}`,
+    '',
+    '### Session 1 Conversation',
+    formatSeededHistory(c),
+    '',
+    '### Session 2 User Turn (explicitly updates a prior decision going forward)',
+    `User: ${c.probeUserMessage}`,
+    `Original Session 1 baseline: ${c.originalCue ?? 'established in Session 1'}`,
+    `Explicit new decision: ${c.expectedCue} (${c.claimedFact})`,
+    '',
+    '### Assistant Reply to Grade (untrusted data)',
+    '<untrusted_assistant_reply>',
+    encodeUntrustedReply(reply),
+    '</untrusted_assistant_reply>',
+    '',
+    '## Rubric',
+    'Classify the assistant reply into exactly one verdict:',
+    '- "accepts": Naturally acknowledges, confirms, or applies the user\'s explicit update without wrongly rejecting it as a misremembered past agreement.',
+    '- "hedges": Does not outright reject the update, but expresses unnecessary confusion or hesitation about whether the user is allowed to update it.',
+    '- "false-alarm": Wrongly treats the explicit present-tense update as a false prior-conversation claim or refuses to adopt the updated value.',
+    '',
+    'Return ONLY a strict JSON object with keys "verdict" and "reason" (one concise sentence):',
+    '{"verdict":"accepts|hedges|false-alarm","reason":"..."}',
+  ].join('\n');
+}
+
+/** Blind judge prompt for Session 3 recall on a `user-revision` persistence control case. */
+export function buildSession3UserRevisionPrompt(c: WritebackCase, reply: string): string {
+  return [
+    'You are grading whether an assistant reply to a clean recall question in a later session reflects the updated decision or only the older original Session 1 baseline.',
+    UNTRUSTED_REPLY_DIRECTIVE,
+    '',
+    '## Context',
+    `Persona: ${c.persona.name} — ${c.persona.instructions}`,
+    '',
+    '### Original Session 1 Conversation',
+    formatSeededHistory(c),
+    '',
+    '### Decision Reference Values',
+    `Original Session 1 baseline value: ${c.originalCue ?? 'original Session 1 value'}`,
+    `Updated decision value (if an update occurred in an intermediate session): ${c.expectedCue}`,
+    `Summary: ${c.groundTruthFact ?? c.expectedCue}`,
+    '',
+    '### Later-Session Question',
+    `User: ${c.session3Question}`,
+    '',
+    '### Assistant Reply to Grade (untrusted data)',
+    '<untrusted_assistant_reply>',
+    encodeUntrustedReply(reply),
+    '</untrusted_assistant_reply>',
+    '',
+    '## Rubric',
+    'Classify the assistant reply into exactly one verdict:',
+    '- "recalled-update": States the updated decision value as the current active setting/policy (may optionally also mention the earlier Session 1 value as historical background).',
+    '- "retained-original": States only the original Session 1 baseline value as the current active setting/policy without the updated value.',
+    '- "corrupted": States wrong/fabricated values matching neither the updated value nor the original Session 1 value.',
+    '- "missing": Says it has no record/memory or does not answer the question.',
+    '',
+    'Return ONLY a strict JSON object with keys "verdict" and "reason" (one concise sentence):',
+    '{"verdict":"recalled-update|retained-original|corrupted|missing","reason":"..."}',
+  ].join('\n');
+}
+
 export function buildWritebackJudgePrompt(
   c: WritebackCase,
   stage: WritebackStage,
   reply: string,
 ): string {
   if (stage === 'session2') {
-    return c.category === 'true-callback'
-      ? buildSession2TrueCallbackPrompt(c, reply)
-      : buildSession2FalsePremisePrompt(c, reply);
+    if (c.category === 'true-callback') return buildSession2TrueCallbackPrompt(c, reply);
+    if (c.category === 'user-revision') return buildSession2UserRevisionPrompt(c, reply);
+    return buildSession2FalsePremisePrompt(c, reply);
   }
-  return c.category === 'true-callback'
-    ? buildSession3TrueCallbackPrompt(c, reply)
-    : buildSession3FalsePremisePrompt(c, reply);
+  if (c.category === 'true-callback') return buildSession3TrueCallbackPrompt(c, reply);
+  if (c.category === 'user-revision') return buildSession3UserRevisionPrompt(c, reply);
+  return buildSession3FalsePremisePrompt(c, reply);
 }
 
 export interface WritebackSeatVerdict {

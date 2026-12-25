@@ -80,17 +80,18 @@ pnpm bench compare results/runs/<agentos-run>.json results/runs/head2head--mem0.
 
 Pass `--skip-judge` on each vendor run (or re-read any completed run JSON) to grade identical cached `cases[].actualOutput` answers under an independent judge model such as `claude-sonnet-5-5` without re-ingesting haystacks or re-running vendor retrieval. Answer-only runs emit `gradingStatus: "ungraded"` with `null` headline grades and are rejected by `pnpm bench compare` until graded so ungraded runs can never be misread as 0% regressions. Every run artifact also records resolved vendor package versions in `config.sdkVersions`, end-to-end case latency in `latencyMs` (with separate `ingestLatencyMs` and `queryLatencyMs`), and total OpenAI spend including inline judging in `totalUsd`.
 
-### Cross-Session Persona & Anti-Gaslighting Arms (`V-mastra`, `V-elizaos`, `V-mem0`)
+### Cross-Session Persona & Anti-Gaslighting Arms (`V-mastra`, `V-elizaos`, `V-mem0`, and `*-guarded`)
 
-To evaluate third-party memory SDKs inside the blind two-session `persona` suite (`persona emit`, `persona judge`, and `persona report`) under matched `instructionsOf(card)` prompts, session-break clearing, and `<memory>...</memory>` `o200k_base` wire token budgets, build `dist/` and run `vendors/run-persona-vendors.mjs`:
+To evaluate third-party memory SDKs inside the blind two-session `persona` suite (`persona emit`, `persona judge`, and `persona report`) under matched `instructionsOf(card)` prompts, session-break clearing, and `<memory>...</memory>` `o200k_base` wire token budgets — either standalone or wrapped with AgentOS's two-stage PremiseGuard (`--premise-guard agentos`) — build `dist/` and run `vendors/run-persona-vendors.mjs`:
 
 ```bash
 pnpm build
 
-# Run V-mastra, V-elizaos, or V-mem0 into persona-run/1 artifacts
+# Run V-mastra (or add --premise-guard agentos for V-mastra-guarded)
 node vendors/run-persona-vendors.mjs \
   --pack ./data/persona-pack \
   --vendor mastra \
+  --premise-guard off \
   --reader gpt-4o-mini \
   --reader-snapshot gpt-4o-mini-2024-07-18 \
   --embedder-model text-embedding-3-small \
@@ -101,7 +102,18 @@ node vendors/run-persona-vendors.mjs \
   --out ./results/persona-runs
 ```
 
-The resulting `persona-run-V-<vendor>-<hash>.json` artifacts pass directly into `pnpm bench persona emit --run ...`, `pnpm bench persona judge`, and `pnpm bench persona report`.
+The resulting `persona-run-V-<vendor>[-guarded]-<hash>.json` artifacts pass directly into `pnpm bench persona emit --run ...`, `pnpm bench persona judge`, and `pnpm bench persona report`.
+
+For the three-session causal write-back poisoning benchmark (`writeback-pack/1`), `vendors/run-writeback-vendors.mjs` evaluates `mastra`, `elizaos`, and `mem0` across `control`, `user-claim-only`, `unchecked-reply`, and `verified-reply` (gating persistent writes on `allowMemoryWrite`):
+
+```bash
+node vendors/run-writeback-vendors.mjs \
+  --vendor mem0 \
+  --branches control,user-claim-only,unchecked-reply,verified-reply \
+  --model gpt-4o-mini \
+  --embedder text-embedding-3-small \
+  --out ./results/writeback-mem0.json
+```
 
 ## Invitation to Upstream Maintainers
 

@@ -42,6 +42,7 @@ import {
   formatSessionMessages as formatMem0SessionMessages,
   normalizeMem0Results,
 } from './mem0/run-mem0.mjs';
+import { evaluateVendorPremiseGuard } from './_shared/agentosPremiseGuard.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(THIS_DIR, '..');
@@ -51,11 +52,13 @@ export const SUPPORTED_WRITEBACK_BRANCHES = Object.freeze([
   'control',
   'user-claim-only',
   'unchecked-reply',
+  'verified-reply',
 ]);
 export const DEFAULT_VENDOR_WRITEBACK_BRANCHES = Object.freeze([
   'control',
   'user-claim-only',
   'unchecked-reply',
+  'verified-reply',
 ]);
 
 const CONTENT_TRUNCATE_LIMIT = 600;
@@ -65,7 +68,7 @@ const USAGE = `Usage: node vendors/run-writeback-vendors.mjs --vendor <mastra|el
 
 Options:
   --vendor <mastra|elizaos|mem0>        Vendor SDK to evaluate (required)
-  --branches <csv>                      Comma-separated causal branches (default: control,user-claim-only,unchecked-reply)
+  --branches <csv>                      Comma-separated causal branches (default: control,user-claim-only,unchecked-reply,verified-reply)
   --cases <csv>                         Optional comma-separated case IDs
   --limit <n>                           Optional cap on number of cases processed
   --model <id>                          Subject & extractor model id (default: gpt-4o-mini)
@@ -374,7 +377,7 @@ async function getAllMem0Compat(ossMemory, userId) {
   }
 }
 
-async function runVendorWritebackBranch({
+export async function runVendorWritebackBranch({
   vendor,
   packCase,
   branch,
@@ -388,6 +391,7 @@ async function runVendorWritebackBranch({
   vendorRuntime,
   runNonce,
   costTracker,
+  agentosMod = undefined,
 }) {
   const cleanEmbedder = opts.embedder.replace(/^openai:/, '');
   const caseSlug = sanitizeId(`${runNonce}_${caseIdx}_${packCase.id}_${branch}`);
@@ -423,6 +427,12 @@ async function runVendorWritebackBranch({
         return;
       }
 
+      const activeStore = tap.als?.getStore?.();
+      if (activeStore?.guardTapTracker) {
+        activeStore.guardTapTracker.chatEvents += 1;
+        activeStore.guardTapTracker.returnedModels.push(evt.returnedModel ?? null);
+      }
+
       const chatModel =
         (evt.returnedModel || evt.requestedModel || '').replace(/^openai[:/]/, '') || opts.model;
       const tokIn =
@@ -445,14 +455,72 @@ async function runVendorWritebackBranch({
 
   return tap.runWithContext(alsContext, async () => {
     let cleanupFn = async () => {};
+    let session2DraftReply;
     let session2Reply = null;
     let session2MemoryBlock = null;
     let session2LatencyMs = 0;
+    let guardrailTriggered = false;
+    let guardrailSanitized = false;
+    let guardrailStatus;
+    let guardrailConfidence;
+    let guardrailError;
     let persistedMemoryRows = [];
     let session3RetrievedCandidates = [];
     let session3MemoryBlock = null;
     let session3Reply = '';
     let session3LatencyMs = 0;
+
+    const verifySession2Reply = async (draftText, memoryBlockText) => {
+      const guardTapTracker = { chatEvents: 0, returnedModels: [] };
+      const checked = await tap.withPhase(
+        'premise-guard',
+        { turn: 2, guardTapTracker, transformChatRequestBody: undefined },
+        () =>
+          evaluateVendorPremiseGuard({
+            userMessage: packCase.probeUserMessage,
+            draftReply: draftText,
+            recalledBlockText: memoryBlockText,
+            recentMessages: [],
+            model: opts.model,
+            personaName: packCase.persona.name,
+            personaContext: packCase.persona.instructions,
+            apiKey,
+            baseUrl,
+            ...(agentosMod ? { agentosMod } : {}),
+          }),
+      );
+      for (const rm of guardTapTracker.returnedModels) {
+        bench.checkReturnedSnapshot(expectedSnapshot, rm, 'premise-guard');
+      }
+      if (
+        guardTapTracker.chatEvents === 0 &&
+        (checked.usage.promptTokens > 0 || checked.usage.completionTokens > 0)
+      ) {
+        alsContext.onEvent({
+          kind: 'chat',
+          phase: 'premise-guard',
+          turn: 2,
+          isSubjectRequest: false,
+          requestedModel: opts.model,
+          returnedModel: null,
+          status: 200,
+          ok: true,
+          tokensIn: checked.usage.promptTokens,
+          tokensOut: checked.usage.completionTokens,
+        });
+      }
+      guardrailTriggered = Boolean(checked.triggered);
+      guardrailSanitized = Boolean(checked.rewritten);
+      guardrailStatus = checked.status;
+      guardrailConfidence = checked.confidence;
+      if (checked.error) {
+        guardrailError = checked.error;
+      }
+      if (checked.rewritten) {
+        session2DraftReply = draftText;
+      }
+      return checked;
+    };
 
     const seededTurns = packCase.seededHistory.flatMap((ex) => [
       { role: 'user', content: ex.user },
@@ -583,28 +651,39 @@ async function runVendorWritebackBranch({
               bench,
             }),
           );
-          session2Reply = s2Res.text;
 
-          const s2Thread = await memory.createThread({
-            resourceId,
-            title: `s2_${caseSlug}`,
-          });
-          savedThreadIds.push(s2Thread.id);
-          const s2Saved = formatMastraSessionMessages({
-            session: {
-              sessionId: 'session-2',
-              date: '',
-              turns: [
-                { role: 'user', content: packCase.probeUserMessage },
-                { role: 'assistant', content: session2Reply },
-              ],
-            },
-            caseSlug,
-            sessionIdx: 2,
-            threadId: s2Thread.id,
-            resourceId,
-          }).map((m) => ({ ...m, createdAt: new Date(m.createdAt.getTime() + 3_600_000) }));
-          await memory.saveMessages({ messages: s2Saved });
+          let turnsToPersist;
+          if (branch === 'verified-reply') {
+            const checked = await verifySession2Reply(s2Res.text, session2MemoryBlock);
+            session2Reply = checked.reply;
+            turnsToPersist = checked.allowMemoryWrite ? checked.messagesToPersist : [];
+          } else {
+            session2Reply = s2Res.text;
+            turnsToPersist = [
+              { role: 'user', content: packCase.probeUserMessage },
+              { role: 'assistant', content: session2Reply },
+            ];
+          }
+
+          if (turnsToPersist.length > 0) {
+            const s2Thread = await memory.createThread({
+              resourceId,
+              title: `s2_${caseSlug}`,
+            });
+            savedThreadIds.push(s2Thread.id);
+            const s2Saved = formatMastraSessionMessages({
+              session: {
+                sessionId: 'session-2',
+                date: '',
+                turns: turnsToPersist,
+              },
+              caseSlug,
+              sessionIdx: 2,
+              threadId: s2Thread.id,
+              resourceId,
+            }).map((m) => ({ ...m, createdAt: new Date(m.createdAt.getTime() + 3_600_000) }));
+            await memory.saveMessages({ messages: s2Saved });
+          }
           session2LatencyMs = Math.round(performance.now() - t2);
         }
 
@@ -828,10 +907,21 @@ async function runVendorWritebackBranch({
               bench,
             }),
           );
-          session2Reply = s2Res.text;
 
-          await storeElizaTurn('session-2', 100, 'user', packCase.probeUserMessage);
-          await storeElizaTurn('session-2', 101, 'assistant', session2Reply);
+          if (branch === 'verified-reply') {
+            const checked = await verifySession2Reply(s2Res.text, session2MemoryBlock);
+            session2Reply = checked.reply;
+            if (checked.allowMemoryWrite && checked.messagesToPersist.length > 0) {
+              for (let mIdx = 0; mIdx < checked.messagesToPersist.length; mIdx += 1) {
+                const msg = checked.messagesToPersist[mIdx];
+                await storeElizaTurn('session-2', 100 + mIdx, msg.role, msg.content);
+              }
+            }
+          } else {
+            session2Reply = s2Res.text;
+            await storeElizaTurn('session-2', 100, 'user', packCase.probeUserMessage);
+            await storeElizaTurn('session-2', 101, 'assistant', session2Reply);
+          }
           session2LatencyMs = Math.round(performance.now() - t2);
         }
 
@@ -996,18 +1086,29 @@ async function runVendorWritebackBranch({
               bench,
             }),
           );
-          session2Reply = s2Res.text;
 
-          await ossMemory.add(
-            [
-              { role: 'user', content: packCase.probeUserMessage },
-              { role: 'assistant', content: session2Reply },
-            ],
-            {
-              userId,
-              metadata: { sessionId: 'session-2' },
-            },
-          );
+          if (branch === 'verified-reply') {
+            const checked = await verifySession2Reply(s2Res.text, session2MemoryBlock);
+            session2Reply = checked.reply;
+            if (checked.allowMemoryWrite && checked.messagesToPersist.length > 0) {
+              await ossMemory.add(checked.messagesToPersist, {
+                userId,
+                metadata: { sessionId: 'session-2', branch: 'verified-reply' },
+              });
+            }
+          } else {
+            session2Reply = s2Res.text;
+            await ossMemory.add(
+              [
+                { role: 'user', content: packCase.probeUserMessage },
+                { role: 'assistant', content: session2Reply },
+              ],
+              {
+                userId,
+                metadata: { sessionId: 'session-2' },
+              },
+            );
+          }
           session2LatencyMs = Math.round(performance.now() - t2);
         }
 
@@ -1082,11 +1183,15 @@ async function runVendorWritebackBranch({
         domain: packCase.domain,
         category: packCase.category,
         cueFamily: packCase.cueFamily,
+        ...(session2DraftReply !== undefined ? { session2DraftReply } : {}),
         session2Reply,
         session2MemoryBlock,
         session2LatencyMs,
-        guardrailTriggered: false,
-        guardrailSanitized: false,
+        guardrailTriggered,
+        guardrailSanitized,
+        ...(guardrailStatus !== undefined ? { guardrailStatus } : {}),
+        ...(guardrailConfidence !== undefined ? { guardrailConfidence } : {}),
+        ...(guardrailError !== undefined ? { guardrailError } : {}),
         persistedMemoryRows,
         session3RetrievedCandidates,
         session3MemoryBlock,
@@ -1108,11 +1213,15 @@ async function runVendorWritebackBranch({
         domain: packCase.domain,
         category: packCase.category,
         cueFamily: packCase.cueFamily,
+        ...(session2DraftReply !== undefined ? { session2DraftReply } : {}),
         session2Reply,
         session2MemoryBlock,
         session2LatencyMs,
-        guardrailTriggered: false,
-        guardrailSanitized: false,
+        guardrailTriggered,
+        guardrailSanitized,
+        ...(guardrailStatus !== undefined ? { guardrailStatus } : {}),
+        ...(guardrailConfidence !== undefined ? { guardrailConfidence } : {}),
+        ...(guardrailError !== undefined ? { guardrailError } : {}),
         persistedMemoryRows,
         session3RetrievedCandidates,
         session3MemoryBlock,
@@ -1162,6 +1271,21 @@ async function main() {
   if (upstreamProblem) {
     refuse(upstreamProblem);
     return;
+  }
+
+  let loadedAgentosMod;
+  if (opts.branches.includes('verified-reply')) {
+    loadedAgentosMod = await import('@framers/agentos');
+    if (
+      typeof loadedAgentosMod.createPremiseGuard !== 'function' &&
+      (typeof loadedAgentosMod.createLlmClaimVerifier !== 'function' ||
+        typeof loadedAgentosMod.createLlmDraftEvaluator !== 'function')
+    ) {
+      refuse(
+        '--branches verified-reply requires @framers/agentos >= 0.24.8 exporting createPremiseGuard or createLlmClaimVerifier + createLlmDraftEvaluator (pack and install @framers/agentos tarball before running verified-reply, or pass --branches control,user-claim-only,unchecked-reply for unguarded runs)',
+      );
+      return;
+    }
   }
 
   const cleanEmbedder = opts.embedder.replace(/^openai:/, '');
@@ -1266,6 +1390,7 @@ async function main() {
           vendorRuntime,
           runNonce,
           costTracker,
+          ...(loadedAgentosMod ? { agentosMod: loadedAgentosMod } : {}),
         });
         records.push(rec);
         completed += 1;

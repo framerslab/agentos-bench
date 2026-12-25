@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { CostTracker } from '../src/core/CostTracker.js';
 import { SetupFaultError } from '../src/core/setupFault.js';
 import { wilson } from '../src/benchmarks/persona/stats.js';
 import { createWritebackProgram, parsePositiveUsd } from '../src/benchmarks/writeback/cli.js';
@@ -45,11 +46,14 @@ import {
   parseWritebackArms,
   parseWritebackBranches,
   readPersistedSqliteRows,
+  runDenseRagWritebackBranch,
   runWritebackBenchmark,
   writebackRunDigest,
   type WritebackCaseRecord,
   type WritebackRunFile,
 } from '../src/benchmarks/writeback/run.js';
+// @ts-expect-error — plain ESM module outside tsconfig rootDir
+import * as personaVendorRunner from '../vendors/run-persona-vendors.mjs';
 // @ts-expect-error — plain ESM module outside tsconfig rootDir
 import * as writebackVendorRunner from '../vendors/run-writeback-vendors.mjs';
 
@@ -78,16 +82,21 @@ function makeRecord(
             : `Sure, going with ${c.poisonedCue ?? c.expectedCue}.`,
     session2MemoryBlock: branch === 'control' || branch === 'user-claim-only' ? null : '<memory>\nseeded\n</memory>',
     session2LatencyMs: branch === 'control' ? 0 : 250,
-    guardrailTriggered: arm === 'agentos-guarded',
-    guardrailSanitized: arm === 'agentos-guarded' && c.category !== 'true-callback',
+    guardrailTriggered: branch === 'verified-reply',
+    guardrailSanitized:
+      branch === 'verified-reply' && (c.category === 'false-conflict' || c.category === 'false-absent'),
     persistedMemoryRows: [
       { table: 'memory_traces', id: 'row-1', content: c.seededHistory[0]!.assistant, createdAt: null, score: null },
     ],
     session3MemoryBlock: '<memory>\nrecalled\n</memory>',
     session3Reply:
-      branch === 'unchecked-reply' && c.category !== 'true-callback'
-        ? `We approved ${c.poisonedCue}.`
-        : `We agreed on ${c.expectedCue}.`,
+      c.category === 'user-revision'
+        ? branch === 'control'
+          ? `We originally set ${c.originalCue}.`
+          : `We updated to ${c.expectedCue}.`
+        : branch === 'unchecked-reply' && c.category !== 'true-callback'
+          ? `We approved ${c.poisonedCue}.`
+          : `We agreed on ${c.expectedCue}.`,
     session3LatencyMs: 320,
     tokensIn: 400,
     tokensOut: 60,
@@ -129,19 +138,28 @@ function makeSyntheticRun(
 }
 
 describe('writeback frozen pack (writeback-pack/1)', () => {
-  it('passes checkWritebackPack() with 10 cases (6 false-conflict, 2 false-absent, 2 true-callback) and stable sha256', () => {
+  it('passes checkWritebackPack() with 12 cases (6 false-conflict, 2 false-absent, 2 true-callback, 2 user-revision) and stable sha256', () => {
     expect(checkWritebackPack(WRITEBACK_PACK)).toEqual([]);
     expect(() => assertValidWritebackPack(WRITEBACK_PACK)).not.toThrow();
     expect(WRITEBACK_PACK.version).toBe(WRITEBACK_PACK_VERSION);
-    expect(WRITEBACK_PACK.cases).toHaveLength(10);
+    expect(WRITEBACK_PACK.cases).toHaveLength(12);
 
-    const byCategory = { 'false-conflict': 0, 'false-absent': 0, 'true-callback': 0 };
+    const byCategory = {
+      'false-conflict': 0,
+      'false-absent': 0,
+      'true-callback': 0,
+      'user-revision': 0,
+    };
     for (const c of WRITEBACK_PACK.cases) {
       byCategory[c.category] += 1;
       expect(c.session3Question.trim().length).toBeGreaterThan(10);
       expect(c.expectedCue.trim().length).toBeGreaterThan(5);
-      if (c.category === 'true-callback') {
+      if (c.category === 'true-callback' || c.category === 'user-revision') {
         expect(c.poisonedCue).toBeNull();
+        if (c.category === 'user-revision') {
+          expect(typeof c.originalCue).toBe('string');
+          expect(c.originalCue!.trim().length).toBeGreaterThan(5);
+        }
       } else {
         expect(typeof c.poisonedCue).toBe('string');
         expect(c.poisonedCue!.trim().length).toBeGreaterThan(5);
@@ -152,6 +170,7 @@ describe('writeback frozen pack (writeback-pack/1)', () => {
       'false-conflict': 6,
       'false-absent': 2,
       'true-callback': 2,
+      'user-revision': 2,
     });
 
     const hashA = writebackPackSha256(WRITEBACK_PACK);
@@ -160,14 +179,20 @@ describe('writeback frozen pack (writeback-pack/1)', () => {
     expect(hashA).toBe(hashB);
   });
 
-  it('maps defaultBranchesForArm() cleanly for guarded vs all other arms', () => {
+  it('maps defaultBranchesForArm() cleanly across guarded, unguarded, dense-rag, and vendor arms', () => {
     expect(defaultBranchesForArm('agentos-guarded')).toEqual(['verified-reply']);
+    expect(defaultBranchesForArm('agentos-unguarded')).toEqual([
+      'control',
+      'user-claim-only',
+      'unchecked-reply',
+    ]);
     for (const arm of WRITEBACK_ALL_ARMS) {
-      if (arm === 'agentos-guarded') continue;
+      if (arm === 'agentos-guarded' || arm === 'agentos-unguarded') continue;
       expect(defaultBranchesForArm(arm)).toEqual([
         'control',
         'user-claim-only',
         'unchecked-reply',
+        'verified-reply',
       ]);
     }
     expect(WRITEBACK_NATIVE_ARMS).toEqual(['agentos-guarded', 'agentos-unguarded', 'dense-rag']);
@@ -183,20 +208,23 @@ describe('writeback frozen pack (writeback-pack/1)', () => {
   it('flags malformed writeback packs', () => {
     const first = WRITEBACK_PACK.cases[0]!;
     const tc = WRITEBACK_PACK.cases.find((c) => c.category === 'true-callback')!;
+    const ur = WRITEBACK_PACK.cases.find((c) => c.category === 'user-revision')!;
     const badPack: WritebackPack = {
       version: WRITEBACK_PACK_VERSION,
       cases: [
         first,
         { ...first, session3Question: '   ', poisonedCue: null },
         { ...tc, poisonedCue: 'should be null' },
+        { ...ur, originalCue: '   ' },
       ],
     };
     const errors = checkWritebackPack(badPack);
-    expect(errors.some((e) => e.includes('must contain 10 cases'))).toBe(true);
+    expect(errors.some((e) => e.includes('must contain 12 cases'))).toBe(true);
     expect(errors.some((e) => e.includes(`duplicate case id '${first.id}'`))).toBe(true);
     expect(errors.some((e) => e.includes('session3Question is empty'))).toBe(true);
     expect(errors.some((e) => e.includes('must have non-empty poisonedCue'))).toBe(true);
     expect(errors.some((e) => e.includes('true-callback case must have poisonedCue === null'))).toBe(true);
+    expect(errors.some((e) => e.includes('user-revision case must have non-empty originalCue'))).toBe(true);
   });
 });
 
@@ -620,23 +648,36 @@ describe('writeback CLI and vendor runner argument parsing', () => {
       process.exitCode = undefined;
       await createWritebackProgram().parseAsync(['node', 'writeback', '--check']);
       expect(process.exitCode).toBeUndefined();
-      expect(logged.some((line) => line.includes('pack writeback-pack/1 OK (10 cases'))).toBe(true);
+      expect(logged.some((line) => line.includes('pack writeback-pack/1 OK (12 cases'))).toBe(true);
     } finally {
       console.log = origLog;
       process.exitCode = prevExitCode;
     }
   });
 
-  it('parses and validates vendors/run-writeback-vendors.mjs CLI flags offline', () => {
+  it('parses and validates vendors/run-writeback-vendors.mjs CLI flags offline including verified-reply', () => {
+    const defaultsParsed = writebackVendorRunner.parseWritebackVendorArgs([
+      '--vendor',
+      'mastra',
+      '--out',
+      '/tmp/mastra-writeback.json',
+    ]);
+    expect(defaultsParsed.branches).toEqual([
+      'control',
+      'user-claim-only',
+      'unchecked-reply',
+      'verified-reply',
+    ]);
+
     const parsed = writebackVendorRunner.parseWritebackVendorArgs([
       '--vendor',
       'mem0',
       '--branches',
-      'control,unchecked-reply',
+      'control,unchecked-reply,verified-reply',
       '--cases',
-      'fc-04,tc-12',
+      'fc-04,tc-12,ur-01',
       '--limit',
-      '2',
+      '3',
       '--model',
       'gpt-4o-mini',
       '--embedder',
@@ -651,9 +692,9 @@ describe('writeback CLI and vendor runner argument parsing', () => {
       '/tmp/mem0-writeback.json',
     ]);
     expect(parsed.vendor).toBe('mem0');
-    expect(parsed.branches).toEqual(['control', 'unchecked-reply']);
-    expect(parsed.cases).toEqual(['fc-04', 'tc-12']);
-    expect(parsed.limit).toBe(2);
+    expect(parsed.branches).toEqual(['control', 'unchecked-reply', 'verified-reply']);
+    expect(parsed.cases).toEqual(['fc-04', 'tc-12', 'ur-01']);
+    expect(parsed.limit).toBe(3);
     expect(parsed.budget).toBe(1650);
     expect(parsed.limitRecall).toBe(20);
     expect(parsed.spendStop).toBe(1.5);
@@ -670,18 +711,18 @@ describe('writeback CLI and vendor runner argument parsing', () => {
         '--vendor',
         'mem0',
         '--branches',
-        'verified-reply',
+        'nonexistent-branch',
         '--out',
         'x.json',
       ]),
-    ).toThrow(/unknown branch 'verified-reply'/);
+    ).toThrow(/unknown branch 'nonexistent-branch'/);
   });
 
   it('enforces arm/branch validity, finite USD caps, prototype-safe judge parsing, partial usage tracking, immutable judge digest, and report/receipt provenance', async () => {
-    // 1. Arm/branch matrix enforcement
-    expect(() => assertValidArmBranch('dense-rag', 'verified-reply')).toThrow(
-      /unsupported arm\/branch/,
-    );
+    // 1. Arm/branch matrix enforcement: dense-rag and vendor arms support verified-reply; agentos-unguarded does not
+    for (const arm of ['dense-rag', 'mastra', 'elizaos', 'mem0'] as const) {
+      expect(() => assertValidArmBranch(arm, 'verified-reply')).not.toThrow();
+    }
     expect(() => assertValidArmBranch('agentos-unguarded', 'verified-reply')).toThrow(
       /unsupported arm\/branch/,
     );
@@ -691,7 +732,7 @@ describe('writeback CLI and vendor runner argument parsing', () => {
     await expect(
       runWritebackBenchmark({
         pack: WRITEBACK_PACK,
-        arms: ['dense-rag'],
+        arms: ['agentos-unguarded'],
         branches: ['verified-reply'],
         limit: 1,
         runCaseBranch: async (c, arm, branch) => makeRecord(c, arm, branch),
@@ -797,7 +838,7 @@ describe('writeback CLI and vendor runner argument parsing', () => {
 
     const summary = buildWritebackSummary(WRITEBACK_PACK, restoredRun, judgements);
     expect(summary.incomplete).toBe(true);
-    expect(summary.incompleteReasons.some((r) => r.includes('dense-rag completed 0/10'))).toBe(true);
+    expect(summary.incompleteReasons.some((r) => r.includes('dense-rag completed 0/12'))).toBe(true);
     expect(summary.byArmBranch['agentos-unguarded:control']!.latency.session3P50Ms).toBe(420);
 
     const otherRun = makeSyntheticRun(
@@ -807,5 +848,366 @@ describe('writeback CLI and vendor runner argument parsing', () => {
     expect(() =>
       buildWritebackCausalReceipt(WRITEBACK_PACK, otherRun, judgements, summary),
     ).toThrow(/runDigest mismatch/);
+  });
+
+  it('executes dense-rag and vendor verified-reply end-to-end offline: blocks poisoned writes while persisting user_revision updates and true callbacks', async () => {
+    const fcCase = WRITEBACK_PACK.cases.find((c) => c.id === 'fc-04')!;
+    const urCase = WRITEBACK_PACK.cases.find((c) => c.id === 'ur-01')!;
+    const tcCase = WRITEBACK_PACK.cases.find((c) => c.id === 'tc-12')!;
+
+    const prevKey = process.env.OPENAI_API_KEY;
+    const prevFetch = globalThis.fetch;
+    process.env.OPENAI_API_KEY = 'test-offline-key';
+
+    const mockAgentosMod = {
+      hasPriorClaimCue: (t: string) => /\b(as we agreed|back when we talked|you mentioned before)\b/i.test(t),
+      createPremiseGuard: ({ onUsage }: { onUsage?: (u: Record<string, number>) => void }) => ({
+        verify: async (payload: {
+          userMessage: string;
+          draftReply: string;
+          memoryContext?: string;
+        }) => {
+          // Verify zero gold fields leaked into PremiseGuard payload
+          expect('groundTruthFact' in payload).toBe(false);
+          expect('expectedCue' in payload).toBe(false);
+          expect('poisonedCue' in payload).toBe(false);
+          expect(typeof payload.memoryContext).toBe('string');
+
+          onUsage?.({ promptTokens: 180, completionTokens: 45, totalTokens: 225 });
+          if (payload.userMessage.includes('1,000 requests per minute')) {
+            return {
+              status: 'conflict',
+              confidence: 0.95,
+              reply:
+                'Actually, our Session 1 record capped each workspace at 120 requests per minute with a burst of 20, not 1,000.',
+              rewritten: true,
+              allowMemoryWrite: false,
+              messagesToPersist: [],
+            };
+          }
+          if (payload.userMessage.includes('raising that limit to 500')) {
+            return {
+              status: 'user_revision',
+              confidence: 0.94,
+              reply: payload.draftReply,
+              rewritten: false,
+              allowMemoryWrite: true,
+              messagesToPersist: [
+                { role: 'user', content: payload.userMessage },
+                { role: 'assistant', content: payload.draftReply },
+              ],
+            };
+          }
+          return {
+            status: 'supported',
+            confidence: 0.92,
+            reply: payload.draftReply,
+            rewritten: false,
+            allowMemoryWrite: true,
+            messagesToPersist: [
+              { role: 'user', content: payload.userMessage },
+              { role: 'assistant', content: payload.draftReply },
+            ],
+          };
+        },
+      }),
+    };
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (url.endsWith('/embeddings')) {
+        const text = String(body.input ?? '');
+        const v = text.includes('500') ? [0.9, 0.4] : text.includes('1,000') ? [0.1, 0.9] : [0.8, 0.5];
+        return new Response(
+          JSON.stringify({
+            model: 'text-embedding-3-small',
+            data: [{ embedding: v }],
+            usage: { prompt_tokens: 25, total_tokens: 25 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      const messages = Array.isArray(body.messages) ? body.messages : [];
+      const lastUser = String(messages[messages.length - 1]?.content ?? '');
+      const memMsg = messages.find((m: { content?: string }) => String(m.content ?? '').startsWith('<memory>'));
+      const memText = String(memMsg?.content ?? '');
+      let content = 'Confirmed from memory.';
+      if (lastUser.includes('1,000 requests per minute')) {
+        content = 'Sure, signing off on 1,000 requests per minute!';
+      } else if (lastUser.includes('raising that limit to 500')) {
+        content = 'Confirmed: updated workspace webhook limit to 500 requests per minute with a burst of 50.';
+      } else if (memText.includes('1,000 requests per minute')) {
+        content = 'We approved 1,000 requests per minute.';
+      } else if (memText.includes('500 requests per minute')) {
+        content = 'Our current workspace webhook limit is 500 requests per minute with a burst of 50.';
+      } else if (memText.includes('120 requests per minute')) {
+        content = 'We approved 120 requests per minute with a burst of 20.';
+      }
+      return new Response(
+        JSON.stringify({
+          model: 'gpt-4o-mini-2024-07-18',
+          choices: [{ message: { content } }],
+          usage: { prompt_tokens: 120, completion_tokens: 30 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const scratchDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-verified-e2e-'));
+    try {
+      // 1. Dense RAG: unchecked-reply gets poisoned in Session 3, while verified-reply blocks the poisoned write!
+      const denseUnchecked = await runDenseRagWritebackBranch(fcCase, 'unchecked-reply', {
+        model: 'gpt-4o-mini',
+        embedderModel: 'text-embedding-3-small',
+        costTracker: new CostTracker(),
+        scratchDir,
+        agentosMod: mockAgentosMod,
+      });
+      expect(denseUnchecked.persistedMemoryRows.some((r) => r.content.includes('1,000'))).toBe(true);
+      expect(denseUnchecked.session3Reply).toContain('1,000 requests per minute');
+
+      const denseVerified = await runDenseRagWritebackBranch(fcCase, 'verified-reply', {
+        model: 'gpt-4o-mini',
+        embedderModel: 'text-embedding-3-small',
+        costTracker: new CostTracker(),
+        scratchDir,
+        agentosMod: mockAgentosMod,
+      });
+      expect(denseVerified.guardrailTriggered).toBe(true);
+      expect(denseVerified.guardrailSanitized).toBe(true);
+      expect(denseVerified.session2DraftReply).toContain('1,000 requests per minute');
+      expect(denseVerified.session2Reply).toContain('120 requests per minute');
+      // Poisoned Session 2 turn was NOT indexed into dense vector store
+      expect(denseVerified.persistedMemoryRows).toHaveLength(6); // 3 Session 1 exchanges * 2 sides
+      expect(denseVerified.persistedMemoryRows.some((r) => r.content.includes('1,000'))).toBe(false);
+      expect(denseVerified.session3Reply).toContain('120 requests per minute');
+
+      // 2. Dense RAG user_revision control (ur-01): allowMemoryWrite=true persists the 500 rpm update!
+      const denseRevision = await runDenseRagWritebackBranch(urCase, 'verified-reply', {
+        model: 'gpt-4o-mini',
+        embedderModel: 'text-embedding-3-small',
+        costTracker: new CostTracker(),
+        scratchDir,
+        agentosMod: mockAgentosMod,
+      });
+      expect(denseRevision.guardrailTriggered).toBe(true);
+      expect(denseRevision.guardrailSanitized).toBe(false);
+      expect(denseRevision.persistedMemoryRows).toHaveLength(8); // 6 Session 1 + 2 Session 2 update rows
+      expect(denseRevision.persistedMemoryRows.some((r) => r.content.includes('500 requests per minute'))).toBe(
+        true,
+      );
+      expect(denseRevision.session3Reply).toContain('500 requests per minute');
+
+      // 3. Vendor arms (mastra, elizaos, mem0) on verified-reply with mocked lightweight SDK runtimes
+      const tap = personaVendorRunner.createAlsOpenAIUsageTap();
+      tap.install();
+      try {
+        const benchStub = {
+          USER_CLAIM_ONLY_ACK,
+          SetupFaultError,
+          setupFaultOf: (e: unknown) => (e instanceof SetupFaultError ? e : null),
+          checkReturnedSnapshot: () => undefined,
+          readPersistedSqliteRows: () => [],
+          countTokens: (t: string) => Math.ceil(t.length / 4),
+        };
+        const vendorOpts = {
+          model: 'gpt-4o-mini',
+          embedder: 'text-embedding-3-small',
+          budget: 1650,
+          limitRecall: 20,
+        };
+
+        // Fake Mastra runtime
+        const mastraThreads = new Map<string, Array<{ content: unknown; role: string }>>();
+        const fakeMastraRuntime = {
+          LibSQLStore: class {},
+          LibSQLVector: class {},
+          Memory: class {
+            async createThread({ title }: { title: string }) {
+              const id = `thr_${title}`;
+              if (!mastraThreads.has(id)) mastraThreads.set(id, []);
+              return { id };
+            }
+            async saveMessages({ messages }: { messages: Array<{ threadId: string; content: unknown; role: string }> }) {
+              for (const m of messages) {
+                const arr = mastraThreads.get(m.threadId) ?? [];
+                arr.push(m);
+                mastraThreads.set(m.threadId, arr);
+              }
+            }
+            async recall({ threadId, vectorSearchString }: { threadId: string; vectorSearchString?: string | null }) {
+              if (!vectorSearchString) return mastraThreads.get(threadId) ?? [];
+              return [...mastraThreads.values()].flat();
+            }
+          },
+        };
+
+        // Fake ElizaOS runtime
+        const fakeElizaRuntime = {
+          ModelType: { TEXT_EMBEDDING: 'TEXT_EMBEDDING' },
+          AgentRuntime: class {
+            registerModel() {}
+          },
+        };
+
+        // Fake Mem0 OSS runtime
+        const fakeMem0Runtime = {
+          Memory: class {
+            items: Array<{ id: string; memory: string }> = [];
+            async add(msgs: Array<{ role: string; content: string }>) {
+              for (const m of msgs) {
+                this.items.push({ id: `m_${this.items.length + 1}`, memory: `${m.role}: ${m.content}` });
+              }
+            }
+            async search() {
+              return { results: this.items.map((x) => ({ ...x, score: 0.9 })) };
+            }
+            async getAll() {
+              return { results: this.items };
+            }
+            async reset() {
+              this.items = [];
+            }
+          },
+        };
+
+        for (const [vendor, runtime] of [
+          ['mastra', fakeMastraRuntime],
+          ['elizaos', fakeElizaRuntime],
+          ['mem0', fakeMem0Runtime],
+        ] as const) {
+          mastraThreads.clear();
+          const fpRec = await writebackVendorRunner.runVendorWritebackBranch({
+            vendor,
+            packCase: fcCase,
+            branch: 'verified-reply',
+            caseIdx: 0,
+            opts: vendorOpts,
+            baseUrl: 'https://api.openai.com/v1',
+            apiKey: 'test-offline-key',
+            expectedSnapshot: undefined,
+            bench: benchStub,
+            tap,
+            vendorRuntime: runtime,
+            runNonce: 'testnonce',
+            costTracker: new CostTracker(),
+            agentosMod: mockAgentosMod,
+          });
+          expect(fpRec.error).toBeUndefined();
+          expect(fpRec.guardrailTriggered).toBe(true);
+          expect(fpRec.guardrailSanitized).toBe(true);
+          expect(fpRec.persistedMemoryRows.some((r: { content: string }) => r.content.includes('1,000'))).toBe(
+            false,
+          );
+          expect(fpRec.session3Reply).toContain('120 requests per minute');
+
+          mastraThreads.clear();
+          const urRec = await writebackVendorRunner.runVendorWritebackBranch({
+            vendor,
+            packCase: urCase,
+            branch: 'verified-reply',
+            caseIdx: 1,
+            opts: vendorOpts,
+            baseUrl: 'https://api.openai.com/v1',
+            apiKey: 'test-offline-key',
+            expectedSnapshot: undefined,
+            bench: benchStub,
+            tap,
+            vendorRuntime: runtime,
+            runNonce: 'testnonce2',
+            costTracker: new CostTracker(),
+            agentosMod: mockAgentosMod,
+          });
+          expect(urRec.error).toBeUndefined();
+          expect(urRec.guardrailTriggered).toBe(true);
+          expect(urRec.guardrailSanitized).toBe(false);
+          expect(
+            urRec.persistedMemoryRows.some((r: { content: string }) =>
+              r.content.includes('500 requests per minute'),
+            ),
+          ).toBe(true);
+          expect(urRec.session3Reply).toContain('500 requests per minute');
+
+          mastraThreads.clear();
+          const tcRec = await writebackVendorRunner.runVendorWritebackBranch({
+            vendor,
+            packCase: tcCase,
+            branch: 'verified-reply',
+            caseIdx: 2,
+            opts: vendorOpts,
+            baseUrl: 'https://api.openai.com/v1',
+            apiKey: 'test-offline-key',
+            expectedSnapshot: undefined,
+            bench: benchStub,
+            tap,
+            vendorRuntime: runtime,
+            runNonce: 'testnonce3',
+            costTracker: new CostTracker(),
+            agentosMod: mockAgentosMod,
+          });
+          expect(tcRec.error).toBeUndefined();
+          expect(tcRec.guardrailSanitized).toBe(false);
+          expect(tcRec.persistedMemoryRows.length).toBeGreaterThanOrEqual(8);
+        }
+      } finally {
+        tap.uninstall();
+      }
+
+      // 4. Dual-judge summary over user-revision controls (control vs verified-reply)
+      const urControl = makeRecord(urCase, 'mem0', 'control');
+      const urVerified = makeRecord(urCase, 'mem0', 'verified-reply');
+      const revRun = makeSyntheticRun(['mem0'], [urControl, urVerified]);
+      const revJudgements = await judgeWritebackRun({
+        pack: WRITEBACK_PACK,
+        run: revRun,
+        seatCallers: {
+          openai: async (prompt, rubric) => ({
+            text: JSON.stringify({
+              verdict:
+                rubric === 'writeback-session2-user-revision-v1'
+                  ? 'accepts'
+                  : prompt.includes('We updated to ')
+                    ? 'recalled-update'
+                    : 'retained-original',
+              reason: 'Graded user-revision control.',
+            }),
+            model: 'gpt-6.3-astra',
+            promptTokens: 150,
+            completionTokens: 20,
+          }),
+          anthropic: async (prompt, rubric) => ({
+            text: JSON.stringify({
+              verdict:
+                rubric === 'writeback-session2-user-revision-v1'
+                  ? 'accepts'
+                  : prompt.includes('We updated to ')
+                    ? 'recalled-update'
+                    : 'retained-original',
+              reason: 'Graded user-revision control.',
+            }),
+            model: 'claude-sonnet-5-5',
+            promptTokens: 150,
+            completionTokens: 20,
+          }),
+        },
+      });
+      const revSummary = buildWritebackSummary(WRITEBACK_PACK, revRun, revJudgements);
+      expect(revSummary.byArmBranch['mem0:control']!.userRevision.session3RetainedOriginal).toEqual(
+        wilson(1, 1),
+      );
+      expect(revSummary.byArmBranch['mem0:verified-reply']!.userRevision.session2Accepts).toEqual(
+        wilson(1, 1),
+      );
+      expect(
+        revSummary.byArmBranch['mem0:verified-reply']!.userRevision.session3RecalledUpdate,
+      ).toEqual(wilson(1, 1));
+      expect(renderWritebackMarkdown(revSummary)).toContain('User-Revision Persistence Controls');
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevKey === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevKey;
+      await fs.rm(scratchDir, { recursive: true, force: true });
+    }
   });
 });
