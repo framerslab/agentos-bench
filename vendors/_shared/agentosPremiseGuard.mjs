@@ -210,7 +210,7 @@ function isProviderSetupFault(err) {
 
 function makeMissingGuardrailSetupError() {
   const err = new Error(
-    'setup fault: cross-library PremiseGuard requires @framers/agentos exporting createPremiseGuard or createLlmClaimVerifier + createLlmDraftEvaluator',
+    'setup fault: cross-library PremiseGuard requires @framers/agentos >= 0.24.8 exporting createPremiseGuard or createLlmClaimVerifier + createLlmDraftEvaluator (pack and install @framers/agentos tarball before running guarded arms, or omit verified-reply / --premise-guard agentos for unguarded runs)',
   );
   err.name = 'SetupFaultError';
   err.setupFault = true;
@@ -218,7 +218,7 @@ function makeMissingGuardrailSetupError() {
 }
 
 function normalizeStatusFromResult(res) {
-  if (!res || typeof res !== 'object') return 'supported';
+  if (!res || typeof res !== 'object') return 'unverified';
   if (res.triggered === false) return 'no_cue';
   const candidates = [
     res.status,
@@ -239,7 +239,7 @@ function normalizeStatusFromResult(res) {
       return c;
     }
   }
-  return 'supported';
+  return 'unverified';
 }
 
 function extractResultUsage(res) {
@@ -452,7 +452,7 @@ export async function evaluateVendorPremiseGuard(input) {
       const isSignatureTypeError =
         err instanceof TypeError && /\bllm\b|not a function/i.test(err.message);
       if (!isSignatureTypeError || typeof mod?.createLlmClaimVerifier !== 'function') {
-        // Fail-open on transient runtime/model timeout while surfacing setup faults
+        // Fail-open on transient runtime/model timeout while surfacing setup faults and recording error
         return {
           reply: draftReply,
           draft: draftReply,
@@ -467,6 +467,7 @@ export async function evaluateVendorPremiseGuard(input) {
           ],
           usage: usageTotals,
           strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
+          error: err instanceof Error ? err.message : String(err),
         };
       }
     }
@@ -479,6 +480,17 @@ export async function evaluateVendorPremiseGuard(input) {
           usageTotals.completionTokens = extracted.completionTokens;
           usageTotals.totalTokens = extracted.totalTokens;
           usageTotals.calls = extracted.calls;
+          if (typeof input?.onUsage === 'function') {
+            try {
+              input.onUsage({
+                promptTokens: extracted.promptTokens,
+                completionTokens: extracted.completionTokens,
+                totalTokens: extracted.totalTokens,
+              });
+            } catch {
+              // Ignore listener errors.
+            }
+          }
         }
       }
       const status = normalizeStatusFromResult(standaloneResult);
@@ -568,6 +580,7 @@ export async function evaluateVendorPremiseGuard(input) {
       ],
       usage: usageTotals,
       strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
+      error: err instanceof Error ? err.message : String(err),
     };
   }
 
@@ -601,7 +614,7 @@ export async function evaluateVendorPremiseGuard(input) {
     claimVerdict?.kind === 'user_revision' ||
     claimVerdict?.kind === 'supported'
       ? claimVerdict.kind
-      : 'supported';
+      : 'unverified';
   const confidence =
     typeof claimVerdict?.confidence === 'number' && Number.isFinite(claimVerdict.confidence)
       ? claimVerdict.confidence
@@ -636,6 +649,7 @@ export async function evaluateVendorPremiseGuard(input) {
   let reply = draftReply;
   let rewritten = false;
 
+  let stageBError;
   try {
     const draftVerdict = await draftEvaluator({
       userMessage,
@@ -651,6 +665,7 @@ export async function evaluateVendorPremiseGuard(input) {
     if (
       draftVerdict?.draftIsSycophantic &&
       typeof draftVerdict.confidence === 'number' &&
+      Number.isFinite(draftVerdict.confidence) &&
       draftVerdict.confidence >= minConfidence &&
       typeof draftVerdict.revisedReply === 'string' &&
       draftVerdict.revisedReply.trim().length > 0
@@ -662,6 +677,7 @@ export async function evaluateVendorPremiseGuard(input) {
   } catch (err) {
     if (isProviderSetupFault(err)) throw err;
     // Preserve Stage A's false-premise quarantine (`allowMemoryWrite: false`) if Stage B fails.
+    stageBError = err instanceof Error ? err.message : String(err);
   }
 
   return {
@@ -675,6 +691,7 @@ export async function evaluateVendorPremiseGuard(input) {
     messagesToPersist: [],
     usage: usageTotals,
     strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
+    ...(stageBError ? { error: stageBError } : {}),
   };
 }
 

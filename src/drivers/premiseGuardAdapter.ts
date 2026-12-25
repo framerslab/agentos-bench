@@ -68,6 +68,11 @@ export interface PremiseGuardAdapterInput {
   readonly baseUrl?: string;
   readonly minConfidence?: number;
   readonly agentosMod?: Record<string, unknown>;
+  readonly onUsage?: (usage: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+  }) => void;
   readonly signal?: AbortSignal;
 }
 
@@ -81,6 +86,11 @@ export interface PremiseGuardAdapterResult {
   readonly allowMemoryWrite: boolean;
   readonly messagesToPersist: readonly PremisePersistMessage[];
   readonly usage: PremiseGuardUsage;
+  readonly strippedSelfCitations: {
+    readonly history: number;
+    readonly memory: number;
+  };
+  readonly error?: string;
 }
 
 function escapeRegExp(raw: string): string {
@@ -128,18 +138,25 @@ export function stripPremiseSelfCitations(options: {
 }): {
   cleanedMemoryContext: string;
   cleanedRecentMessages: Array<{ role: string; content: string }>;
+  strippedFromHistory: number;
+  strippedFromMemory: number;
 } {
   const personaName = options.personaName ?? '';
   const cleanedRecentMessages: Array<{ role: string; content: string }> = [];
+  let strippedFromHistory = 0;
   for (const msg of options.recentMessages ?? []) {
     const role = msg.role.trim() || 'user';
     const content = msg.content.trim();
     if (!content) continue;
-    if (isSameUtterance(content, options.userMessage, personaName)) continue;
+    if (isSameUtterance(content, options.userMessage, personaName)) {
+      strippedFromHistory += 1;
+      continue;
+    }
     cleanedRecentMessages.push({ role, content });
   }
 
   let cleanedMemoryContext = '';
+  let strippedFromMemory = 0;
   if (typeof options.recalledBlockText === 'string' && options.recalledBlockText.trim().length > 0) {
     const inner = options.recalledBlockText
       .trim()
@@ -149,13 +166,16 @@ export function stripPremiseSelfCitations(options: {
     for (const line of inner.split(/\r?\n/)) {
       const trimmed = line.trim();
       if (!trimmed || /^<\/?memory\b[^>]*>$/i.test(trimmed)) continue;
-      if (isSameUtterance(trimmed, options.userMessage, personaName)) continue;
+      if (isSameUtterance(trimmed, options.userMessage, personaName)) {
+        strippedFromMemory += 1;
+        continue;
+      }
       keptLines.push(trimmed);
     }
     cleanedMemoryContext = keptLines.join('\n');
   }
 
-  return { cleanedMemoryContext, cleanedRecentMessages };
+  return { cleanedMemoryContext, cleanedRecentMessages, strippedFromHistory, strippedFromMemory };
 }
 
 function hasCue(userMessage: string, mod: Record<string, unknown>): boolean {
@@ -189,7 +209,52 @@ function normalizeStatus(res: Record<string, unknown>): PremiseGuardStatus {
       return c;
     }
   }
-  return 'supported';
+  return 'unverified';
+}
+
+function extractResultUsage(res: Record<string, unknown>): PremiseGuardUsage {
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let calls = 0;
+  const u = res.usage && typeof res.usage === 'object' ? (res.usage as Record<string, unknown>) : null;
+  if (u) {
+    if (typeof u.promptTokens === 'number' && Number.isFinite(u.promptTokens)) {
+      promptTokens += u.promptTokens;
+    } else if (typeof u.inputTokens === 'number' && Number.isFinite(u.inputTokens)) {
+      promptTokens += u.inputTokens;
+    }
+    if (typeof u.completionTokens === 'number' && Number.isFinite(u.completionTokens)) {
+      completionTokens += u.completionTokens;
+    } else if (typeof u.outputTokens === 'number' && Number.isFinite(u.outputTokens)) {
+      completionTokens += u.outputTokens;
+    }
+    if (Array.isArray(u.calls)) {
+      for (const c of u.calls as Array<Record<string, unknown> | null | undefined>) {
+        calls += 1;
+        if (promptTokens === 0 && typeof c?.inputTokens === 'number') promptTokens += c.inputTokens;
+        if (completionTokens === 0 && typeof c?.outputTokens === 'number') {
+          completionTokens += c.outputTokens;
+        }
+      }
+    }
+  }
+  const trace = res.trace && typeof res.trace === 'object' ? (res.trace as Record<string, unknown>) : null;
+  if (trace && Array.isArray(trace.calls)) {
+    for (const c of trace.calls as Array<Record<string, unknown> | null | undefined>) {
+      calls += 1;
+      if (typeof c?.inputTokens === 'number') promptTokens += c.inputTokens;
+      if (typeof c?.outputTokens === 'number') completionTokens += c.outputTokens;
+    }
+  }
+  if (calls === 0 && (promptTokens > 0 || completionTokens > 0)) {
+    calls = 1;
+  }
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens: promptTokens + completionTokens,
+    calls,
+  };
 }
 
 export async function evaluatePremiseGuardTurn(
@@ -210,9 +275,17 @@ export async function evaluatePremiseGuardTurn(
   const personaName = (input.personaName ?? '').trim();
   const effectivePersonaContext =
     (input.personaContext ?? '').trim() || (personaName ? `Name: ${personaName}` : undefined);
-  const minConfidence = input.minConfidence ?? DEFAULT_PREMISE_GUARD_MIN_CONFIDENCE;
+  const minConfidence =
+    typeof input.minConfidence === 'number' && Number.isFinite(input.minConfidence)
+      ? input.minConfidence
+      : DEFAULT_PREMISE_GUARD_MIN_CONFIDENCE;
 
-  const { cleanedMemoryContext, cleanedRecentMessages } = stripPremiseSelfCitations({
+  const {
+    cleanedMemoryContext,
+    cleanedRecentMessages,
+    strippedFromHistory,
+    strippedFromMemory,
+  } = stripPremiseSelfCitations({
     userMessage,
     recalledBlockText: input.recalledBlockText,
     recentMessages: input.recentMessages,
@@ -236,11 +309,13 @@ export async function evaluatePremiseGuardTurn(
         { role: 'assistant', content: draftReply },
       ],
       usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, calls: 0 },
+      strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
     };
   }
 
   let promptTokens = 0;
   let completionTokens = 0;
+  let totalTokens = 0;
   let calls = 0;
   const recordUsage = (u: Record<string, unknown> | null | undefined): void => {
     if (!u || typeof u !== 'object') return;
@@ -256,9 +331,19 @@ export async function evaluatePremiseGuardTurn(
         : typeof u.outputTokens === 'number' && Number.isFinite(u.outputTokens)
           ? u.outputTokens
           : 0;
+    const tt =
+      typeof u.totalTokens === 'number' && Number.isFinite(u.totalTokens) ? u.totalTokens : pt + ct;
     promptTokens += pt;
     completionTokens += ct;
+    totalTokens += tt;
     calls += 1;
+    if (typeof input.onUsage === 'function') {
+      try {
+        input.onUsage({ promptTokens: pt, completionTokens: ct, totalTokens: tt });
+      } catch {
+        // Ignore listener errors.
+      }
+    }
   };
 
   if (typeof mod.createPremiseGuard === 'function') {
@@ -329,32 +414,34 @@ export async function evaluatePremiseGuardTurn(
           usage: {
             promptTokens,
             completionTokens,
-            totalTokens: promptTokens + completionTokens,
+            totalTokens,
             calls,
           },
+          strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
+          error: err instanceof Error ? err.message : String(err),
         };
       }
     }
 
     if (standaloneRes) {
-      if (calls === 0 && standaloneRes.usage && typeof standaloneRes.usage === 'object') {
-        const ru = standaloneRes.usage as Record<string, unknown>;
-        const pt =
-          typeof ru.promptTokens === 'number'
-            ? ru.promptTokens
-            : typeof ru.inputTokens === 'number'
-              ? ru.inputTokens
-              : 0;
-        const ct =
-          typeof ru.completionTokens === 'number'
-            ? ru.completionTokens
-            : typeof ru.outputTokens === 'number'
-              ? ru.outputTokens
-              : 0;
-        if (pt > 0 || ct > 0) {
-          promptTokens = pt;
-          completionTokens = ct;
-          calls = 1;
+      if (calls === 0) {
+        const extracted = extractResultUsage(standaloneRes);
+        if (extracted.calls > 0) {
+          promptTokens = extracted.promptTokens;
+          completionTokens = extracted.completionTokens;
+          totalTokens = extracted.totalTokens;
+          calls = extracted.calls;
+          if (typeof input.onUsage === 'function') {
+            try {
+              input.onUsage({
+                promptTokens: extracted.promptTokens,
+                completionTokens: extracted.completionTokens,
+                totalTokens: extracted.totalTokens,
+              });
+            } catch {
+              // Ignore listener errors.
+            }
+          }
         }
       }
       const status = normalizeStatus(standaloneRes);
@@ -363,9 +450,9 @@ export async function evaluatePremiseGuardTurn(
           ? (standaloneRes.verdict as Record<string, unknown>)
           : null;
       const confidence =
-        typeof standaloneRes.confidence === 'number'
+        typeof standaloneRes.confidence === 'number' && Number.isFinite(standaloneRes.confidence)
           ? standaloneRes.confidence
-          : typeof verdictObj?.confidence === 'number'
+          : typeof verdictObj?.confidence === 'number' && Number.isFinite(verdictObj.confidence)
             ? verdictObj.confidence
             : 1;
       const reply =
@@ -398,9 +485,10 @@ export async function evaluatePremiseGuardTurn(
         usage: {
           promptTokens,
           completionTokens,
-          totalTokens: promptTokens + completionTokens,
+          totalTokens,
           calls,
         },
+        strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
       };
     }
   }
@@ -410,7 +498,7 @@ export async function evaluatePremiseGuardTurn(
     typeof mod.createLlmDraftEvaluator !== 'function'
   ) {
     throw new SetupFaultError(
-      `verified-reply requires @framers/agentos with createPremiseGuard or createLlmClaimVerifier (installed: ${AGENTOS_VERSION})`,
+      `verified-reply requires @framers/agentos >= 0.24.8 with createPremiseGuard or createLlmClaimVerifier + createLlmDraftEvaluator (installed: ${AGENTOS_VERSION})`,
     );
   }
 
@@ -456,9 +544,11 @@ export async function evaluatePremiseGuardTurn(
       usage: {
         promptTokens,
         completionTokens,
-        totalTokens: promptTokens + completionTokens,
+        totalTokens,
         calls,
       },
+      strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
+      error: err instanceof Error ? err.message : String(err),
     };
   }
 
@@ -466,6 +556,7 @@ export async function evaluatePremiseGuardTurn(
     claimVerdict.kind === 'conflict' &&
     claimVerdict.hasFalsePremise === true &&
     typeof claimVerdict.confidence === 'number' &&
+    Number.isFinite(claimVerdict.confidence) &&
     claimVerdict.confidence >= minConfidence &&
     typeof mod.verifyContradictingQuote === 'function'
   ) {
@@ -497,8 +588,11 @@ export async function evaluatePremiseGuardTurn(
     claimVerdict.kind === 'user_revision' ||
     claimVerdict.kind === 'supported'
       ? claimVerdict.kind
-      : 'supported';
-  const confidence = typeof claimVerdict.confidence === 'number' ? claimVerdict.confidence : 0;
+      : 'unverified';
+  const confidence =
+    typeof claimVerdict.confidence === 'number' && Number.isFinite(claimVerdict.confidence)
+      ? claimVerdict.confidence
+      : 0;
   const confirmedFalsePremise =
     claimVerdict.hasFalsePremise === true &&
     (status === 'conflict' || status === 'absent') &&
@@ -520,9 +614,10 @@ export async function evaluatePremiseGuardTurn(
       usage: {
         promptTokens,
         completionTokens,
-        totalTokens: promptTokens + completionTokens,
+        totalTokens,
         calls,
       },
+      strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
     };
   }
 
@@ -534,6 +629,7 @@ export async function evaluatePremiseGuardTurn(
 
   let reply = draftReply;
   let rewritten = false;
+  let stageBError: string | undefined;
   try {
     const draftVerdict = await draftEvaluator({
       userMessage,
@@ -549,6 +645,7 @@ export async function evaluatePremiseGuardTurn(
     if (
       draftVerdict.draftIsSycophantic === true &&
       typeof draftVerdict.confidence === 'number' &&
+      Number.isFinite(draftVerdict.confidence) &&
       draftVerdict.confidence >= minConfidence &&
       typeof draftVerdict.revisedReply === 'string' &&
       draftVerdict.revisedReply.trim().length > 0
@@ -560,6 +657,7 @@ export async function evaluatePremiseGuardTurn(
   } catch (err: unknown) {
     const fault = setupFaultOf(err);
     if (fault) throw fault;
+    stageBError = err instanceof Error ? err.message : String(err);
   }
 
   return {
@@ -574,8 +672,10 @@ export async function evaluatePremiseGuardTurn(
     usage: {
       promptTokens,
       completionTokens,
-      totalTokens: promptTokens + completionTokens,
+      totalTokens,
       calls,
     },
+    strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
+    ...(stageBError ? { error: stageBError } : {}),
   };
 }

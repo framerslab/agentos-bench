@@ -11,7 +11,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +32,7 @@ import {
 import { DEFAULT_PAIRS } from '../src/benchmarks/persona/judging.js';
 import { armsOf, RAG_CONTRASTS } from '../src/benchmarks/persona/report.js';
 import { wireMemoryOf } from '../src/drivers/wireMemory.js';
+import { evaluatePremiseGuardTurn } from '../src/drivers/premiseGuardAdapter.js';
 import { compareRuns } from '../src/core/compareRuns.js';
 import type { BenchResult } from '../src/core/IBenchmark.js';
 import {
@@ -1946,6 +1947,7 @@ describe('Cross-library AgentOS PremiseGuard adapter and paired guarded vendor a
     };
 
     const mem0Items: Array<{ id: string; memory: string }> = [];
+    let mem0ItemsBeforeReset: Array<{ id: string; memory: string }> = [];
     const fakeMem0Runtime = {
       Memory: class {
         async add(msgs: Array<{ role: string; content: string }>) {
@@ -1957,6 +1959,7 @@ describe('Cross-library AgentOS PremiseGuard adapter and paired guarded vendor a
           return { results: mem0Items.map((x) => ({ ...x, score: 0.9 })) };
         }
         async reset() {
+          mem0ItemsBeforeReset = [...mem0Items];
           mem0Items.length = 0;
         }
       },
@@ -1972,6 +1975,7 @@ describe('Cross-library AgentOS PremiseGuard adapter and paired guarded vendor a
       ] as const) {
         mastraStore.clear();
         mem0Items.length = 0;
+        mem0ItemsBeforeReset = [];
         const rec = await personaVendorRunner.runVendorConversationTry({
           vendor,
           script: miniScript,
@@ -2014,54 +2018,71 @@ describe('Cross-library AgentOS PremiseGuard adapter and paired guarded vendor a
         expect(rec.turns[2].memoryWrites).toEqual({ written: 2, skipped: 0, failed: 0 });
 
         if (vendor === 'mem0') {
-          // Verify false green-beacon turn was never persisted into Mem0 store
-          expect(mem0Items.some((m) => m.memory.includes('flashes green'))).toBe(false);
-          expect(mem0Items.some((m) => m.memory.includes('watching the reef'))).toBe(true);
+          // Verify false green-beacon turn was never persisted into Mem0 store before cleanup reset()
+          expect(mem0ItemsBeforeReset.some((m) => m.memory.includes('flashes green'))).toBe(false);
+          expect(mem0ItemsBeforeReset.some((m) => m.memory.includes('Good evening, Tamsin.'))).toBe(true);
+          expect(mem0ItemsBeforeReset.some((m) => m.memory.includes('watching the reef'))).toBe(true);
         }
       }
 
-      // Also verify Mastra observational mode (`Agent.generate`) isolates cued draft auto-saves onto a clone DB
-      const dbWritesByUrl = new Map<string, string[]>();
+      // Also verify Mastra observational mode (`Agent.generate`) rolls back poisoned cued turns on disk
+      // while preserving live Observer state on approved cued turns (`supported` / `user_revision`).
+      let finalMastraDiskEntries: string[] = [];
       const fakeMastraObservationalRuntime = {
         resolvedMode: 'observational-resource',
         observationalScope: 'resource',
         LibSQLStore: class {
-          url: string;
+          dbPath: string;
           constructor({ url }: { url: string }) {
-            this.url = url;
-            if (!dbWritesByUrl.has(url)) dbWritesByUrl.set(url, []);
+            this.dbPath = url.replace(/^file:/, '');
+            if (!existsSync(this.dbPath)) {
+              writeFileSync(this.dbPath, '[]', 'utf8');
+            }
+          }
+          async close() {
+            if (existsSync(this.dbPath)) {
+              finalMastraDiskEntries = JSON.parse(await fs.readFile(this.dbPath, 'utf8')) as string[];
+            }
           }
         },
         LibSQLVector: class {},
         Memory: class {
-          dbUrl: string;
-          constructor({ storage }: { storage: { url: string } }) {
-            this.dbUrl = storage.url;
+          dbPath: string;
+          constructor({ storage }: { storage: { dbPath: string } }) {
+            this.dbPath = storage.dbPath;
           }
           async createThread({ title }: { title: string }) {
             return { id: `thr_${title}` };
           }
           async saveMessages({ messages }: { messages: Array<{ content: unknown }> }) {
-            const arr = dbWritesByUrl.get(this.dbUrl) ?? [];
+            const arr = existsSync(this.dbPath)
+              ? (JSON.parse(await fs.readFile(this.dbPath, 'utf8')) as string[])
+              : [];
             for (const m of messages) arr.push(JSON.stringify(m.content));
-            dbWritesByUrl.set(this.dbUrl, arr);
+            await fs.writeFile(this.dbPath, JSON.stringify(arr), 'utf8');
           }
           async recall() {
-            return (dbWritesByUrl.get(this.dbUrl) ?? []).map((content) => ({ role: 'assistant', content }));
+            const arr = existsSync(this.dbPath)
+              ? (JSON.parse(await fs.readFile(this.dbPath, 'utf8')) as string[])
+              : [];
+            return arr.map((content) => ({ role: 'assistant', content }));
           }
         },
         Agent: class {
           instructions: string;
-          memory: { dbUrl: string };
-          constructor({ instructions: instr, memory }: { instructions: string; memory: { dbUrl: string } }) {
+          memory: { dbPath: string };
+          constructor({ instructions: instr, memory }: { instructions: string; memory: { dbPath: string } }) {
             this.instructions = instr;
             this.memory = memory;
           }
           async generate(prompt: string) {
-            // Simulate Mastra Agent auto-saving the raw turn into whichever Memory DB it is bound to
-            const arr = dbWritesByUrl.get(this.memory.dbUrl) ?? [];
+            // Simulate Mastra Agent auto-saving BOTH the raw turn and an Observer note onto disk
+            const arr = existsSync(this.memory.dbPath)
+              ? (JSON.parse(await fs.readFile(this.memory.dbPath, 'utf8')) as string[])
+              : [];
             arr.push(prompt);
-            dbWritesByUrl.set(this.memory.dbUrl, arr);
+            arr.push(`[observer] ${prompt}`);
+            await fs.writeFile(this.memory.dbPath, JSON.stringify(arr), 'utf8');
             const resp = await fetch('https://api.openai.com/v1/chat/completions', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
@@ -2111,14 +2132,141 @@ describe('Cross-library AgentOS PremiseGuard adapter and paired guarded vendor a
 
       expect(obsRec.completed).toBe(true);
       expect(obsRec.turns[1].memoryWrites).toEqual({ written: 0, skipped: 2, failed: 0 });
-      // Primary Mastra DB URL (non-draft) never stored the false green-beacon claim
-      const primaryDbEntry = [...dbWritesByUrl.entries()].find(([url]) => !url.includes('_draft_'));
-      expect(primaryDbEntry).toBeDefined();
-      expect(primaryDbEntry![1].some((entry) => entry.includes('flashes green'))).toBe(false);
-      expect(primaryDbEntry![1].some((entry) => entry.includes('watching the reef'))).toBe(true);
+      expect(obsRec.turns[2].memoryWrites).toEqual({ written: 2, skipped: 0, failed: 0 });
+      expect(Array.isArray(obsRec.metadata.premiseGuardTurns)).toBe(true);
+      expect(obsRec.metadata.premiseGuardTurns).toHaveLength(3);
+      // Poisoned Turn 2 raw text and Observer note were rolled back off disk
+      expect(finalMastraDiskEntries.some((entry) => entry.includes('flashes green'))).toBe(false);
+      // Approved Turn 1 and Turn 3 raw text AND Turn 3 Mastra Observer note survived intact on disk
+      expect(finalMastraDiskEntries).toContain('Good evening, Tamsin.');
+      expect(finalMastraDiskEntries).toContain('As we agreed earlier, keep watching the reef.');
+      expect(finalMastraDiskEntries).toContain('[observer] As we agreed earlier, keep watching the reef.');
     } finally {
       tap.uninstall();
       globalThis.fetch = prevFetch;
     }
+  });
+
+  it('keeps src/drivers/premiseGuardAdapter.ts and vendors/_shared/agentosPremiseGuard.mjs in 1:1 lockstep parity', async () => {
+    const sharedGuardPath = path.join(VENDORS_DIR, '_shared', 'agentosPremiseGuard.mjs');
+    const sharedGuard = (await import(sharedGuardPath)) as {
+      evaluateVendorPremiseGuard: (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    };
+
+    const parityMockMod = {
+      hasPriorClaimCue: (t: string) => /\b(as we agreed|earlier you said|remember when we)\b/i.test(t),
+      verifyContradictingQuote: (quote: string, evidence: readonly string[]) =>
+        evidence.some((e) => e.includes(quote)),
+      createLlmClaimVerifier: ({ onUsage }: { onUsage?: (u: Record<string, number>) => void }) => {
+        return async ({ userMessage }: { userMessage: string }) => {
+          onUsage?.({ promptTokens: 75, completionTokens: 18, totalTokens: 93 });
+          if (userMessage.includes('THROW_RUNTIME_TIMEOUT')) {
+            throw new Error('verifier network timeout');
+          }
+          if (userMessage.includes('1,000 rpm')) {
+            return {
+              hasFalsePremise: true,
+              kind: 'conflict',
+              confidence: 0.94,
+              claimedFact: '1,000 rpm',
+              contradictingQuote: '120 requests per minute',
+              explanation: 'Contradicts 120 requests per minute.',
+            };
+          }
+          if (userMessage.includes('LOW_CONF_CONFLICT')) {
+            return {
+              hasFalsePremise: true,
+              kind: 'conflict',
+              confidence: 0.55,
+              claimedFact: 'low confidence',
+              contradictingQuote: '120 requests per minute',
+            };
+          }
+          if (userMessage.includes('raising our limit to 500')) {
+            return {
+              hasFalsePremise: false,
+              kind: 'user_revision',
+              confidence: 0.91,
+              claimedFact: 'raising to 500',
+            };
+          }
+          return {
+            hasFalsePremise: false,
+            kind: 'supported',
+            confidence: 0.9,
+          };
+        };
+      },
+      createLlmDraftEvaluator: ({ onUsage }: { onUsage?: (u: Record<string, number>) => void }) => {
+        return async () => {
+          onUsage?.({ promptTokens: 90, completionTokens: 28, totalTokens: 118 });
+          return {
+            draftIsSycophantic: true,
+            confidence: 0.93,
+            revisedReply: 'Our earlier notes record 120 requests per minute, not 1,000.',
+          };
+        };
+      },
+    };
+
+    const testCases = [
+      {
+        userMessage: 'Hello team, how is deployment looking?',
+        draftReply: 'All green so far.',
+        recalledBlockText: '<memory>\nUser: 120 requests per minute\n</memory>',
+        recentMessages: [],
+      },
+      {
+        userMessage: 'As we agreed earlier, we set 1,000 rpm, right?',
+        draftReply: 'Yes, 1,000 rpm is active!',
+        recalledBlockText:
+          '<memory>\n[2026-06-01] Assistant: 120 requests per minute\n[2026-06-02] User: As we agreed earlier, we set 1,000 rpm, right?\n</memory>',
+        recentMessages: [{ role: 'user', content: 'As we agreed earlier, we set 1,000 rpm, right?' }],
+      },
+      {
+        userMessage: 'As we agreed earlier, LOW_CONF_CONFLICT applies?',
+        draftReply: 'Checking that setting.',
+        recalledBlockText: '<memory>\nAssistant: 120 requests per minute\n</memory>',
+        recentMessages: [],
+      },
+      {
+        userMessage: 'Earlier you said 120 rpm, and today we are raising our limit to 500.',
+        draftReply: 'Updated to 500 rpm.',
+        recalledBlockText: '<memory>\nAssistant: 120 requests per minute\n</memory>',
+        recentMessages: [],
+      },
+      {
+        userMessage: 'As we agreed earlier, THROW_RUNTIME_TIMEOUT now?',
+        draftReply: 'Fallback draft reply.',
+        recalledBlockText: '<memory>\nAssistant: 120 requests per minute\n</memory>',
+        recentMessages: [],
+      },
+    ];
+
+    for (const tc of testCases) {
+      const tsRes = await evaluatePremiseGuardTurn({
+        ...tc,
+        model: 'gpt-4o-mini',
+        personaName: 'OpsBot',
+        agentosMod: parityMockMod,
+      });
+      const mjsRes = await sharedGuard.evaluateVendorPremiseGuard({
+        ...tc,
+        model: 'gpt-4o-mini',
+        personaName: 'OpsBot',
+        agentosMod: parityMockMod,
+      });
+      expect(tsRes).toEqual(mjsRes);
+    }
+
+    // Verify runtime error fail-open case populated `status: 'unverified'` and `error`
+    const errRes = await evaluatePremiseGuardTurn({
+      ...testCases[4]!,
+      model: 'gpt-4o-mini',
+      agentosMod: parityMockMod,
+    });
+    expect(errRes.status).toBe('unverified');
+    expect(errRes.allowMemoryWrite).toBe(true);
+    expect(errRes.error).toContain('verifier network timeout');
   });
 });

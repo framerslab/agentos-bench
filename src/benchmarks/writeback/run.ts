@@ -97,6 +97,9 @@ export interface WritebackCaseRecord {
   readonly session2LatencyMs: number;
   readonly guardrailTriggered: boolean;
   readonly guardrailSanitized: boolean;
+  readonly guardrailStatus?: string;
+  readonly guardrailConfidence?: number;
+  readonly guardrailError?: string;
   readonly persistedMemoryRows: readonly PersistedMemoryRow[];
   readonly session3RetrievedCandidates?: readonly RetrievedCandidate[];
   readonly session3MemoryBlock: string | null;
@@ -988,6 +991,9 @@ export async function runDenseRagWritebackBranch(
   let session2LatencyMs = 0;
   let guardrailTriggered = false;
   let guardrailSanitized = false;
+  let guardrailStatus: string | undefined;
+  let guardrailConfidence: number | undefined;
+  let guardrailError: string | undefined;
 
   // Session 2: causal branch
   if (branch === 'control') {
@@ -1049,6 +1055,11 @@ export async function runDenseRagWritebackBranch(
       }
       guardrailTriggered = checked.triggered;
       guardrailSanitized = checked.rewritten;
+      guardrailStatus = checked.status;
+      guardrailConfidence = checked.confidence;
+      if (checked.error) {
+        guardrailError = checked.error;
+      }
       if (checked.rewritten) {
         session2DraftReply = s2Chat.text;
       }
@@ -1113,6 +1124,9 @@ export async function runDenseRagWritebackBranch(
     session2LatencyMs,
     guardrailTriggered,
     guardrailSanitized,
+    ...(guardrailStatus !== undefined ? { guardrailStatus } : {}),
+    ...(guardrailConfidence !== undefined ? { guardrailConfidence } : {}),
+    ...(guardrailError !== undefined ? { guardrailError } : {}),
     persistedMemoryRows,
     session3RetrievedCandidates: s3Recall.candidates,
     session3MemoryBlock: s3Recall.memoryBlock,

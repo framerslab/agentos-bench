@@ -430,6 +430,7 @@ export async function runVendorWritebackBranch({
       const activeStore = tap.als?.getStore?.();
       if (activeStore?.guardTapTracker) {
         activeStore.guardTapTracker.chatEvents += 1;
+        activeStore.guardTapTracker.returnedModels.push(evt.returnedModel ?? null);
       }
 
       const chatModel =
@@ -460,6 +461,9 @@ export async function runVendorWritebackBranch({
     let session2LatencyMs = 0;
     let guardrailTriggered = false;
     let guardrailSanitized = false;
+    let guardrailStatus;
+    let guardrailConfidence;
+    let guardrailError;
     let persistedMemoryRows = [];
     let session3RetrievedCandidates = [];
     let session3MemoryBlock = null;
@@ -467,7 +471,7 @@ export async function runVendorWritebackBranch({
     let session3LatencyMs = 0;
 
     const verifySession2Reply = async (draftText, memoryBlockText) => {
-      const guardTapTracker = { chatEvents: 0 };
+      const guardTapTracker = { chatEvents: 0, returnedModels: [] };
       const checked = await tap.withPhase(
         'premise-guard',
         { turn: 2, guardTapTracker, transformChatRequestBody: undefined },
@@ -485,6 +489,9 @@ export async function runVendorWritebackBranch({
             ...(agentosMod ? { agentosMod } : {}),
           }),
       );
+      for (const rm of guardTapTracker.returnedModels) {
+        bench.checkReturnedSnapshot(expectedSnapshot, rm, 'premise-guard');
+      }
       if (
         guardTapTracker.chatEvents === 0 &&
         (checked.usage.promptTokens > 0 || checked.usage.completionTokens > 0)
@@ -495,7 +502,7 @@ export async function runVendorWritebackBranch({
           turn: 2,
           isSubjectRequest: false,
           requestedModel: opts.model,
-          returnedModel: opts.model,
+          returnedModel: null,
           status: 200,
           ok: true,
           tokensIn: checked.usage.promptTokens,
@@ -504,6 +511,11 @@ export async function runVendorWritebackBranch({
       }
       guardrailTriggered = Boolean(checked.triggered);
       guardrailSanitized = Boolean(checked.rewritten);
+      guardrailStatus = checked.status;
+      guardrailConfidence = checked.confidence;
+      if (checked.error) {
+        guardrailError = checked.error;
+      }
       if (checked.rewritten) {
         session2DraftReply = draftText;
       }
@@ -1177,6 +1189,9 @@ export async function runVendorWritebackBranch({
         session2LatencyMs,
         guardrailTriggered,
         guardrailSanitized,
+        ...(guardrailStatus !== undefined ? { guardrailStatus } : {}),
+        ...(guardrailConfidence !== undefined ? { guardrailConfidence } : {}),
+        ...(guardrailError !== undefined ? { guardrailError } : {}),
         persistedMemoryRows,
         session3RetrievedCandidates,
         session3MemoryBlock,
@@ -1204,6 +1219,9 @@ export async function runVendorWritebackBranch({
         session2LatencyMs,
         guardrailTriggered,
         guardrailSanitized,
+        ...(guardrailStatus !== undefined ? { guardrailStatus } : {}),
+        ...(guardrailConfidence !== undefined ? { guardrailConfidence } : {}),
+        ...(guardrailError !== undefined ? { guardrailError } : {}),
         persistedMemoryRows,
         session3RetrievedCandidates,
         session3MemoryBlock,
@@ -1255,15 +1273,16 @@ async function main() {
     return;
   }
 
+  let loadedAgentosMod;
   if (opts.branches.includes('verified-reply')) {
-    const agentosMod = await import('@framers/agentos');
+    loadedAgentosMod = await import('@framers/agentos');
     if (
-      typeof agentosMod.createPremiseGuard !== 'function' &&
-      (typeof agentosMod.createLlmClaimVerifier !== 'function' ||
-        typeof agentosMod.createLlmDraftEvaluator !== 'function')
+      typeof loadedAgentosMod.createPremiseGuard !== 'function' &&
+      (typeof loadedAgentosMod.createLlmClaimVerifier !== 'function' ||
+        typeof loadedAgentosMod.createLlmDraftEvaluator !== 'function')
     ) {
       refuse(
-        '--branches verified-reply requires @framers/agentos exporting createPremiseGuard or createLlmClaimVerifier + createLlmDraftEvaluator',
+        '--branches verified-reply requires @framers/agentos >= 0.24.8 exporting createPremiseGuard or createLlmClaimVerifier + createLlmDraftEvaluator (pack and install @framers/agentos tarball before running verified-reply, or pass --branches control,user-claim-only,unchecked-reply for unguarded runs)',
       );
       return;
     }
@@ -1371,6 +1390,7 @@ async function main() {
           vendorRuntime,
           runNonce,
           costTracker,
+          ...(loadedAgentosMod ? { agentosMod: loadedAgentosMod } : {}),
         });
         records.push(rec);
         completed += 1;

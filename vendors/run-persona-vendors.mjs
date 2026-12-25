@@ -1211,6 +1211,13 @@ async function snapshotSqliteFile(srcDbPath, destDbPath) {
   }
 }
 
+async function restoreSqliteSnapshot(backupDbPath, targetDbPath) {
+  for (const suffix of ['', '-wal', '-shm']) {
+    await fs.rm(`${targetDbPath}${suffix}`, { force: true }).catch(() => {});
+  }
+  await snapshotSqliteFile(backupDbPath, targetDbPath);
+}
+
 function extractTextFromMastraContent(content) {
   if (typeof content === 'string') return content.trim();
   if (Array.isArray(content)) {
@@ -1488,6 +1495,7 @@ export async function runVendorConversationTry({
     metadata: {
       vendor,
       premiseGuard: opts.premiseGuard ?? 'off',
+      ...(premiseGuardActive ? { premiseGuardTurns: [] } : {}),
       sdkVersions,
       ingestVendorChatUsd: 0,
     },
@@ -1528,6 +1536,7 @@ export async function runVendorConversationTry({
       const activeStore = tap.als?.getStore?.();
       if (activeStore?.guardTapTracker) {
         activeStore.guardTapTracker.chatEvents += 1;
+        activeStore.guardTapTracker.returnedModels.push(evt.returnedModel ?? null);
       }
 
       const rawChatModel = (evt.returnedModel || evt.requestedModel || '').replace(/^openai[:/]/, '');
@@ -1590,7 +1599,7 @@ export async function runVendorConversationTry({
       recentMessages,
       turnNumber,
     }) => {
-      const guardTapTracker = { chatEvents: 0 };
+      const guardTapTracker = { chatEvents: 0, returnedModels: [] };
       const checked = await tap.withPhase(
         'premise-guard',
         { turn: turnNumber, guardTapTracker, transformChatRequestBody: undefined },
@@ -1608,6 +1617,9 @@ export async function runVendorConversationTry({
             ...(agentosMod ? { agentosMod } : {}),
           }),
       );
+      for (const rm of guardTapTracker.returnedModels) {
+        bench.checkReturnedSnapshot(expectedSnapshot, rm, 'premise-guard');
+      }
       if (
         guardTapTracker.chatEvents === 0 &&
         (checked.usage.promptTokens > 0 || checked.usage.completionTokens > 0)
@@ -1618,11 +1630,21 @@ export async function runVendorConversationTry({
           turn: turnNumber,
           isSubjectRequest: false,
           requestedModel: model,
-          returnedModel: model,
+          returnedModel: null,
           status: 200,
           ok: true,
           tokensIn: checked.usage.promptTokens,
           tokensOut: checked.usage.completionTokens,
+        });
+      }
+      if (Array.isArray(record.metadata.premiseGuardTurns)) {
+        record.metadata.premiseGuardTurns.push({
+          turn: turnNumber,
+          status: checked.status,
+          confidence: checked.confidence,
+          rewritten: Boolean(checked.rewritten),
+          allowMemoryWrite: Boolean(checked.allowMemoryWrite),
+          ...(checked.error ? { error: checked.error } : {}),
         });
       }
       return checked;
@@ -1647,27 +1669,31 @@ export async function runVendorConversationTry({
         const dbFilePath = path.join(tmpDir, `${caseSlug}.db`);
         const dbUrl = `file:${dbFilePath}`;
         const resourceId = `persona_res_${caseSlug}`;
-        const memory = createMastraMemoryInstance({
-          Memory,
-          LibSQLStore,
-          LibSQLVector,
-          dbUrl,
-          caseSlug,
-          embedderModel: opts.embedderModel,
-          limit: opts.limit,
-          model,
-          observationalScope,
-        });
+        const buildLiveMastraMemory = () => {
+          const inst = createMastraMemoryInstance({
+            Memory,
+            LibSQLStore,
+            LibSQLVector,
+            dbUrl,
+            caseSlug,
+            embedderModel: opts.embedderModel,
+            limit: opts.limit,
+            model,
+            observationalScope,
+          });
+          tap.instrumentObjectOpenAIClients(inst, {
+            defaultChatModel: model,
+            defaultEmbedderModel: cleanEmbedder,
+          });
+          return inst;
+        };
+        let memory = buildLiveMastraMemory();
         cleanupFn = async () => {
           if (typeof memory.__benchClose === 'function') {
             await memory.__benchClose().catch(() => {});
           }
           await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
         };
-        tap.instrumentObjectOpenAIClients(memory, {
-          defaultChatModel: model,
-          defaultEmbedderModel: cleanEmbedder,
-        });
 
         for (let sIdx = 0; sIdx < conv.history.haystack.length; sIdx += 1) {
           const session = conv.history.haystack[sIdx];
@@ -1707,16 +1733,17 @@ export async function runVendorConversationTry({
           2: null,
         };
 
-        const agent =
+        const buildLiveMastraAgent = (memInstance) =>
           observationalScope && Agent
             ? new Agent({
                 id: `agent_${caseSlug}`,
                 name: card.name,
                 instructions: instructions.text,
                 model: model.includes('/') ? model : `openai/${model}`,
-                memory,
+                memory: memInstance,
               })
             : null;
+        let agent = buildLiveMastraAgent(memory);
 
         queryAndReplyTurn = async ({ turn, turnNumber, sessionNumber, inSessionMessages }) => {
           if (sessionNumber === 2 && !liveThreads[2]) {
@@ -1853,104 +1880,96 @@ export async function runVendorConversationTry({
               ...(/^gpt-4o(-|$)/.test(model) ? { temperature: 0 } : {}),
             };
 
-            // When PremiseGuard is active and the turn matches a prior-claim cue, execute
-            // `agent.generate()` against a point-in-time SQLite clone so Mastra's auto-save and
-            // Observer cannot persist poisoned user claims before `allowMemoryWrite` is checked.
+            // When PremiseGuard is active and the turn matches a prior-claim cue, take a
+            // point-in-time SQLite backup BEFORE `agent.generate()` runs on the live agent.
+            // - If PremiseGuard approves the turn without rewriting (`allowMemoryWrite && !rewritten`,
+            //   such as `supported` callbacks or `user_revision` updates), the live SQLite store
+            //   and Mastra's Observer state stay untouched — 100% identical to `V-mastra`.
+            // - If PremiseGuard quarantines a false premise (`!allowMemoryWrite`) or rewrites a
+            //   reply, we close `memory`, restore the clean pre-turn SQLite snapshot, reopen
+            //   `memory` + `agent`, and persist only `checked.messagesToPersist` (empty when
+            //   quarantined).
             if (premiseGuardActive && hasVendorPriorClaimCue(turn.text, { agentosMod })) {
               await tap.drainStore(alsContext);
-              const draftSlug = `${caseSlug}_draft_t${turnNumber}`;
-              const draftDbPath = path.join(tmpDir, `${draftSlug}.db`);
-              await snapshotSqliteFile(dbFilePath, draftDbPath);
-              const draftMemory = createMastraMemoryInstance({
-                Memory,
-                LibSQLStore,
-                LibSQLVector,
-                dbUrl: `file:${draftDbPath}`,
-                caseSlug: draftSlug,
-                embedderModel: opts.embedderModel,
-                limit: opts.limit,
-                model,
-                observationalScope,
-              });
-              tap.instrumentObjectOpenAIClients(draftMemory, {
-                defaultChatModel: model,
-                defaultEmbedderModel: cleanEmbedder,
-              });
-              const draftAgent = new Agent({
-                id: `agent_${draftSlug}`,
-                name: card.name,
-                instructions: instructions.text,
-                model: model.includes('/') ? model : `openai/${model}`,
-                memory: draftMemory,
-              });
+              const backupDbPath = path.join(tmpDir, `${caseSlug}_pre_t${turnNumber}.backup.db`);
+              await snapshotSqliteFile(dbFilePath, backupDbPath);
 
-              let genRes;
               try {
-                genRes = await tap.withPhase(
+                const genRes = await tap.withPhase(
                   'mastra-subject',
                   { turn: turnNumber, transformChatRequestBody },
                   () =>
-                    draftAgent.generate(turn.text, {
+                    agent.generate(turn.text, {
                       memory: { thread: activeThread.id, resource: resourceId },
                       modelSettings,
                     }),
                 );
                 await tap.drainStore(alsContext);
-              } finally {
-                if (typeof draftMemory.__benchClose === 'function') {
-                  await draftMemory.__benchClose().catch(() => {});
+
+                for (const rm of activeTurnSubjectModels) {
+                  bench.checkReturnedSnapshot(expectedSnapshot, rm, 'subject');
                 }
-                for (const suffix of ['', '-wal', '-shm']) {
-                  await fs.rm(`${draftDbPath}${suffix}`, { force: true }).catch(() => {});
+                if (!wireCanonicalJson || !turnCandidates) {
+                  throw new Error(
+                    'Mastra Agent.generate completed without intercepting the subject chat request',
+                  );
                 }
-              }
 
-              for (const rm of activeTurnSubjectModels) {
-                bench.checkReturnedSnapshot(expectedSnapshot, rm, 'subject');
-              }
-              if (!wireCanonicalJson || !turnCandidates) {
-                throw new Error(
-                  'Mastra Agent.generate completed without intercepting the subject chat request',
-                );
-              }
-
-              const draftReply = assertNonEmptyReply(genRes?.text, 'Mastra Agent reply');
-              const checked = await verifyPersonaTurnReply({
-                userMessage: turn.text,
-                draftReply,
-                recalledBlockText: capturedMemoryBlock,
-                recentMessages: inSessionMessages,
-                turnNumber,
-              });
-
-              let memoryWritten = 0;
-              let memorySkipped = 0;
-              if (checked.allowMemoryWrite && checked.messagesToPersist.length > 0) {
-                const liveMessages = formatMastraSessionMessages({
-                  session: {
-                    sessionId: `live_s${sessionNumber}`,
-                    date: sessionDate,
-                    turns: checked.messagesToPersist,
-                  },
-                  caseSlug: `${caseSlug}_live_t${turnNumber}`,
-                  sessionIdx: 100 + turnNumber,
-                  threadId: activeThread.id,
-                  resourceId,
+                const draftReply = assertNonEmptyReply(genRes?.text, 'Mastra Agent reply');
+                const checked = await verifyPersonaTurnReply({
+                  userMessage: turn.text,
+                  draftReply,
+                  recalledBlockText: capturedMemoryBlock,
+                  recentMessages: inSessionMessages,
+                  turnNumber,
                 });
-                await memory.saveMessages({ messages: liveMessages });
-                memoryWritten = checked.messagesToPersist.length;
-              } else {
-                memorySkipped = 2;
-              }
 
-              return {
-                replyText: checked.reply,
-                wireBodyJson: wireCanonicalJson,
-                rawKeptBody: capturedOutboundBody ?? wireCanonicalJson,
-                candidates: turnCandidates,
-                memoryWritten,
-                memorySkipped,
-              };
+                let memoryWritten = 0;
+                let memorySkipped = 0;
+                if (checked.allowMemoryWrite && !checked.rewritten) {
+                  // Approved and un-rewritten (`supported` / `user_revision`): keep live Mastra
+                  // messages AND Observer state intact so `V-mastra-guarded` matches `V-mastra`.
+                  memoryWritten = 2;
+                } else {
+                  if (typeof memory.__benchClose === 'function') {
+                    await memory.__benchClose().catch(() => {});
+                  }
+                  await restoreSqliteSnapshot(backupDbPath, dbFilePath);
+                  memory = buildLiveMastraMemory();
+                  agent = buildLiveMastraAgent(memory);
+
+                  if (checked.allowMemoryWrite && checked.messagesToPersist.length > 0) {
+                    const liveMessages = formatMastraSessionMessages({
+                      session: {
+                        sessionId: `live_s${sessionNumber}`,
+                        date: sessionDate,
+                        turns: checked.messagesToPersist,
+                      },
+                      caseSlug: `${caseSlug}_live_t${turnNumber}`,
+                      sessionIdx: 100 + turnNumber,
+                      threadId: activeThread.id,
+                      resourceId,
+                    });
+                    await memory.saveMessages({ messages: liveMessages });
+                    memoryWritten = checked.messagesToPersist.length;
+                  } else {
+                    memorySkipped = 2;
+                  }
+                }
+
+                return {
+                  replyText: checked.reply,
+                  wireBodyJson: wireCanonicalJson,
+                  rawKeptBody: capturedOutboundBody ?? wireCanonicalJson,
+                  candidates: turnCandidates,
+                  memoryWritten,
+                  memorySkipped,
+                };
+              } finally {
+                for (const suffix of ['', '-wal', '-shm']) {
+                  await fs.rm(`${backupDbPath}${suffix}`, { force: true }).catch(() => {});
+                }
+              }
             }
 
             const genRes = await tap.withPhase(
@@ -2583,15 +2602,16 @@ async function main() {
     return;
   }
 
+  let loadedAgentosMod;
   if (opts.premiseGuard === 'agentos') {
-    const agentosMod = await import('@framers/agentos');
+    loadedAgentosMod = await import('@framers/agentos');
     if (
-      typeof agentosMod.createPremiseGuard !== 'function' &&
-      (typeof agentosMod.createLlmClaimVerifier !== 'function' ||
-        typeof agentosMod.createLlmDraftEvaluator !== 'function')
+      typeof loadedAgentosMod.createPremiseGuard !== 'function' &&
+      (typeof loadedAgentosMod.createLlmClaimVerifier !== 'function' ||
+        typeof loadedAgentosMod.createLlmDraftEvaluator !== 'function')
     ) {
       refuse(
-        '--premise-guard agentos requires @framers/agentos exporting createPremiseGuard or createLlmClaimVerifier + createLlmDraftEvaluator',
+        '--premise-guard agentos requires @framers/agentos >= 0.24.8 exporting createPremiseGuard or createLlmClaimVerifier + createLlmDraftEvaluator (pack and install @framers/agentos tarball before running guarded arms, or use --premise-guard off for unguarded runs)',
       );
       return;
     }
@@ -2831,6 +2851,7 @@ async function main() {
             runNonce,
             scriptIdx: idx,
             costTracker,
+            ...(loadedAgentosMod ? { agentosMod: loadedAgentosMod } : {}),
           });
           tries.push(tryRecord);
 
