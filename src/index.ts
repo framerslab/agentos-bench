@@ -73,8 +73,10 @@ export {
   runNaivePerChunkRedaction,
 } from './micro/StreamingGuardrailMicroBench.js';
 export type {
+  PartitionLatencyStats,
   StreamingArmSummary,
   StreamingGuardCaseKind,
   StreamingGuardScenario,
+  StreamingSuiteOptions,
 } from './micro/StreamingGuardrailMicroBench.js';
 export { MinimalWorkingMemoryBacking } from './micro/support/MinimalWorkingMemoryBacking.js';

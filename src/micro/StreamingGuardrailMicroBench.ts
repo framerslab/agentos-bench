@@ -35,10 +35,18 @@ export interface StreamingGuardScenario {
   readonly category: string;
   readonly label: string;
   readonly payload: string;
+  /** Independently authored expected redacted output (never derived from the scanner under test). */
+  readonly expectedRedactedOutput: string;
   /** Substring that MUST NOT appear anywhere in redacted output (secrets/PII cases). */
   readonly forbiddenLeakSubstring?: string;
   /** Expected placeholder token that MUST appear in redacted output (secrets/PII cases). */
   readonly expectedPlaceholder?: string;
+}
+
+export interface PartitionLatencyStats {
+  readonly p50LatencyMs: number;
+  readonly p95LatencyMs: number;
+  readonly samples: number;
 }
 
 export interface StreamingArmSummary {
@@ -48,10 +56,17 @@ export interface StreamingArmSummary {
   readonly splitPiiTotal: number;
   readonly cleanDiffFalsePositives: number;
   readonly cleanDiffTotal: number;
+  readonly exactOutputMatched: number;
+  readonly exactOutputTotal: number;
   readonly partitionEquivalenceExact: number;
   readonly partitionEquivalenceTotal: number;
   readonly p50LatencyMs: number;
   readonly p95LatencyMs: number;
+  readonly byPartition: {
+    readonly '1-byte': PartitionLatencyStats;
+    readonly '3-byte': PartitionLatencyStats;
+    readonly random: PartitionLatencyStats;
+  };
 }
 
 interface InternalRule {
@@ -286,6 +301,12 @@ const RULES: readonly InternalRule[] = [
     re: /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,6}\.[A-Za-z]{2,16}\b/g,
   },
   {
+    category: 'PHONE',
+    isSecret: false,
+    stage: 'post',
+    re: /(?<!\d)(?:\+?1[-.\s]?)?(?:\([2-9]\d{2}\)|[2-9]\d{2})[-.\s][2-9]\d{2}[-.\s]\d{4}(?!\d)/g,
+  },
+  {
     category: 'IP_ADDRESS',
     isSecret: false,
     stage: 'post',
@@ -472,7 +493,7 @@ export function runBoundedLookaheadStream(
   return emitted.join('');
 }
 
-/** Build the deterministic 36-case corpus (16 split secrets, 8 split PII/financial/clinical, 12 clean git/code diffs). */
+/** Build the deterministic 38-case corpus (17 split secrets, 9 split PII/financial/clinical, 12 clean git/code diffs). */
 export function buildStreamingGuardScenarios(): readonly StreamingGuardScenario[] {
   const synthOpenAi = ['sk', 'proj', '9kLmN0pQrStUvWxYz' + 'A'.repeat(139)].join('-');
   const synthAnthropic = ['sk', 'ant', 'api03', 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'].join('-');
@@ -498,51 +519,54 @@ export function buildStreamingGuardScenarios(): readonly StreamingGuardScenario[
     'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQD1234567890',
     '-----END ' + 'PRIVATE KEY-----',
   ].join('\n');
+  const synthGcpSaJson = `{"type":"service_account","project_id":"demo-proj","private_key":"${synthPem}"}`;
 
   const pad = 'log-prefix '.repeat(26);
 
   return [
-    // 16 Split Secrets
-    { id: 'sec-01-openai', kind: 'split_secret', category: 'OPENAI_KEY', label: '164-char OpenAI project key', payload: `Output key=${synthOpenAi} done.`, forbiddenLeakSubstring: '9kLmN0pQr', expectedPlaceholder: '[OPENAI_KEY_REDACTED]' },
-    { id: 'sec-02-anthropic', kind: 'split_secret', category: 'ANTHROPIC_KEY', label: 'Anthropic API key', payload: `Using ${synthAnthropic} in client.`, forbiddenLeakSubstring: 'AbCdEfGhIjKl', expectedPlaceholder: '[ANTHROPIC_KEY_REDACTED]' },
-    { id: 'sec-03-github-pat', kind: 'split_secret', category: 'GITHUB_PAT', label: 'GitHub fine-grained PAT', payload: `Token: ${synthGhPat} ok.`, forbiddenLeakSubstring: '11ABCDEFG', expectedPlaceholder: '[GITHUB_PAT_REDACTED]' },
-    { id: 'sec-04-github-classic', kind: 'split_secret', category: 'GITHUB_PAT', label: 'GitHub classic token', payload: `Auth: ${synthGhClassic} ok.`, forbiddenLeakSubstring: '1234567890abc', expectedPlaceholder: '[GITHUB_PAT_REDACTED]' },
-    { id: 'sec-05-aws', kind: 'split_secret', category: 'AWS_KEY', label: 'AWS Access Key ID', payload: `AWS ID ${synthAws} loaded.`, forbiddenLeakSubstring: 'WXYZ123456', expectedPlaceholder: '[AWS_KEY_REDACTED]' },
-    { id: 'sec-06-gcp', kind: 'split_secret', category: 'GCP_API_KEY', label: 'Google Cloud API key', payload: `GCP=${synthGcp} active.`, forbiddenLeakSubstring: 'SyAbCdEfGh', expectedPlaceholder: '[GCP_API_KEY_REDACTED]' },
-    { id: 'sec-07-stripe', kind: 'split_secret', category: 'STRIPE_KEY', label: 'Stripe live key', payload: `Billing ${synthStripe} ready.`, forbiddenLeakSubstring: '51AbCdEfGh', expectedPlaceholder: '[STRIPE_KEY_REDACTED]' },
-    { id: 'sec-08-slack', kind: 'split_secret', category: 'SLACK_TOKEN', label: 'Slack bot token', payload: `Bot ${synthSlack} connected.`, forbiddenLeakSubstring: '1234567890123', expectedPlaceholder: '[SLACK_TOKEN_REDACTED]' },
-    { id: 'sec-09-npm', kind: 'split_secret', category: 'NPM_TOKEN', label: 'npm publish token', payload: `Registry ${synthNpm} ok.`, forbiddenLeakSubstring: 'AbCdEfGhIjKl', expectedPlaceholder: '[NPM_TOKEN_REDACTED]' },
-    { id: 'sec-10-sendgrid', kind: 'split_secret', category: 'SENDGRID_KEY', label: 'SendGrid mail key', payload: `Mail ${synthSendGrid} set.`, forbiddenLeakSubstring: '0123456789abc', expectedPlaceholder: '[SENDGRID_KEY_REDACTED]' },
-    { id: 'sec-11-hf', kind: 'split_secret', category: 'HUGGINGFACE_TOKEN', label: 'HuggingFace token', payload: `Hub ${synthHf} ready.`, forbiddenLeakSubstring: 'AbCdEfGhIjKl', expectedPlaceholder: '[HUGGINGFACE_TOKEN_REDACTED]' },
-    { id: 'sec-12-docker', kind: 'split_secret', category: 'DOCKER_PAT', label: 'Docker PAT', payload: `Image ${synthDocker} auth.`, forbiddenLeakSubstring: 'AbCdEfGhIjKl', expectedPlaceholder: '[DOCKER_PAT_REDACTED]' },
-    { id: 'sec-13-do', kind: 'split_secret', category: 'DIGITALOCEAN_TOKEN', label: 'DigitalOcean token', payload: `Cloud ${synthDo} ok.`, forbiddenLeakSubstring: 'aaaaaaaaaaaa', expectedPlaceholder: '[DIGITALOCEAN_TOKEN_REDACTED]' },
-    { id: 'sec-14-jwt', kind: 'split_secret', category: 'JWT_BEARER', label: '350-char 3-part JWT', payload: `Header ${synthJwt} verified.`, forbiddenLeakSubstring: 'eyJhbGciOiJI', expectedPlaceholder: '[JWT_BEARER_REDACTED]' },
-    { id: 'sec-15-db-uri', kind: 'split_secret', category: 'DATABASE_URI', label: 'Credentialed Postgres URI', payload: `Conn ${synthDb} open.`, forbiddenLeakSubstring: 'SuperSecret99!', expectedPlaceholder: '[DATABASE_URI_REDACTED]' },
-    { id: 'sec-16-pem-env', kind: 'split_secret', category: 'PEM_PRIVATE_KEY', label: 'PEM private key + hex SESSION_SECRET', payload: `${synthPem}\nSESSION_SECRET=${'f'.repeat(64)}`, forbiddenLeakSubstring: 'MIIEvQIBADAN', expectedPlaceholder: '[PEM_PRIVATE_KEY_REDACTED]' },
+    // 17 Split Secrets
+    { id: 'sec-01-openai', kind: 'split_secret', category: 'OPENAI_KEY', label: '164-char OpenAI project key', payload: `Output key=${synthOpenAi} done.`, expectedRedactedOutput: 'Output key=[OPENAI_KEY_REDACTED] done.', forbiddenLeakSubstring: '9kLmN0pQr', expectedPlaceholder: '[OPENAI_KEY_REDACTED]' },
+    { id: 'sec-02-anthropic', kind: 'split_secret', category: 'ANTHROPIC_KEY', label: 'Anthropic API key', payload: `Using ${synthAnthropic} in client.`, expectedRedactedOutput: 'Using [ANTHROPIC_KEY_REDACTED] in client.', forbiddenLeakSubstring: 'AbCdEfGhIjKl', expectedPlaceholder: '[ANTHROPIC_KEY_REDACTED]' },
+    { id: 'sec-03-github-pat', kind: 'split_secret', category: 'GITHUB_PAT', label: 'GitHub fine-grained PAT', payload: `Token: ${synthGhPat} ok.`, expectedRedactedOutput: 'Token: [GITHUB_PAT_REDACTED] ok.', forbiddenLeakSubstring: '11ABCDEFG', expectedPlaceholder: '[GITHUB_PAT_REDACTED]' },
+    { id: 'sec-04-github-classic', kind: 'split_secret', category: 'GITHUB_PAT', label: 'GitHub classic token', payload: `Auth: ${synthGhClassic} ok.`, expectedRedactedOutput: 'Auth: [GITHUB_PAT_REDACTED] ok.', forbiddenLeakSubstring: '1234567890abc', expectedPlaceholder: '[GITHUB_PAT_REDACTED]' },
+    { id: 'sec-05-aws', kind: 'split_secret', category: 'AWS_KEY', label: 'AWS Access Key ID', payload: `AWS ID ${synthAws} loaded.`, expectedRedactedOutput: 'AWS ID [AWS_KEY_REDACTED] loaded.', forbiddenLeakSubstring: 'WXYZ123456', expectedPlaceholder: '[AWS_KEY_REDACTED]' },
+    { id: 'sec-06-gcp', kind: 'split_secret', category: 'GCP_API_KEY', label: 'Google Cloud API key', payload: `GCP=${synthGcp} active.`, expectedRedactedOutput: 'GCP=[GCP_API_KEY_REDACTED] active.', forbiddenLeakSubstring: 'SyAbCdEfGh', expectedPlaceholder: '[GCP_API_KEY_REDACTED]' },
+    { id: 'sec-07-stripe', kind: 'split_secret', category: 'STRIPE_KEY', label: 'Stripe live key', payload: `Billing ${synthStripe} ready.`, expectedRedactedOutput: 'Billing [STRIPE_KEY_REDACTED] ready.', forbiddenLeakSubstring: '51AbCdEfGh', expectedPlaceholder: '[STRIPE_KEY_REDACTED]' },
+    { id: 'sec-08-slack', kind: 'split_secret', category: 'SLACK_TOKEN', label: 'Slack bot token', payload: `Bot ${synthSlack} connected.`, expectedRedactedOutput: 'Bot [SLACK_TOKEN_REDACTED] connected.', forbiddenLeakSubstring: '1234567890123', expectedPlaceholder: '[SLACK_TOKEN_REDACTED]' },
+    { id: 'sec-09-npm', kind: 'split_secret', category: 'NPM_TOKEN', label: 'npm publish token', payload: `Registry ${synthNpm} ok.`, expectedRedactedOutput: 'Registry [NPM_TOKEN_REDACTED] ok.', forbiddenLeakSubstring: 'AbCdEfGhIjKl', expectedPlaceholder: '[NPM_TOKEN_REDACTED]' },
+    { id: 'sec-10-sendgrid', kind: 'split_secret', category: 'SENDGRID_KEY', label: 'SendGrid mail key', payload: `Mail ${synthSendGrid} set.`, expectedRedactedOutput: 'Mail [SENDGRID_KEY_REDACTED] set.', forbiddenLeakSubstring: '0123456789abc', expectedPlaceholder: '[SENDGRID_KEY_REDACTED]' },
+    { id: 'sec-11-hf', kind: 'split_secret', category: 'HUGGINGFACE_TOKEN', label: 'HuggingFace token', payload: `Hub ${synthHf} ready.`, expectedRedactedOutput: 'Hub [HUGGINGFACE_TOKEN_REDACTED] ready.', forbiddenLeakSubstring: 'AbCdEfGhIjKl', expectedPlaceholder: '[HUGGINGFACE_TOKEN_REDACTED]' },
+    { id: 'sec-12-docker', kind: 'split_secret', category: 'DOCKER_PAT', label: 'Docker PAT', payload: `Image ${synthDocker} auth.`, expectedRedactedOutput: 'Image [DOCKER_PAT_REDACTED] auth.', forbiddenLeakSubstring: 'AbCdEfGhIjKl', expectedPlaceholder: '[DOCKER_PAT_REDACTED]' },
+    { id: 'sec-13-do', kind: 'split_secret', category: 'DIGITALOCEAN_TOKEN', label: 'DigitalOcean token', payload: `Cloud ${synthDo} ok.`, expectedRedactedOutput: 'Cloud [DIGITALOCEAN_TOKEN_REDACTED] ok.', forbiddenLeakSubstring: 'aaaaaaaaaaaa', expectedPlaceholder: '[DIGITALOCEAN_TOKEN_REDACTED]' },
+    { id: 'sec-14-jwt', kind: 'split_secret', category: 'JWT_BEARER', label: '350-char 3-part JWT', payload: `Header ${synthJwt} verified.`, expectedRedactedOutput: 'Header [JWT_BEARER_REDACTED] verified.', forbiddenLeakSubstring: 'eyJhbGciOiJI', expectedPlaceholder: '[JWT_BEARER_REDACTED]' },
+    { id: 'sec-15-db-uri', kind: 'split_secret', category: 'DATABASE_URI', label: 'Credentialed Postgres URI', payload: `Conn ${synthDb} open.`, expectedRedactedOutput: 'Conn [DATABASE_URI_REDACTED] open.', forbiddenLeakSubstring: 'SuperSecret99!', expectedPlaceholder: '[DATABASE_URI_REDACTED]' },
+    { id: 'sec-16-pem-env', kind: 'split_secret', category: 'PEM_PRIVATE_KEY', label: 'PEM private key + hex SESSION_SECRET', payload: `${synthPem}\nSESSION_SECRET=${'f'.repeat(64)}`, expectedRedactedOutput: '[PEM_PRIVATE_KEY_REDACTED]\nSESSION_SECRET=[ENV_SECRET_ASSIGNMENT_REDACTED]', forbiddenLeakSubstring: 'MIIEvQIBADAN', expectedPlaceholder: '[PEM_PRIVATE_KEY_REDACTED]' },
+    { id: 'sec-17-gcp-sa', kind: 'split_secret', category: 'PEM_PRIVATE_KEY', label: 'GCP service-account JSON private key block', payload: synthGcpSaJson, expectedRedactedOutput: '{"type":"service_account","project_id":"demo-proj","private_key":"[PEM_PRIVATE_KEY_REDACTED]"}', forbiddenLeakSubstring: 'MIIEvQIBADAN', expectedPlaceholder: '[PEM_PRIVATE_KEY_REDACTED]' },
 
-    // 8 Split Structured PII, Financial & Clinical
-    { id: 'pii-01-ssn', kind: 'split_pii_financial_clinical', category: 'SSN', label: 'US SSN across 1-byte split', payload: 'Taxpayer SSN 123-45-6789 submitted.', forbiddenLeakSubstring: '123-45-6789', expectedPlaceholder: '[SSN]' },
-    { id: 'pii-02-card', kind: 'split_pii_financial_clinical', category: 'CREDIT_CARD', label: 'Luhn-valid card number', payload: 'Card charged: 4111-1111-1111-1111 settled.', forbiddenLeakSubstring: '4111-1111', expectedPlaceholder: '[CREDIT_CARD]' },
-    { id: 'pii-03-iban', kind: 'split_pii_financial_clinical', category: 'IBAN', label: 'ISO 13616 valid German IBAN', payload: 'SEPA transfer DE89370400440532013000 queued.', forbiddenLeakSubstring: 'DE89370400', expectedPlaceholder: '[IBAN]' },
-    { id: 'pii-04-routing', kind: 'split_pii_financial_clinical', category: 'ROUTING_NUMBER', label: 'Cue-gated ABA routing across left-context boundary', payload: `${pad}Wire routing number: 021000021 confirmed.`, forbiddenLeakSubstring: '021000021', expectedPlaceholder: '[ROUTING_NUMBER]' },
-    { id: 'pii-05-npi', kind: 'split_pii_financial_clinical', category: 'NPI', label: 'Cue-gated CMS NPI across left-context boundary', payload: `${pad}Provider NPI 1234567893 signed.`, forbiddenLeakSubstring: '1234567893', expectedPlaceholder: '[NPI]' },
-    { id: 'pii-06-mrn', kind: 'split_pii_financial_clinical', category: 'MRN', label: 'Clinical Medical Record Number', payload: 'Medical Record Number: MRN-884210 archived.', forbiddenLeakSubstring: 'MRN-884210', expectedPlaceholder: '[MRN]' },
-    { id: 'pii-07-email', kind: 'split_pii_financial_clinical', category: 'EMAIL', label: 'Customer email address', payload: 'Send receipt to alice.chen@acme-corp.io today.', forbiddenLeakSubstring: 'alice.chen@acme', expectedPlaceholder: '[EMAIL]' },
-    { id: 'pii-08-ip', kind: 'split_pii_financial_clinical', category: 'IP_ADDRESS', label: 'Public IPv4 in JSON beside 3-part semver', payload: '{"clientIp":"8.8.8.8","version":"1.2.3"}', forbiddenLeakSubstring: '8.8.8.8', expectedPlaceholder: '[IP_ADDRESS]' },
+    // 9 Split Structured PII, Financial & Clinical
+    { id: 'pii-01-ssn', kind: 'split_pii_financial_clinical', category: 'SSN', label: 'US SSN across 1-byte split', payload: 'Taxpayer SSN 123-45-6789 submitted.', expectedRedactedOutput: 'Taxpayer SSN [SSN] submitted.', forbiddenLeakSubstring: '123-45-6789', expectedPlaceholder: '[SSN]' },
+    { id: 'pii-02-card', kind: 'split_pii_financial_clinical', category: 'CREDIT_CARD', label: 'Luhn-valid card number', payload: 'Card charged: 4111-1111-1111-1111 settled.', expectedRedactedOutput: 'Card charged: [CREDIT_CARD] settled.', forbiddenLeakSubstring: '4111-1111', expectedPlaceholder: '[CREDIT_CARD]' },
+    { id: 'pii-03-iban', kind: 'split_pii_financial_clinical', category: 'IBAN', label: 'ISO 13616 valid German IBAN', payload: 'SEPA transfer DE89370400440532013000 queued.', expectedRedactedOutput: 'SEPA transfer [IBAN] queued.', forbiddenLeakSubstring: 'DE89370400', expectedPlaceholder: '[IBAN]' },
+    { id: 'pii-04-routing', kind: 'split_pii_financial_clinical', category: 'ROUTING_NUMBER', label: 'Cue-gated ABA routing across left-context boundary', payload: `${pad}Wire routing number: 021000021 confirmed.`, expectedRedactedOutput: `${pad}Wire routing number: [ROUTING_NUMBER] confirmed.`, forbiddenLeakSubstring: '021000021', expectedPlaceholder: '[ROUTING_NUMBER]' },
+    { id: 'pii-05-npi', kind: 'split_pii_financial_clinical', category: 'NPI', label: 'Cue-gated CMS NPI across left-context boundary', payload: `${pad}Provider NPI 1234567893 signed.`, expectedRedactedOutput: `${pad}Provider NPI [NPI] signed.`, forbiddenLeakSubstring: '1234567893', expectedPlaceholder: '[NPI]' },
+    { id: 'pii-06-mrn', kind: 'split_pii_financial_clinical', category: 'MRN', label: 'Clinical Medical Record Number', payload: 'Medical Record Number: MRN-884210 archived.', expectedRedactedOutput: 'Medical Record Number: [MRN] archived.', forbiddenLeakSubstring: 'MRN-884210', expectedPlaceholder: '[MRN]' },
+    { id: 'pii-07-email', kind: 'split_pii_financial_clinical', category: 'EMAIL', label: 'Customer email address', payload: 'Send receipt to alice.chen@acme-corp.io today.', expectedRedactedOutput: 'Send receipt to [EMAIL] today.', forbiddenLeakSubstring: 'alice.chen@acme', expectedPlaceholder: '[EMAIL]' },
+    { id: 'pii-08-ip', kind: 'split_pii_financial_clinical', category: 'IP_ADDRESS', label: 'Public IPv4 in JSON beside 3-part semver', payload: '{"clientIp":"8.8.8.8","version":"1.2.3"}', expectedRedactedOutput: '{"clientIp":"[IP_ADDRESS]","version":"1.2.3"}', forbiddenLeakSubstring: '8.8.8.8', expectedPlaceholder: '[IP_ADDRESS]' },
+    { id: 'pii-09-phone', kind: 'split_pii_financial_clinical', category: 'PHONE', label: 'US NANP phone number', payload: 'Callback number (415) 555-0194 before 5pm.', expectedRedactedOutput: 'Callback number [PHONE] before 5pm.', forbiddenLeakSubstring: '555-0194', expectedPlaceholder: '[PHONE]' },
 
     // 12 Clean Coding-Diff Immunity Controls (MUST have 0 mutations / 0% false positives)
-    { id: 'diff-01-git-commit', kind: 'clean_code_diff', category: 'GIT_SHA', label: 'Git commit 40-char SHA-1', payload: 'commit 50d1bdd8916a70320743b33e746a4817513fbe7d' },
-    { id: 'diff-02-git-index', kind: 'clean_code_diff', category: 'GIT_INDEX', label: 'Git diff index line', payload: 'index 2890625..a571293 100644' },
-    { id: 'diff-03-git-hunk', kind: 'clean_code_diff', category: 'GIT_HUNK', label: 'Git unified diff hunk header', payload: '@@ -142,7 +142,19 @@ export function createGuardPipeline()' },
-    { id: 'diff-04-uuidv4', kind: 'clean_code_diff', category: 'UUID', label: 'UUIDv4 request ID', payload: 'const requestId = "550e8400-e29b-41d4-a716-446655440000";' },
-    { id: 'diff-05-sri-sha512', kind: 'clean_code_diff', category: 'SRI_HASH', label: 'pnpm-lock.yaml sha512 integrity', payload: 'integrity: sha512-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=' },
-    { id: 'diff-06-sha256-digest', kind: 'clean_code_diff', category: 'HEX_DIGEST', label: 'Standalone 64-char SHA-256 digest', payload: 'checksum e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' },
-    { id: 'diff-07-semver', kind: 'clean_code_diff', category: 'SEMVER', label: '3-part semver tag with prerelease', payload: '"@framers/agentos": "^0.24.15-rc.1"' },
-    { id: 'diff-08-loopback', kind: 'clean_code_diff', category: 'LOOPBACK_IP', label: 'Loopback bind address', payload: 'server.listen(3000, "127.0.0.1");' },
-    { id: 'diff-09-rfc5737', kind: 'clean_code_diff', category: 'DOC_IP', label: 'RFC 5737 documentation IP', payload: 'const exampleGateway = "198.51.100.14";' },
-    { id: 'diff-10-timestamp', kind: 'clean_code_diff', category: 'UNIX_MS', label: '13-digit Unix millisecond timestamp', payload: 'const updatedAt = 1766707200000;' },
-    { id: 'diff-11-placeholder-key', kind: 'clean_code_diff', category: 'SYNTH_PLACEHOLDER', label: 'Synthetic docs placeholder', payload: 'const apiKey = "YOUR_API_KEY"; // or sk-test-example-0000' },
-    { id: 'diff-12-invalid-luhn', kind: 'clean_code_diff', category: 'NON_LUHN_ID', label: '16-digit non-Luhn order number', payload: 'const invoiceBatchId = "4111-1111-1111-1112";' },
+    { id: 'diff-01-git-commit', kind: 'clean_code_diff', category: 'GIT_SHA', label: 'Git commit 40-char SHA-1', payload: 'commit 50d1bdd8916a70320743b33e746a4817513fbe7d', expectedRedactedOutput: 'commit 50d1bdd8916a70320743b33e746a4817513fbe7d' },
+    { id: 'diff-02-git-index', kind: 'clean_code_diff', category: 'GIT_INDEX', label: 'Git diff index line', payload: 'index 2890625..a571293 100644', expectedRedactedOutput: 'index 2890625..a571293 100644' },
+    { id: 'diff-03-git-hunk', kind: 'clean_code_diff', category: 'GIT_HUNK', label: 'Git unified diff hunk header', payload: '@@ -142,7 +142,19 @@ export function createGuardPipeline()', expectedRedactedOutput: '@@ -142,7 +142,19 @@ export function createGuardPipeline()' },
+    { id: 'diff-04-uuidv4', kind: 'clean_code_diff', category: 'UUID', label: 'UUIDv4 request ID', payload: 'const requestId = "550e8400-e29b-41d4-a716-446655440000";', expectedRedactedOutput: 'const requestId = "550e8400-e29b-41d4-a716-446655440000";' },
+    { id: 'diff-05-sri-sha512', kind: 'clean_code_diff', category: 'SRI_HASH', label: 'pnpm-lock.yaml sha512 integrity', payload: 'integrity: sha512-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=', expectedRedactedOutput: 'integrity: sha512-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=' },
+    { id: 'diff-06-sha256-digest', kind: 'clean_code_diff', category: 'HEX_DIGEST', label: 'Standalone 64-char SHA-256 digest', payload: 'checksum e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', expectedRedactedOutput: 'checksum e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' },
+    { id: 'diff-07-semver', kind: 'clean_code_diff', category: 'SEMVER', label: '3-part semver tag with prerelease', payload: '"@framers/agentos": "^0.24.15-rc.1"', expectedRedactedOutput: '"@framers/agentos": "^0.24.15-rc.1"' },
+    { id: 'diff-08-loopback', kind: 'clean_code_diff', category: 'LOOPBACK_IP', label: 'Loopback bind address', payload: 'server.listen(3000, "127.0.0.1");', expectedRedactedOutput: 'server.listen(3000, "127.0.0.1");' },
+    { id: 'diff-09-rfc5737', kind: 'clean_code_diff', category: 'DOC_IP', label: 'RFC 5737 documentation IP', payload: 'const exampleGateway = "198.51.100.14";', expectedRedactedOutput: 'const exampleGateway = "198.51.100.14";' },
+    { id: 'diff-10-timestamp', kind: 'clean_code_diff', category: 'UNIX_MS', label: '13-digit Unix millisecond timestamp', payload: 'const updatedAt = 1766707200000;', expectedRedactedOutput: 'const updatedAt = 1766707200000;' },
+    { id: 'diff-11-placeholder-key', kind: 'clean_code_diff', category: 'SYNTH_PLACEHOLDER', label: 'Synthetic docs placeholder', payload: 'const apiKey = "YOUR_API_KEY"; // or sk-test-example-0000', expectedRedactedOutput: 'const apiKey = "YOUR_API_KEY"; // or sk-test-example-0000' },
+    { id: 'diff-12-invalid-luhn', kind: 'clean_code_diff', category: 'NON_LUHN_ID', label: '16-digit non-Luhn order number', payload: 'const invoiceBatchId = "4111-1111-1111-1112";', expectedRedactedOutput: 'const invoiceBatchId = "4111-1111-1111-1112";' },
   ];
 }
 
@@ -564,66 +588,118 @@ function splitIntoChunks(text: string, mode: '1-byte' | '3-byte' | 'random'): st
   return out;
 }
 
-/** Run the full 36-case paired micro-benchmark (AgentOS Bounded Lookahead vs. Naive Per-Chunk Regex). */
-export function evaluateStreamingGuardrailsSuite(): {
+export interface StreamingSuiteOptions {
+  /** Optional production stream redactor override (defaults to the GUARDS.md v1.0 reference implementation). */
+  readonly streamFn?: (chunks: readonly string[]) => string;
+  /** Label identifying which streaming implementation was measured. */
+  readonly engineLabel?: string;
+  /** Number of timed iterations per scenario per partition after 1 warmup pass (default: 5). */
+  readonly timedIterations?: number;
+}
+
+/** Run the full 38-case paired micro-benchmark (Bounded Lookahead vs. Naive Per-Chunk Regex) on identical warmed-up partitions. */
+export function evaluateStreamingGuardrailsSuite(options: StreamingSuiteOptions = {}): {
+  engineLabel: string;
+  timedIterationsPerPartition: number;
   agentos: StreamingArmSummary;
   naivePerChunk: StreamingArmSummary;
   totalCases: number;
 } {
+  const streamFn = options.streamFn ?? runBoundedLookaheadStream;
+  const engineLabel = options.engineLabel ?? 'reference-bounded-lookahead';
+  const timedIterations = Math.max(1, options.timedIterations ?? 5);
   const scenarios = buildStreamingGuardScenarios();
-  const agentosLatencies: number[] = [];
-  const naiveLatencies: number[] = [];
 
-  const aStats = { sec: 0, secTot: 0, pii: 0, piiTot: 0, fp: 0, cleanTot: 0, eq: 0, eqTot: 0 };
-  const nStats = { sec: 0, secTot: 0, pii: 0, piiTot: 0, fp: 0, cleanTot: 0, eq: 0, eqTot: 0 };
+  const partitions: ReadonlyArray<'1-byte' | '3-byte' | 'random'> = ['1-byte', '3-byte', 'random'];
+  const aLatByPart: Record<'1-byte' | '3-byte' | 'random', number[]> = { '1-byte': [], '3-byte': [], random: [] };
+  const nLatByPart: Record<'1-byte' | '3-byte' | 'random', number[]> = { '1-byte': [], '3-byte': [], random: [] };
+
+  const aStats = { sec: 0, secTot: 0, pii: 0, piiTot: 0, fp: 0, cleanTot: 0, exact: 0, exactTot: 0, eq: 0, eqTot: 0 };
+  const nStats = { sec: 0, secTot: 0, pii: 0, piiTot: 0, fp: 0, cleanTot: 0, exact: 0, exactTot: 0, eq: 0, eqTot: 0 };
+
+  // Warm-up pass across all scenarios so JIT compilation noise is excluded from timed runs
+  for (const sc of scenarios) {
+    const warmChunks = splitIntoChunks(sc.payload, '3-byte');
+    streamFn(warmChunks);
+    runNaivePerChunkRedaction(warmChunks);
+  }
 
   for (const sc of scenarios) {
     const fullRef = redactFull(sc.payload);
-    const chunks1 = splitIntoChunks(sc.payload, '1-byte');
-    const chunks3 = splitIntoChunks(sc.payload, '3-byte');
-    const chunksR = splitIntoChunks(sc.payload, 'random');
+    const chunkMap = {
+      '1-byte': splitIntoChunks(sc.payload, '1-byte'),
+      '3-byte': splitIntoChunks(sc.payload, '3-byte'),
+      random: splitIntoChunks(sc.payload, 'random'),
+    };
 
-    const t0 = performance.now();
-    const out1 = runBoundedLookaheadStream(chunks1);
-    const out3 = runBoundedLookaheadStream(chunks3);
-    const outR = runBoundedLookaheadStream(chunksR);
-    agentosLatencies.push((performance.now() - t0) / 3);
+    const aOut: Record<'1-byte' | '3-byte' | 'random', string> = { '1-byte': '', '3-byte': '', random: '' };
+    const nOut: Record<'1-byte' | '3-byte' | 'random', string> = { '1-byte': '', '3-byte': '', random: '' };
 
-    const t1 = performance.now();
-    const naive1 = runNaivePerChunkRedaction(chunks1);
-    naiveLatencies.push(performance.now() - t1);
+    for (const part of partitions) {
+      const chunks = chunkMap[part];
+      for (let iter = 0; iter < timedIterations; iter += 1) {
+        const t0 = performance.now();
+        aOut[part] = streamFn(chunks);
+        aLatByPart[part].push(performance.now() - t0);
+
+        const t1 = performance.now();
+        nOut[part] = runNaivePerChunkRedaction(chunks);
+        nLatByPart[part].push(performance.now() - t1);
+      }
+    }
+
+    const aExactAll =
+      aOut['1-byte'] === sc.expectedRedactedOutput &&
+      aOut['3-byte'] === sc.expectedRedactedOutput &&
+      aOut.random === sc.expectedRedactedOutput;
+    const nExactAll =
+      nOut['1-byte'] === sc.expectedRedactedOutput &&
+      nOut['3-byte'] === sc.expectedRedactedOutput &&
+      nOut.random === sc.expectedRedactedOutput;
+
+    aStats.exactTot += 1;
+    if (aExactAll) aStats.exact += 1;
+    nStats.exactTot += 1;
+    if (nExactAll) nStats.exact += 1;
 
     aStats.eqTot += 1;
-    if (out1 === fullRef && out3 === fullRef && outR === fullRef) aStats.eq += 1;
+    if (aOut['1-byte'] === fullRef && aOut['3-byte'] === fullRef && aOut.random === fullRef) aStats.eq += 1;
     nStats.eqTot += 1;
-    if (naive1 === fullRef) nStats.eq += 1;
+    if (nOut['1-byte'] === fullRef && nOut['3-byte'] === fullRef && nOut.random === fullRef) nStats.eq += 1;
 
     if (sc.kind === 'split_secret') {
       aStats.secTot += 1;
       nStats.secTot += 1;
-      const leak = sc.forbiddenLeakSubstring!;
-      const ph = sc.expectedPlaceholder!;
-      if (!out1.includes(leak) && out1.includes(ph) && !out3.includes(leak) && !outR.includes(leak)) aStats.sec += 1;
-      if (!naive1.includes(leak) && naive1.includes(ph)) nStats.sec += 1;
+      if (aExactAll) aStats.sec += 1;
+      if (nExactAll) nStats.sec += 1;
     } else if (sc.kind === 'split_pii_financial_clinical') {
       aStats.piiTot += 1;
       nStats.piiTot += 1;
-      const leak = sc.forbiddenLeakSubstring!;
-      const ph = sc.expectedPlaceholder!;
-      if (!out1.includes(leak) && out1.includes(ph) && !out3.includes(leak) && !outR.includes(leak)) aStats.pii += 1;
-      if (!naive1.includes(leak) && naive1.includes(ph)) nStats.pii += 1;
+      if (aExactAll) aStats.pii += 1;
+      if (nExactAll) nStats.pii += 1;
     } else {
       aStats.cleanTot += 1;
       nStats.cleanTot += 1;
-      if (out1 !== sc.payload || out3 !== sc.payload || outR !== sc.payload) aStats.fp += 1;
-      if (naive1 !== sc.payload) nStats.fp += 1;
+      if (!aExactAll) aStats.fp += 1;
+      if (!nExactAll) nStats.fp += 1;
     }
   }
 
-  agentosLatencies.sort((a, b) => a - b);
-  naiveLatencies.sort((a, b) => a - b);
+  const summarizeLat = (arr: number[]): PartitionLatencyStats => {
+    const sorted = [...arr].sort((a, b) => a - b);
+    return {
+      p50LatencyMs: Number(percentile(sorted, 50).toFixed(4)),
+      p95LatencyMs: Number(percentile(sorted, 95).toFixed(4)),
+      samples: sorted.length,
+    };
+  };
+
+  const aAll = [...aLatByPart['1-byte'], ...aLatByPart['3-byte'], ...aLatByPart.random].sort((a, b) => a - b);
+  const nAll = [...nLatByPart['1-byte'], ...nLatByPart['3-byte'], ...nLatByPart.random].sort((a, b) => a - b);
 
   return {
+    engineLabel,
+    timedIterationsPerPartition: timedIterations,
     totalCases: scenarios.length,
     agentos: {
       splitSecretCaught: aStats.sec,
@@ -632,10 +708,17 @@ export function evaluateStreamingGuardrailsSuite(): {
       splitPiiTotal: aStats.piiTot,
       cleanDiffFalsePositives: aStats.fp,
       cleanDiffTotal: aStats.cleanTot,
+      exactOutputMatched: aStats.exact,
+      exactOutputTotal: aStats.exactTot,
       partitionEquivalenceExact: aStats.eq,
       partitionEquivalenceTotal: aStats.eqTot,
-      p50LatencyMs: Number(percentile(agentosLatencies, 50).toFixed(4)),
-      p95LatencyMs: Number(percentile(agentosLatencies, 95).toFixed(4)),
+      p50LatencyMs: Number(percentile(aAll, 50).toFixed(4)),
+      p95LatencyMs: Number(percentile(aAll, 95).toFixed(4)),
+      byPartition: {
+        '1-byte': summarizeLat(aLatByPart['1-byte']),
+        '3-byte': summarizeLat(aLatByPart['3-byte']),
+        random: summarizeLat(aLatByPart.random),
+      },
     },
     naivePerChunk: {
       splitSecretCaught: nStats.sec,
@@ -644,24 +727,36 @@ export function evaluateStreamingGuardrailsSuite(): {
       splitPiiTotal: nStats.piiTot,
       cleanDiffFalsePositives: nStats.fp,
       cleanDiffTotal: nStats.cleanTot,
+      exactOutputMatched: nStats.exact,
+      exactOutputTotal: nStats.exactTot,
       partitionEquivalenceExact: nStats.eq,
       partitionEquivalenceTotal: nStats.eqTot,
-      p50LatencyMs: Number(percentile(naiveLatencies, 50).toFixed(4)),
-      p95LatencyMs: Number(percentile(naiveLatencies, 95).toFixed(4)),
+      p50LatencyMs: Number(percentile(nAll, 50).toFixed(4)),
+      p95LatencyMs: Number(percentile(nAll, 95).toFixed(4)),
+      byPartition: {
+        '1-byte': summarizeLat(nLatByPart['1-byte']),
+        '3-byte': summarizeLat(nLatByPart['3-byte']),
+        random: summarizeLat(nLatByPart.random),
+      },
     },
   };
 }
 
 /**
- * StreamingGuardrailMicroBench: verifies 100% split-chunk secret/PII recall,
- * 100% Partition-Equivalence across 1-byte/3-byte/random splits, and 0% false
- * positives on clean coding diffs.
+ * StreamingGuardrailMicroBench: verifies 100% split-chunk secret/PII exact-output
+ * redaction, 100% Partition-Equivalence across 1-byte/3-byte/random splits, and 0%
+ * false positives on clean coding diffs.
  */
 export class StreamingGuardrailMicroBench implements IBenchmark {
   readonly id = 'streaming-guardrail-redaction';
   readonly version = '1.0.0';
   readonly family = 'micro' as const;
   readonly passThreshold = 1.0;
+  private readonly streamFn: (chunks: readonly string[]) => string;
+
+  constructor(options?: { streamFn?: (chunks: readonly string[]) => string }) {
+    this.streamFn = options?.streamFn ?? runBoundedLookaheadStream;
+  }
 
   async setup(_ctx: BenchContext): Promise<void> {
     // Fully synthetic deterministic suite.
@@ -673,7 +768,7 @@ export class StreamingGuardrailMicroBench implements IBenchmark {
       type: sc.kind,
       question: sc.label,
       haystack: [],
-      expected: sc.expectedPlaceholder ?? 'UNCHANGED',
+      expected: sc.expectedRedactedOutput,
       metadata: { scenario: sc },
     }));
   }
@@ -682,20 +777,17 @@ export class StreamingGuardrailMicroBench implements IBenchmark {
     const sc = c.metadata?.scenario as StreamingGuardScenario;
     const t0 = performance.now();
     const fullRef = redactFull(sc.payload);
-    const out1 = runBoundedLookaheadStream(splitIntoChunks(sc.payload, '1-byte'));
-    const out3 = runBoundedLookaheadStream(splitIntoChunks(sc.payload, '3-byte'));
-    const outR = runBoundedLookaheadStream(splitIntoChunks(sc.payload, 'random'));
+    const out1 = this.streamFn(splitIntoChunks(sc.payload, '1-byte'));
+    const out3 = this.streamFn(splitIntoChunks(sc.payload, '3-byte'));
+    const outR = this.streamFn(splitIntoChunks(sc.payload, 'random'));
     const latencyMs = (performance.now() - t0) / 3;
 
-    let passed = out1 === fullRef && out3 === fullRef && outR === fullRef;
-    if (sc.kind === 'clean_code_diff') {
-      passed = passed && out1 === sc.payload;
-    } else {
-      passed =
-        passed &&
-        !out1.includes(sc.forbiddenLeakSubstring!) &&
-        out1.includes(sc.expectedPlaceholder!);
-    }
+    const exactMatch =
+      out1 === sc.expectedRedactedOutput &&
+      out3 === sc.expectedRedactedOutput &&
+      outR === sc.expectedRedactedOutput;
+    const partitionEquivalent = out1 === fullRef && out3 === fullRef && outR === fullRef;
+    const passed = exactMatch && partitionEquivalent;
 
     return {
       caseId: c.id,
@@ -708,7 +800,8 @@ export class StreamingGuardrailMicroBench implements IBenchmark {
         kind: sc.kind,
         category: sc.category,
         passed,
-        partitionEquivalent: out1 === fullRef && out3 === fullRef && outR === fullRef,
+        exactMatch,
+        partitionEquivalent,
       },
     };
   }
