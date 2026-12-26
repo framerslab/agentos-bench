@@ -36,6 +36,7 @@ import {
   ScalingProfile,
   SignalAblation,
   SpreadingActivationPrecision,
+  StreamingGuardrailMicroBench,
   WorkingMemoryCapacity,
   CachedEmbedder,
   createOpenAIEmbedderFromEnv,
@@ -302,6 +303,12 @@ const BENCHMARKS: BenchEntry[] = [
     family: 'micro',
     description: 'Prove each of the 6 retrieval signals is load-bearing (NDCG delta per ablation)',
     build: () => new SignalAblation(),
+  },
+  {
+    id: 'streaming-guardrail-redaction',
+    family: 'micro',
+    description: 'Split-chunk streaming PII/secret recall (1-byte/3-byte/random) and coding-diff false-positive immunity',
+    build: () => new StreamingGuardrailMicroBench(),
   },
   {
     id: 'longmemeval-s',

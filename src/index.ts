@@ -65,4 +65,16 @@ export {
 export { ConsolidationSignalPreservation } from './micro/ConsolidationSignalPreservation.js';
 export { ScalingProfile } from './micro/ScalingProfile.js';
 export { SignalAblation, ndcgAtK } from './micro/SignalAblation.js';
+export {
+  StreamingGuardrailMicroBench,
+  buildStreamingGuardScenarios,
+  evaluateStreamingGuardrailsSuite,
+  runBoundedLookaheadStream,
+  runNaivePerChunkRedaction,
+} from './micro/StreamingGuardrailMicroBench.js';
+export type {
+  StreamingArmSummary,
+  StreamingGuardCaseKind,
+  StreamingGuardScenario,
+} from './micro/StreamingGuardrailMicroBench.js';
 export { MinimalWorkingMemoryBacking } from './micro/support/MinimalWorkingMemoryBacking.js';
