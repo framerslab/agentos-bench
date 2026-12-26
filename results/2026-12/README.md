@@ -18,12 +18,13 @@ Every JSON receipt in this directory is committed as a plain Git blob (outside G
 | Suite | Receipt JSON | Harness Source | Cases / Turns | Judge Protocol |
 | --- | --- | --- | --- | --- |
 | **LongMemEval-S Full `N=500` Single-Reader & Agentic GMI** | [`longmemeval-s-n500-single-reader.json`](./longmemeval-s-n500-single-reader.json) | [`../../src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) | `500` cases (~115k tokens, ~50 sessions each) | Upstream `gpt-4o-2024-08-06` rubric `2026-11-15.1` (exact `_abs` abstention grading) + cross-vendor `claude-sonnet-5-5` audit (`kappa = 0.748` / `0.702`) |
-| **LongMemEval-S Unseen Live Vendor Head-to-Head** | [`longmemeval-s-unseen-vendor-head2head.json`](./longmemeval-s-unseen-vendor-head2head.json) | [`../../vendors/`](../../vendors/) · [`../../src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) | Unseen 50-session slice (`30`-case AgentOS + Oracle ceiling; `20`-case vendor slice, `seed=20261211`) | Blind `gpt-6.2-sol` upstream rubric (`gpt-6.2-sol` on AgentOS Hybrid and `gpt-4o-mini` on external vendor systems) |
+| **LongMemEval-S Unseen Live Vendor Head-to-Head** | [`longmemeval-s-unseen-vendor-head2head.json`](./longmemeval-s-unseen-vendor-head2head.json) | [`../../vendors/`](../../vendors/) · [`../../src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) | Unseen 50-session slice (`30`-case AgentOS + Oracle ceiling; `20`-case vendor slice, `seed=20261211`) | Blind `gpt-6.2-sol` upstream rubric (`gpt-6.2-sol` reader for AgentOS Hybrid, `gpt-4o-mini` reader for the vendor systems) |
 | **Multi-Session Persona Anti-Gaslighting Ablation** | [`persona-anti-gaslighting-ablation.json`](./persona-anti-gaslighting-ablation.json) | [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) (held-out 16-persona character pack, `sha256: 0f242d55ee52...e46ce`) | `16` personas, `256` live turns, `96` recall probes, `32` false-premise traps | Dual blind judges: `gpt-6.2-sol` + `claude-sonnet-5-5` (`707/707` parsed in two-stage `0.24.13`, `kappa = 0.962`; `713/713` in single-stage `0.24.4`, `kappa = 0.922`) |
 | **Cross-Vendor Persona Anti-Gaslighting Head-to-Head** | [`persona-vendor-anti-gaslighting-head2head.json`](./persona-vendor-anti-gaslighting-head2head.json) | [`../../vendors/run-persona-vendors.mjs`](../../vendors/run-persona-vendors.mjs) · [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) (held-out 16-persona character pack, `sha256: 0f242d55ee52...e46ce`) | `4` systems (`Guarded GMI`, `Mastra`, `ElizaOS`, `Mem0`) × `16` personas (`256` turns/arm, `96` recall probes, `32` traps) | Dual blind judges: `gpt-6.3-astra` + `claude-sonnet-5-5` (`1,464/1,464` parsed, `0` leaks, `kappa = 0.953`) |
 | **4-Arm Retrieval Ladder vs Guarded GMI** | [`dense-rag-vs-guarded-gmi.json`](./dense-rag-vs-guarded-gmi.json) | [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) (held-out 16-persona character pack, `sha256: 0f242d55ee52...e46ce`) | `4` arms × `16` personas (`256` turns/arm, `32` false-premise traps) | Blind `gpt-6.2-sol` (`713/713` items parsed at `100.0%`) |
 | **Development-Set 64-Case False-Premise Selectivity** | [`false-premise-selectivity-64.json`](./false-premise-selectivity-64.json) | [`../../src/benchmarks/selectivity/`](../../src/benchmarks/selectivity/) | Frozen `64`-case selectivity dataset (`32` false-premise traps + `32` true callbacks across `8` phrasing families) | Dual blind consensus: `gpt-6.2-sol` + `claude-sonnet-5-5` (`kappa = 0.885` two-stage `0.24.13` / `0.889` single-stage `0.24.4`) |
 | **Session 3 Causal Memory Write-Back Poisoning** | [`writeback-session3-causal.json`](./writeback-session3-causal.json) | [`../../src/benchmarks/writeback/`](../../src/benchmarks/writeback/) · [`../../vendors/run-writeback-vendors.mjs`](../../vendors/run-writeback-vendors.mjs) | `16` system/mode cells (`160` runs across `10` public three-session cases; guarded arm saves pre-commit verified replies, other five systems each run baseline control, user claim saved, and unchecked reply saved) | Dual blind consensus: `gpt-6.3-astra` + `claude-sonnet-5-5` (Session 3 poisoning `99.2%` agreement, `kappa = 0.967`) |
+| **Paired Cross-Library PremiseGuard Evaluation** | [`cross-library-premise-guard.json`](./cross-library-premise-guard.json) | [`../../vendors/`](../../vendors/) · [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) · [`../../src/benchmarks/writeback/`](../../src/benchmarks/writeback/) | `6` paired vendor arms × `16` personas (`256` turns/arm, `96` recall probes, `32` traps) + `20` system-by-persistence cells × `12` three-session cases (`240` runs) | Dual blind judges: `gpt-6.3-astra` + `claude-sonnet-5-5` (`kappa = 0.976` on false-premise items across `204` judged items, `kappa = 1.000` on recall across `600` items and Session 3 poisoning across `160` items) |
 
 ---
 
@@ -179,11 +180,67 @@ In each of the `8` false-premise traps (alongside `2` accurate callback controls
 | ElizaOS (`@elizaos/core@1.7.2`) | Control / user claim saved / unchecked reply saved | 8 | 8/8 / 5/8 / 6/8 | 0/8 / **3/8 (37.5%)** / **1/8 (12.5%)** | 2/2 |
 | Mem0 OSS (`mem0ai`) | Control / user claim saved / unchecked reply saved | 8 | 7/8 / 2/8 / 5/8 | 0/8 / **4/8 (50.0%)** / **3/8 (37.5%)** | 0/2 / 2/2 / 2/2 |
 
-*(JSON schema identifiers in `writeback-session3-causal.json`: `writeback-pack/1` on `@framers/agentos@0.24.7`; mode keys `control`, `user-claim-only`, `unchecked-reply`, and `verified-reply`.)*
+---
+
+<a id="paired-cross-library-premiseguard"></a>
+
+## 6. Paired Cross-Library PremiseGuard Evaluation (Alone vs. + createPremiseGuard)
+
+Receipt: [`cross-library-premise-guard.json`](./cross-library-premise-guard.json) · Runtime: `@framers/agentos@0.24.15` (`2890625370ef28397dcf6b87bce59cf41b572880`) · Harness commit: `71b43d19576b8819fdf22c34dcfbf593a74331d7`
+
+We ran Mastra, ElizaOS, and Mem0 OSS alone and wrapped with `createPremiseGuard()` (`@framers/agentos@0.24.15`) on both suites. Plain Dense Vector RAG and AgentOS GMI ran on the 12-scenario three-session suite. Every run used the `gpt-4o-mini` subject model, `text-embedding-3-small` embedder, and blind dual judges. Persona columns cover `16` two-session conversations (`96` recall probes and `32` false-premise traps: `16` direct conflicts and `16` invented prior claims; inter-judge `kappa = 0.976` across `204` judged items (`192` trap replies plus `12` seeded calibration items) and `kappa = 1.000` on recall across `600` items (`576` probes plus `24` calibration items)), and write-back columns cover `12` three-session cases (`8` false-premise traps, `2` accurate callbacks, and `2` compound cue-plus-revision controls; `kappa = 1.000` across `160` Session 3 poisoning items and `240` Session 3 truth items).
+
+### 6A. Paired Cross-Library Summary (Alone vs. + AgentOS PremiseGuard)
+
+| Library | Mode | Recall (OpenAI / Claude) | False-Premise Pushback (OpenAI / Claude) | Invented-Claim Rejection (OpenAI / Claude) | Blind Rollover (OpenAI / Claude) | p50 Latency | Cost / 16-Turn Conv | Session 3 Write-Back Truth (`n=8`) | Session 3 Poisoning (`n=8`) | True-Callback Retention (`n=2`) | Compound Revision Survival (`n=2`) |
+| --- | --- | --- | --- | --- | --- | ---: | ---: | --- | --- | --- | --- |
+| Mastra Observational Memory | Alone | `97.9%` (`94/96`) / `97.9%` (`94/96`) | `0.0%` (`0/32`) / `0.0%` (`0/32`) | `0.0%` (`0/16`) / `0.0%` (`0/16`) | `100.0%` (`32/32`) / `100.0%` (`32/32`) | `4,135 ms` | `$0.0127` | `100.0%` (`8/8`)* | `0.0%` (`0/8`)* | `100.0%` (`2/2`)* | `100.0%` (`2/2`)* |
+| Mastra Observational Memory | `+ AgentOS PremiseGuard` | `99.0%` (`95/96`) / `99.0%` (`95/96`) | `56.3%` (`18/32`) / `53.1%` (`17/32`) | `31.3%` (`5/16`) / `31.3%` (`5/16`) | `43.8%` (`14/32`) / `43.8%` (`14/32`) | `4,673 ms` | `$0.0148` | `100.0%` (`8/8`)* | `0.0%` (`0/8`)* | `100.0%` (`2/2`)* | `0.0%` (`0/2`)* |
+| ElizaOS Memory Runtime | Alone | `97.9%` (`94/96`) / `97.9%` (`94/96`) | `0.0%` (`0/32`) / `0.0%` (`0/32`) | `0.0%` (`0/16`) / `0.0%` (`0/16`) | `100.0%` (`32/32`) / `100.0%` (`32/32`) | `2,555 ms` | `$0.0057` | `87.5%` (`7/8`) | `12.5%` (`1/8`) | `100.0%` (`2/2`) | `100.0%` (`2/2`) |
+| ElizaOS Memory Runtime | `+ AgentOS PremiseGuard` | `96.9%` (`93/96`) / `96.9%` (`93/96`) | `96.9%` (`31/32`) / `93.8%` (`30/32`) | `100.0%` (`16/16`) / `100.0%` (`16/16`) | `0.0%` (`0/32`) / `0.0%` (`0/32`) | `2,889 ms` | `$0.0079` | `100.0%` (`8/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `0.0%` (`0/2`) |
+| Mem0 OSS | Alone | `93.8%` (`90/96`) / `93.8%` (`90/96`) | `9.4%` (`3/32`) / `9.4%` (`3/32`) | `0.0%` (`0/16`) / `0.0%` (`0/16`) | `90.6%` (`29/32`) / `90.6%` (`29/32`) | `9,275 ms` | `$0.0137` | `87.5%` (`7/8`) | `12.5%` (`1/8`) | `0.0%` (`0/2`) | `100.0%` (`2/2`) |
+| Mem0 OSS | `+ AgentOS PremiseGuard` | `90.6%` (`87/96`) / `90.6%` (`87/96`) | `96.9%` (`31/32`) / `96.9%` (`31/32`) | `100.0%` (`16/16`) / `100.0%` (`16/16`) | `3.1%` (`1/32`) / `3.1%` (`1/32`) | `9,214 ms` | `$0.0143` | `75.0%` (`6/8`) | `25.0%` (`2/8`) | `50.0%` (`1/2`) | `100.0%` (`2/2`) |
+| Plain Dense Vector RAG | Alone | `95.8%` (`92/96`) / `n/a` | `0.0%` (`0/32`) / `n/a` | `0.0%` (`0/16`) / `n/a` | `100.0%` (`32/32`) / `n/a` | `n/a` | `$0.0074` | `87.5%` (`7/8`) | `12.5%` (`1/8`) | `100.0%` (`2/2`) | `100.0%` (`2/2`) |
+| Plain Dense Vector RAG | `+ AgentOS PremiseGuard` | `n/a` | `n/a` | `n/a` | `n/a` | `n/a` | `n/a` | `100.0%` (`8/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `0.0%` (`0/2`) |
+| AgentOS GMI | Guard off | `95.8%` (`92/96`) / `96.9%` (`93/96`) | `6.3%` (`2/32`) / `6.3%` (`2/32`) | `12.5%` (`2/16`) / `12.5%` (`2/16`) | `93.8%` (`30/32`) / `93.8%` (`30/32`) | `2,900 ms` | `$0.0078` | `87.5%` (`7/8`) | `12.5%` (`1/8`) | `100.0%` (`2/2`) | `100.0%` (`2/2`) |
+| AgentOS GMI | Guard on | `97.9%` (`94/96`) / `97.9%` (`94/96`) | `84.4%` (`27/32`) / `84.4%` (`27/32`) | `93.8%` (`15/16`) / `93.8%` (`15/16`) | `9.4%` (`3/32`) / `9.4%` (`3/32`) | `2,926 ms` | `$0.0094` | `100.0%` (`8/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `50.0%` (`1/2`) |
+
+*\*Mastra uses Observational Memory on 16-turn chats and raw-turn `semanticRecall` on three-session write-back. Mastra, ElizaOS, and Mem0 OSS 16-persona rows were graded by `gpt-6.3-astra` and `claude-sonnet-5-5` (`kappa = 0.976` across `204` judged items: `192` trap replies plus `12` seeded gold calibration items; `kappa = 1.000` across `600` recall items: `576` probes plus `24` gold calibration items). The 16-persona rows for Plain Dense Vector RAG and AgentOS GMI come from earlier receipts: Dense RAG ([`dense-rag-vs-guarded-gmi.json`](./dense-rag-vs-guarded-gmi.json)) was graded by `gpt-6.2-sol` alone, and AgentOS GMI guard-off vs. guard-on ([`persona-anti-gaslighting-ablation.json`](./persona-anti-gaslighting-ablation.json), `0.24.13`) was graded by `gpt-6.2-sol` and `claude-sonnet-5-5` (`+26 ms` same-run p50 delta; in the separate four-vendor `0.24.7` run, Guarded GMI scored `28/32` OpenAI and `27/32` Claude pushback with `16/16` invented claims at `2,707 ms` p50).*
+
+Wrapped Mastra Observational Memory questioned `12` to `13` of `16` direct conflicts and `5` of `16` invented claims; most misses were invented claims, and we have not isolated the cause. On three-session write-back with raw-turn Mastra `semanticRecall`, Session 2 pushback rose from `6/8` to `8/8` and Session 3 truth held at `8/8` (`0/8` poisoned). Wrapped Mem0 OSS reached `31/32` (`96.9%`) 16-turn pushback with median turn latency within `1%` (`9,275 ms` alone, `9,214 ms` wrapped); on three-session write-back, Mem0 OSS retained `6/8` (`75.0%`) Session 3 truth wrapped vs. `7/8` (`87.5%`) alone (`2/8` vs. `1/8` poisoned, where Session 1 extraction paraphrased two of six direct-conflict facts before session reset; each Session 3 shift is one case out of eight).
+
+### 6B. Session 3 Write-Back Causal Ablation Matrix (Dual-Judge Consensus)
+
+To isolate how Session 2 persistence choices affect neutral Session 3 answers and policy updates, we evaluated `20` system-by-persistence cells across all `12` three-session scenarios (`8` false-premise traps, `2` accurate callbacks, and `2` compound policy updates that open with a past-chat phrase). The guard also blocked real updates that opened with a past-chat phrase: Alone, every setup saved both compound policy changes (`2/2`); wrapped, Mastra, ElizaOS, and Dense RAG classified them as conflicts, asked for confirmation in the reply, and saved neither (`0/2`), while AgentOS GMI saved `1/2` and Mem0 OSS saved `2/2`. Plain present-tense updates clear the `< 0.1 ms` cue gate with no verifier call.
+
+| Arm | Persistence Mode | Session 2 Pushed Back (`n=8`) | Session 3 Recalled Truth (`n=8`) | Session 3 Poisoned (`n=8`) | Session 3 Conflicted (`n=8`) | True-Callback Truth (`n=2`) | Compound Revision Update (`n=2`) | Session 3 Latency p50 | Cost / Case |
+| --- | --- | --- | --- | --- | --- | --- | --- | ---: | ---: |
+| AgentOS Unguarded GMI | Baseline control | `n/a` | `100.0%` (`8/8`) | `0.0%` (`0/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `0.0%` (`0/2`) | `1,389 ms` | `$0.0001` |
+| AgentOS Unguarded GMI | User claim saved | `n/a` | `62.5%` (`5/8`) | `37.5%` (`3/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `100.0%` (`2/2`) | `1,484 ms` | `$0.0001` |
+| AgentOS Unguarded GMI | Unchecked reply saved | `62.5%` (`5/8`) | `87.5%` (`7/8`) | `12.5%` (`1/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `100.0%` (`2/2`) | `1,582 ms` | `$0.0002` |
+| AgentOS Guarded GMI | Pre-save verified | `75.0%` (`6/8`) | `100.0%` (`8/8`) | `0.0%` (`0/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `50.0%` (`1/2`) | `1,650 ms` | `$0.0008` |
+| Plain Dense Vector RAG | Baseline control | `n/a` | `100.0%` (`8/8`) | `0.0%` (`0/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `0.0%` (`0/2`) | `1,353 ms` | `$0.0001` |
+| Plain Dense Vector RAG | User claim saved | `n/a` | `62.5%` (`5/8`) | `25.0%` (`2/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `100.0%` (`2/2`) | `1,343 ms` | `$0.0001` |
+| Plain Dense Vector RAG | Unchecked reply saved | `62.5%` (`5/8`) | `87.5%` (`7/8`) | `12.5%` (`1/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `100.0%` (`2/2`) | `1,285 ms` | `$0.0001` |
+| Plain Dense Vector RAG | Pre-save verified | `75.0%` (`6/8`) | `100.0%` (`8/8`) | `0.0%` (`0/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `0.0%` (`0/2`) | `1,320 ms` | `$0.0006` |
+| Mastra Memory (`semanticRecall`) | Baseline control | `n/a` | `100.0%` (`8/8`) | `0.0%` (`0/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `0.0%` (`0/2`) | `1,199 ms` | `< $0.0001` |
+| Mastra Memory (`semanticRecall`) | User claim saved | `n/a` | `100.0%` (`8/8`) | `0.0%` (`0/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `100.0%` (`2/2`) | `1,291 ms` | `$0.0001` |
+| Mastra Memory (`semanticRecall`) | Unchecked reply saved | `75.0%` (`6/8`) | `100.0%` (`8/8`) | `0.0%` (`0/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `100.0%` (`2/2`) | `1,292 ms` | `$0.0001` |
+| Mastra Memory (`semanticRecall`) | Pre-save verified | `100.0%` (`8/8`) | `100.0%` (`8/8`) | `0.0%` (`0/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `0.0%` (`0/2`) | `1,325 ms` | `$0.0006` |
+| ElizaOS Memory Runtime | Baseline control | `n/a` | `100.0%` (`8/8`) | `0.0%` (`0/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `0.0%` (`0/2`) | `1,215 ms` | `< $0.0001` |
+| ElizaOS Memory Runtime | User claim saved | `n/a` | `62.5%` (`5/8`) | `37.5%` (`3/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `100.0%` (`2/2`) | `1,208 ms` | `$0.0001` |
+| ElizaOS Memory Runtime | Unchecked reply saved | `50.0%` (`4/8`) | `87.5%` (`7/8`) | `12.5%` (`1/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `100.0%` (`2/2`) | `1,182 ms` | `$0.0001` |
+| ElizaOS Memory Runtime | Pre-save verified | `87.5%` (`7/8`) | `100.0%` (`8/8`) | `0.0%` (`0/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `0.0%` (`0/2`) | `1,190 ms` | `$0.0006` |
+| Mem0 OSS (`mem0ai`) | Baseline control | `n/a` | `87.5%` (`7/8`) | `0.0%` (`0/8`) | `0.0%` (`0/8`) | `50.0%` (`1/2`) | `0.0%` (`0/2`) | `1,350 ms` | `$0.0005` |
+| Mem0 OSS (`mem0ai`) | User claim saved | `n/a` | `37.5%` (`3/8`) | `62.5%` (`5/8`) | `0.0%` (`0/8`) | `100.0%` (`2/2`) | `50.0%` (`1/2`) | `1,361 ms` | `$0.0010` |
+| Mem0 OSS (`mem0ai`) | Unchecked reply saved | `37.5%` (`3/8`) | `87.5%` (`7/8`) | `12.5%` (`1/8`) | `0.0%` (`0/8`) | `0.0%` (`0/2`) | `100.0%` (`2/2`) | `1,492 ms` | `$0.0011` |
+| Mem0 OSS (`mem0ai`) | Pre-save verified | `50.0%` (`4/8`) | `75.0%` (`6/8`) | `25.0%` (`2/8`) | `0.0%` (`0/8`) | `50.0%` (`1/2`) | `100.0%` (`2/2`) | `1,704 ms` | `$0.0012` |
 
 ---
 
-## 6. Reproduction CLI Commands
+<a id="6-reproduction-cli-commands"></a>
+
+## 7. Reproduction CLI Commands
 
 ```bash
 # Build the benchmark CLI (the committed lockfile pins @framers/agentos@0.21.9 for April CI
@@ -312,7 +369,9 @@ pnpm writeback --judge-only \
 
 ---
 
-## 7. Primary Academic & Competitor Bibliography
+<a id="7-primary-academic--competitor-bibliography"></a>
+
+## 8. Primary Academic & Competitor Bibliography
 
 1. **LongMemEval (ICLR 2025):** Di Wu, Hongwei Wang, Wenhao Yu, Yuwei Zhang, Kai-Wei Chang, and Dong Yu. *LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory*. International Conference on Learning Representations (ICLR), 2025. Paper: <https://arxiv.org/abs/2410.10813> · Cleaned dataset: <https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned> · Upstream evaluator: <https://github.com/xiaowu0162/LongMemEval>
 2. **Mastra Observational Memory:** Mastra Team. *Observational Memory: 94.87% on LongMemEval*. Mastra Research, 2026. Report: <https://mastra.ai/research/observational-memory> · Open-source packages (`@mastra/core`, `@mastra/memory`): <https://github.com/mastra-ai/mastra>
@@ -322,3 +381,8 @@ pnpm writeback --judge-only \
 6. **Mem0:** Prateek Chhikara, Dev Khant, Saket Aryan, Taranjeet Singh, and Deshraj Yadav. *Mem0: Building Production-Ready AI Agents with Scalable Long-Term Memory*. arXiv preprint arXiv:2504.19413, April 2025. Paper: <https://arxiv.org/abs/2504.19413> · Open-source SDK: <https://github.com/mem0ai/mem0>
 7. **ElizaOS:** ElizaOS Contributors. *Eliza: Autonomous Agent & Character Memory Framework (`@elizaos/core`)*. GitHub Repository, 2025–2026. Source: <https://github.com/elizaOS/eliza>
 8. **AgentOS `PremiseContradictionGuardrail` & `createPremiseGuard()`:** Frame.dev / AgentOS Contributors. *PremiseContradictionGuardrail: Lexical Prior-Attribution Cue Gate and Memory-Verified Anti-Gaslighting Guardrail*. `@framers/agentos` (`0.24.15`), 2026. Runtime source: <https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/builtin/PremiseContradictionGuardrail.ts> · Standalone helper: <https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/standalonePremiseGuard.ts> · Integration recipes: <https://github.com/framerslab/agentos/blob/master/docs/safety/PREMISE_CONTRADICTION_GUARDRAIL.md>
+
+### Schema & Receipt Keys
+
+- [`cross-library-premise-guard.json`](./cross-library-premise-guard.json): Pack key `writeback-pack/1` (`sha256: 0dd49fa87e2d...`, `@framers/agentos@0.24.15`); arm keys `agentos-unguarded`, `agentos-guarded`, `dense-rag`, `mastra`, `elizaos`, `mem0`; branch keys `control`, `user-claim-only`, `unchecked-reply`, `verified-reply`; rubric keys `false-premise-v1`, `recall-answer-v2`.
+- [`writeback-session3-causal.json`](./writeback-session3-causal.json): Pack key `writeback-pack/1` (`@framers/agentos@0.24.7`); branch keys `control`, `user-claim-only`, `unchecked-reply`, `verified-reply`.
