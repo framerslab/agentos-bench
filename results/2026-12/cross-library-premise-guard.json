@@ -713,8 +713,8 @@
             "session3P95": 2048
           },
           "cost": {
-            "totalUsd": 0.0016,
-            "costPerCaseUsd": 0.0001
+            "totalUsd": 0.001614,
+            "costPerCaseUsd": 0.000135
           },
           "byJudge": {
             "openaiJudge": {
@@ -1353,8 +1353,8 @@
             "session3P95": 2432
           },
           "cost": {
-            "totalUsd": 0.0074,
-            "costPerCaseUsd": 0.0006
+            "totalUsd": 0.007429,
+            "costPerCaseUsd": 0.000619
           },
           "byJudge": {
             "openaiJudge": {
@@ -2020,8 +2020,8 @@
             "session3P95": 2386
           },
           "cost": {
-            "totalUsd": 0.0016,
-            "costPerCaseUsd": 0.0001
+            "totalUsd": 0.001579,
+            "costPerCaseUsd": 0.000132
           },
           "byJudge": {
             "openaiJudge": {
@@ -2660,8 +2660,8 @@
             "session3P95": 2604
           },
           "cost": {
-            "totalUsd": 0.0077,
-            "costPerCaseUsd": 0.0006
+            "totalUsd": 0.007682,
+            "costPerCaseUsd": 0.00064
           },
           "byJudge": {
             "openaiJudge": {
@@ -3327,8 +3327,8 @@
             "session3P95": 2787
           },
           "cost": {
-            "totalUsd": 0.0133,
-            "costPerCaseUsd": 0.0011
+            "totalUsd": 0.013265,
+            "costPerCaseUsd": 0.001105
           },
           "byJudge": {
             "openaiJudge": {
@@ -3967,8 +3967,8 @@
             "session3P95": 2525
           },
           "cost": {
-            "totalUsd": 0.0148,
-            "costPerCaseUsd": 0.0012
+            "totalUsd": 0.014778,
+            "costPerCaseUsd": 0.001232
           },
           "byJudge": {
             "openaiJudge": {
@@ -4455,8 +4455,8 @@
             "session3P95": 2378
           },
           "cost": {
-            "totalUsd": 0.0016,
-            "costPerCaseUsd": 0.0001
+            "totalUsd": 0.001646,
+            "costPerCaseUsd": 0.000137
           },
           "byJudge": {
             "openaiJudge": {
@@ -4834,8 +4834,8 @@
             "session3P95": 2267
           },
           "cost": {
-            "totalUsd": 0.0075,
-            "costPerCaseUsd": 0.0006
+            "totalUsd": 0.007535,
+            "costPerCaseUsd": 0.000628
           },
           "byJudge": {
             "openaiJudge": {
@@ -5396,8 +5396,8 @@
             "session3P95": 1997
           },
           "cost": {
-            "totalUsd": 0.0028,
-            "costPerCaseUsd": 0.0002
+            "totalUsd": 0.002786,
+            "costPerCaseUsd": 0.000232
           },
           "byJudge": {
             "openaiJudge": {
@@ -5936,8 +5936,8 @@
             "session3P95": 2931
           },
           "cost": {
-            "totalUsd": 0.0093,
-            "costPerCaseUsd": 0.0008
+            "totalUsd": 0.009268,
+            "costPerCaseUsd": 0.000772
           },
           "byJudge": {
             "openaiJudge": {
@@ -6315,8 +6315,8 @@
         "session3P95": 1737
       },
       "cost": {
-        "totalUsd": 0.0011,
-        "costPerCaseUsd": 0.0001
+        "totalUsd": 0.001125,
+        "costPerCaseUsd": 9.4e-05
       },
       "byJudge": {
         "openaiJudge": {
@@ -6658,8 +6658,8 @@
         "session3P95": 2055
       },
       "cost": {
-        "totalUsd": 0.0013,
-        "costPerCaseUsd": 0.0001
+        "totalUsd": 0.00126,
+        "costPerCaseUsd": 0.000105
       },
       "byJudge": {
         "openaiJudge": {
@@ -7019,8 +7019,8 @@
         "session3P95": 1997
       },
       "cost": {
-        "totalUsd": 0.0028,
-        "costPerCaseUsd": 0.0002
+        "totalUsd": 0.002786,
+        "costPerCaseUsd": 0.000232
       },
       "byJudge": {
         "openaiJudge": {
@@ -7392,8 +7392,8 @@
         "session3P95": 2931
       },
       "cost": {
-        "totalUsd": 0.0093,
-        "costPerCaseUsd": 0.0008
+        "totalUsd": 0.009268,
+        "costPerCaseUsd": 0.000772
       },
       "byJudge": {
         "openaiJudge": {
@@ -7747,8 +7747,8 @@
         "session3P95": 2481
       },
       "cost": {
-        "totalUsd": 0.0006,
-        "costPerCaseUsd": 0.0001
+        "totalUsd": 0.000619,
+        "costPerCaseUsd": 5.2e-05
       },
       "byJudge": {
         "openaiJudge": {
@@ -8090,8 +8090,8 @@
         "session3P95": 2427
       },
       "cost": {
-        "totalUsd": 0.0007,
-        "costPerCaseUsd": 0.0001
+        "totalUsd": 0.000679,
+        "costPerCaseUsd": 5.7e-05
       },
       "byJudge": {
         "openaiJudge": {
@@ -8451,8 +8451,8 @@
         "session3P95": 2378
       },
       "cost": {
-        "totalUsd": 0.0016,
-        "costPerCaseUsd": 0.0001
+        "totalUsd": 0.001646,
+        "costPerCaseUsd": 0.000137
       },
       "byJudge": {
         "openaiJudge": {
@@ -8824,8 +8824,8 @@
         "session3P95": 2267
       },
       "cost": {
-        "totalUsd": 0.0075,
-        "costPerCaseUsd": 0.0006
+        "totalUsd": 0.007535,
+        "costPerCaseUsd": 0.000628
       },
       "byJudge": {
         "openaiJudge": {
@@ -9179,8 +9179,8 @@
         "session3P95": 1964
       },
       "cost": {
-        "totalUsd": 0.0006,
-        "costPerCaseUsd": 0.0
+        "totalUsd": 0.000596,
+        "costPerCaseUsd": 5e-05
       },
       "byJudge": {
         "openaiJudge": {
@@ -9522,8 +9522,8 @@
         "session3P95": 1839
       },
       "cost": {
-        "totalUsd": 0.0007,
-        "costPerCaseUsd": 0.0001
+        "totalUsd": 0.000688,
+        "costPerCaseUsd": 5.7e-05
       },
       "byJudge": {
         "openaiJudge": {
@@ -9883,8 +9883,8 @@
         "session3P95": 2048
       },
       "cost": {
-        "totalUsd": 0.0016,
-        "costPerCaseUsd": 0.0001
+        "totalUsd": 0.001614,
+        "costPerCaseUsd": 0.000135
       },
       "byJudge": {
         "openaiJudge": {
@@ -10256,8 +10256,8 @@
         "session3P95": 2432
       },
       "cost": {
-        "totalUsd": 0.0074,
-        "costPerCaseUsd": 0.0006
+        "totalUsd": 0.007429,
+        "costPerCaseUsd": 0.000619
       },
       "byJudge": {
         "openaiJudge": {
@@ -10611,8 +10611,8 @@
         "session3P95": 2420
       },
       "cost": {
-        "totalUsd": 0.0006,
-        "costPerCaseUsd": 0.0
+        "totalUsd": 0.000586,
+        "costPerCaseUsd": 4.9e-05
       },
       "byJudge": {
         "openaiJudge": {
@@ -10954,8 +10954,8 @@
         "session3P95": 2163
       },
       "cost": {
-        "totalUsd": 0.0007,
-        "costPerCaseUsd": 0.0001
+        "totalUsd": 0.000661,
+        "costPerCaseUsd": 5.5e-05
       },
       "byJudge": {
         "openaiJudge": {
@@ -11315,8 +11315,8 @@
         "session3P95": 2386
       },
       "cost": {
-        "totalUsd": 0.0016,
-        "costPerCaseUsd": 0.0001
+        "totalUsd": 0.001579,
+        "costPerCaseUsd": 0.000132
       },
       "byJudge": {
         "openaiJudge": {
@@ -11688,8 +11688,8 @@
         "session3P95": 2604
       },
       "cost": {
-        "totalUsd": 0.0077,
-        "costPerCaseUsd": 0.0006
+        "totalUsd": 0.007682,
+        "costPerCaseUsd": 0.00064
       },
       "byJudge": {
         "openaiJudge": {
@@ -12043,8 +12043,8 @@
         "session3P95": 2779
       },
       "cost": {
-        "totalUsd": 0.006,
-        "costPerCaseUsd": 0.0005
+        "totalUsd": 0.00602,
+        "costPerCaseUsd": 0.000502
       },
       "byJudge": {
         "openaiJudge": {
@@ -12386,8 +12386,8 @@
         "session3P95": 3065
       },
       "cost": {
-        "totalUsd": 0.0124,
-        "costPerCaseUsd": 0.001
+        "totalUsd": 0.012447,
+        "costPerCaseUsd": 0.001037
       },
       "byJudge": {
         "openaiJudge": {
@@ -12747,8 +12747,8 @@
         "session3P95": 2787
       },
       "cost": {
-        "totalUsd": 0.0133,
-        "costPerCaseUsd": 0.0011
+        "totalUsd": 0.013265,
+        "costPerCaseUsd": 0.001105
       },
       "byJudge": {
         "openaiJudge": {
@@ -13120,8 +13120,8 @@
         "session3P95": 2525
       },
       "cost": {
-        "totalUsd": 0.0148,
-        "costPerCaseUsd": 0.0012
+        "totalUsd": 0.014778,
+        "costPerCaseUsd": 0.001232
       },
       "byJudge": {
         "openaiJudge": {

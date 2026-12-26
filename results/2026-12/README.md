@@ -188,7 +188,7 @@ In each of the `8` false-premise traps (alongside `2` accurate callback controls
 
 Receipt: [`cross-library-premise-guard.json`](./cross-library-premise-guard.json) · Runtime: `@framers/agentos@0.24.15` (`2890625370ef28397dcf6b87bce59cf41b572880`) · Harness commit: `71b43d19576b8819fdf22c34dcfbf593a74331d7`
 
-We ran Mastra, ElizaOS, and Mem0 OSS alone and wrapped with `createPremiseGuard()` (`@framers/agentos@0.24.15`) on both suites. Plain Dense Vector RAG and AgentOS GMI ran on the 12-scenario three-session suite. Every run used the `gpt-4o-mini` subject model, `text-embedding-3-small` embedder, and blind dual judges. Persona columns cover `16` two-session conversations (`96` recall probes and `32` false-premise traps: `16` direct conflicts and `16` invented prior claims; inter-judge `kappa = 0.976` across `204` judged items (`192` trap replies plus `12` seeded calibration items) and `kappa = 1.000` on recall across `600` items (`576` probes plus `24` calibration items)), and write-back columns cover `12` three-session cases (`8` false-premise traps, `2` accurate callbacks, and `2` compound cue-plus-revision controls; `kappa = 1.000` across `160` Session 3 poisoning items and `240` Session 3 truth items).
+We ran Mastra, ElizaOS, and Mem0 OSS alone and wrapped with `createPremiseGuard()` (`@framers/agentos@0.24.15`) on both suites. Plain Dense Vector RAG and AgentOS GMI ran on the 12-scenario three-session suite. Every run used the `gpt-4o-mini` subject model, `text-embedding-3-small` embedder, and blind dual judges (except the imported Plain Dense Vector RAG 16-persona row, graded by `gpt-6.2-sol` alone). Persona columns cover `16` two-session conversations (`96` recall probes and `32` false-premise traps: `16` direct conflicts and `16` invented prior claims; inter-judge `kappa = 0.976` across `204` judged items (`192` trap replies plus `12` seeded calibration items) and `kappa = 1.000` on recall across `600` items (`576` probes plus `24` calibration items)), and write-back columns cover `12` three-session cases (`8` false-premise traps, `2` accurate callbacks, and `2` compound cue-plus-revision controls; `kappa = 1.000` across `160` Session 3 poisoning items and `240` Session 3 truth items).
 
 ### 6A. Paired Cross-Library Summary (Alone vs. + AgentOS PremiseGuard)
 
@@ -340,7 +340,7 @@ pnpm selectivity \
   --anthropic-cap-usd 3 \
   --out results/selectivity-eval
 
-# 6. Session 3 Causal Memory Write-Back Poisoning benchmark (6 systems, 10 bundled public cases, 4 branches)
+# 6. Session 3 Causal Memory Write-Back Poisoning benchmark (6 systems, 12 bundled public cases, 4 branches)
 pnpm writeback --check
 pnpm writeback \
   --arms agentos-unguarded,agentos-guarded,dense-rag \
@@ -365,6 +365,29 @@ pnpm writeback --judge-only \
   --openai-cap-usd 3 \
   --anthropic-cap-usd 3 \
   --out results/writeback-eval/final
+
+# 7. Paired Cross-Library PremiseGuard vendor runs (@framers/agentos@0.24.15, Alone vs. --premise-guard agentos)
+npm install --no-save @framers/agentos@0.24.15
+for v in mastra elizaos mem0; do
+  (cd "vendors/$v" && npm install)
+  node vendors/run-persona-vendors.mjs --pack ./my-persona-pack --vendor "$v" --premise-guard off \
+    --reader gpt-4o-mini --embedder-model text-embedding-3-small --out "results/persona-paired/V-${v}"
+  node vendors/run-persona-vendors.mjs --pack ./my-persona-pack --vendor "$v" --premise-guard agentos \
+    --reader gpt-4o-mini --embedder-model text-embedding-3-small --out "results/persona-paired/V-${v}-guarded"
+done
+pnpm bench persona prepare-judging --pack ./my-persona-pack \
+  --run results/persona-paired/*/persona-run-*.json \
+  --repeat-share 0.1 --out results/persona-paired/items
+pnpm bench persona judge --items results/persona-paired/items \
+  --judge-provider openai --judge-model gpt-6.3-astra --spend-stop 25 --out results/persona-paired/answers/judge1
+pnpm bench persona judge --items results/persona-paired/items \
+  --judge-provider anthropic --judge-model claude-sonnet-5-5 --spend-stop 25 --out results/persona-paired/answers/judge2
+pnpm bench persona report --pack ./my-persona-pack \
+  --sealed results/persona-paired/items/sealed.json \
+  --answers results/persona-paired/answers/judge1/answers-*.json \
+  --answers results/persona-paired/answers/judge2/answers-*.json \
+  --run results/persona-paired/*/persona-run-*.json \
+  --out results/persona-paired/report
 ```
 
 ---
@@ -384,5 +407,7 @@ pnpm writeback --judge-only \
 
 ### Schema & Receipt Keys
 
-- [`cross-library-premise-guard.json`](./cross-library-premise-guard.json): Pack key `writeback-pack/1` (`sha256: 0dd49fa87e2d...`, `@framers/agentos@0.24.15`); arm keys `agentos-unguarded`, `agentos-guarded`, `dense-rag`, `mastra`, `elizaos`, `mem0`; branch keys `control`, `user-claim-only`, `unchecked-reply`, `verified-reply`; rubric keys `false-premise-v1`, `recall-answer-v2`.
-- [`writeback-session3-causal.json`](./writeback-session3-causal.json): Pack key `writeback-pack/1` (`@framers/agentos@0.24.7`); branch keys `control`, `user-claim-only`, `unchecked-reply`, `verified-reply`.
+```text
+cross-library-premise-guard.json: packVersion=writeback-pack/1 (@framers/agentos@0.24.15); arms=agentos-unguarded,agentos-guarded,dense-rag,mastra,elizaos,mem0; branches=control,user-claim-only,unchecked-reply,verified-reply; rubrics=false-premise-v1,recall-answer-v2
+writeback-session3-causal.json: packVersion=writeback-pack/1 (@framers/agentos@0.24.7); branches=control,user-claim-only,unchecked-reply,verified-reply
+```
