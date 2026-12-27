@@ -64,13 +64,13 @@ export interface StreamingArmSummary {
   readonly partitionEquivalenceTotal: number;
   readonly p50LatencyMs: number;
   readonly p95LatencyMs: number;
-  /** Median and p95 characters ingested before the first non-empty output chunk is emitted on multi-KB diffs. */
+  /** Median and p95 characters ingested before the first non-empty output chunk is emitted on multi-KB diffs, or null when a custom streamFn does not expose chunk-level TTFS. */
   readonly multiKbTtfsChars: {
     readonly p50Chars: number;
     readonly p95Chars: number;
     readonly medianPayloadChars: number;
     readonly p50PercentOfPayload: number;
-  };
+  } | null;
   readonly byPartition: {
     readonly '1-byte': PartitionLatencyStats;
     readonly '3-byte': PartitionLatencyStats;
@@ -318,8 +318,15 @@ const RULES: readonly InternalRule[] = [
     re: /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,6}\.[A-Za-z]{2,16}\b/g,
     validate: (m, full, start) => {
       if (/@(?:example\.(?:com|org|net)|localhost|test\.local)$/i.test(m)) return false;
-      if (/^git@/i.test(m) && full.slice(start + m.length, start + m.length + 1) === ':') return false;
-      if (/\.(?:js|ts|tsx|mjs|cjs|json|css|map|png|jpg|jpeg|svg|webp|gif|py|go|rs)$/i.test(m)) return false;
+      const tail = full.slice(start + m.length, start + m.length + 128);
+      if (/^git@/i.test(m) && /^:[A-Za-z0-9._~-]+\/[A-Za-z0-9._~/-]+/.test(tail)) return false;
+      const prevChar = start > 0 ? full[start - 1] : '';
+      if (
+        (prevChar === '/' || /@\d+x\.(?:png|jpg|jpeg|svg|webp|gif)$/i.test(m)) &&
+        /\.(?:png|jpg|jpeg|svg|webp|gif|css|map|js|mjs|cjs|json)$/i.test(m)
+      ) {
+        return false;
+      }
       return true;
     },
   },
@@ -580,9 +587,10 @@ function deterministicBase64(seed: number, len: number): string {
 }
 
 /**
- * Build 312 deterministic, realistic non-secret engineering artifacts across 12 families
- * (26 per family). Achieving 0 false positives across N=312 clean diffs bounds the true
- * clean-diff false-positive rate below 0.96% at 95% confidence (Clopper-Pearson: 1 - 0.05^(1/312)).
+ * Build 312 deterministic, curated non-secret engineering artifacts across 12 families
+ * (26 per family). Under an i.i.d. binomial model over this artifact distribution, 0 false
+ * positives across N=312 controls yields an exact one-sided 95% Clopper-Pearson upper bound
+ * of 0.96% (1 - 0.05^(1/312)); real production false-positive rates depend on repository mix.
  */
 function buildCleanCodeDiffControls(): StreamingGuardScenario[] {
   const controls: StreamingGuardScenario[] = [];
@@ -986,35 +994,66 @@ function splitIntoChunks(text: string, mode: '1-byte' | '3-byte' | 'random'): st
 export interface StreamingSuiteOptions {
   /** Optional production stream redactor override (defaults to the GUARDS.md v1.0 reference implementation). */
   readonly streamFn?: (chunks: readonly string[]) => string;
+  /** Optional TTFS-instrumented override paired with `streamFn`; when omitted alongside `streamFn`, `multiKbTtfsChars` is reported as `null`. */
+  readonly streamWithTtfsFn?: (chunks: readonly string[]) => StreamWithTtfsResult;
   /** Label identifying which streaming implementation was measured. */
   readonly engineLabel?: string;
-  /** Number of timed iterations per scenario per partition after 1 warmup pass (default: 5). */
+  /** Number of timed iterations per scenario per partition after 1 warmup pass (default: 3). */
   readonly timedIterations?: number;
 }
 
-function clopperPearsonUpper95(falsePositives: number, total: number): number {
-  if (total <= 0) return 1;
-  if (falsePositives === 0) {
+function logFactorial(n: number): number {
+  let sum = 0;
+  for (let i = 2; i <= n; i += 1) sum += Math.log(i);
+  return sum;
+}
+
+function binomialCdf(k: number, n: number, p: number): number {
+  if (p <= 0) return 1;
+  if (p >= 1) return k >= n ? 1 : 0;
+  const logN = logFactorial(n);
+  const logP = Math.log(p);
+  const logQ = Math.log(1 - p);
+  let sum = 0;
+  for (let i = 0; i <= k; i += 1) {
+    const logComb = logN - logFactorial(i) - logFactorial(n - i);
+    sum += Math.exp(logComb + i * logP + (n - i) * logQ);
+  }
+  return sum;
+}
+
+/** Exact one-sided 95% Clopper-Pearson upper confidence bound for k successes in n trials (both k = 0 and k > 0). */
+export function clopperPearsonUpper95(falsePositives: number, total: number): number {
+  if (total <= 0 || falsePositives >= total) return 1;
+  if (falsePositives <= 0) {
     return Number((1 - Math.pow(0.05, 1 / total)).toFixed(4));
   }
-  // Normal/Wilson fallback upper 95% bound when k > 0
-  const p = falsePositives / total;
-  const z = 1.6448536269514722;
-  const denom = 1 + (z * z) / total;
-  const center = p + (z * z) / (2 * total);
-  const margin = z * Math.sqrt((p * (1 - p) + (z * z) / (4 * total)) / total);
-  return Number(Math.min(1, (center + margin) / denom).toFixed(4));
+  let lo = falsePositives / total;
+  let hi = 1;
+  for (let iter = 0; iter < 60; iter += 1) {
+    const mid = (lo + hi) / 2;
+    if (binomialCdf(falsePositives, total, mid) > 0.05) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return Number(hi.toFixed(4));
 }
 
 function measureMultiKbTtfs(
   mode: 'bounded' | 'per-chunk' | 'full-batch',
-  customStreamFn?: (chunks: readonly string[]) => string,
+  streamFnOverride?: (chunks: readonly string[]) => string,
+  streamWithTtfsOverride?: (chunks: readonly string[]) => StreamWithTtfsResult,
 ): {
   p50Chars: number;
   p95Chars: number;
   medianPayloadChars: number;
   p50PercentOfPayload: number;
-} {
+} | null {
+  if (mode === 'bounded' && streamFnOverride && !streamWithTtfsOverride) {
+    return null;
+  }
   const diffs = buildMultiKbStreamingDiffs();
   const payloadLens = diffs.map((d) => d.payload.length).sort((a, b) => a - b);
   const medianPayloadChars = Math.round(percentile(payloadLens, 50));
@@ -1038,10 +1077,8 @@ function measureMultiKbTtfs(
       }
       ttfsValues.push(firstChars);
     } else {
-      if (customStreamFn) {
-        customStreamFn(chunks);
-      }
-      const res = runBoundedLookaheadStreamWithTtfs(chunks);
+      const fn = streamWithTtfsOverride ?? runBoundedLookaheadStreamWithTtfs;
+      const res = fn(chunks);
       ttfsValues.push(res.firstEmitAtInputChars);
     }
   }
@@ -1211,7 +1248,7 @@ export function evaluateStreamingGuardrailsSuite(options: StreamingSuiteOptions 
       partitionEquivalenceTotal: aStats.eqTot,
       p50LatencyMs: Number(percentile(aAll, 50).toFixed(4)),
       p95LatencyMs: Number(percentile(aAll, 95).toFixed(4)),
-      multiKbTtfsChars: measureMultiKbTtfs('bounded', options.streamFn),
+      multiKbTtfsChars: measureMultiKbTtfs('bounded', options.streamFn, options.streamWithTtfsFn),
       byPartition: {
         '1-byte': summarizeLat(aLatByPart['1-byte']),
         '3-byte': summarizeLat(aLatByPart['3-byte']),

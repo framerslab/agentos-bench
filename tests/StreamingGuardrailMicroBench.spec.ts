@@ -9,7 +9,9 @@ import { describe, expect, it } from 'vitest';
 import {
   StreamingGuardrailMicroBench,
   buildMultiKbStreamingDiffs,
+  clopperPearsonUpper95,
   evaluateStreamingGuardrailsSuite,
+  runBoundedLookaheadStream,
   runBoundedLookaheadStreamWithTtfs,
 } from '../src/micro/StreamingGuardrailMicroBench.js';
 
@@ -31,10 +33,11 @@ describe('StreamingGuardrailMicroBench', () => {
     expect(summary.agentos.partitionEquivalenceExact).toBe(338);
     expect(summary.agentos.partitionEquivalenceTotal).toBe(338);
 
-    // Multi-KB streaming TTFS: bounded lookahead emits early (~258 chars, <20% of diff) vs 100% full-response batch buffering
-    expect(summary.agentos.multiKbTtfsChars.p50Chars).toBeLessThan(350);
-    expect(summary.agentos.multiKbTtfsChars.p50PercentOfPayload).toBeLessThan(20);
-    expect(summary.fullResponseBatch.multiKbTtfsChars.p50PercentOfPayload).toBe(100);
+    // Multi-KB streaming TTFS: bounded lookahead emits early (~259 chars, <20% of diff) vs 100% full-response batch buffering
+    expect(summary.agentos.multiKbTtfsChars).not.toBeNull();
+    expect(summary.agentos.multiKbTtfsChars!.p50Chars).toBeLessThan(350);
+    expect(summary.agentos.multiKbTtfsChars!.p50PercentOfPayload).toBeLessThan(20);
+    expect(summary.fullResponseBatch.multiKbTtfsChars!.p50PercentOfPayload).toBe(100);
     expect(summary.fullResponseBatch.splitSecretCaught).toBe(17);
     expect(summary.fullResponseBatch.cleanDiffFalsePositives).toBe(0);
 
@@ -55,6 +58,33 @@ describe('StreamingGuardrailMicroBench', () => {
       const res = runBoundedLookaheadStreamWithTtfs(chunks);
       expect(res.output).toBe(diff.expected);
     }
+  });
+
+  it('retains ccTLD emails (.rs/.py) and colon-followed git emails while keeping asset paths and SSH remotes intact, computes exact nonzero Clopper-Pearson bounds, and avoids mixing engine TTFS', () => {
+    expect(runBoundedLookaheadStream(['Contact ', 'ana@acme.rs', ' and ', 'ops@acme.py', ' today.'])).toBe(
+      'Contact [EMAIL] and [EMAIL] today.',
+    );
+    expect(runBoundedLookaheadStream(['Notify ', 'git@acme.io: ', 'please review.'])).toBe(
+      'Notify [EMAIL]: please review.',
+    );
+    expect(runBoundedLookaheadStream(['const icon = "/assets/logo@2x.png";'])).toBe(
+      'const icon = "/assets/logo@2x.png";',
+    );
+    expect(runBoundedLookaheadStream(['git remote add origin git@github.com:framerslab/agentos.git'])).toBe(
+      'git remote add origin git@github.com:framerslab/agentos.git',
+    );
+
+    // Exact one-sided 95% Clopper-Pearson upper bound for k=0 and k=1 out of n=312
+    expect(clopperPearsonUpper95(0, 312)).toBeCloseTo(0.0096, 4);
+    expect(clopperPearsonUpper95(1, 312)).toBeCloseTo(0.0151, 3);
+
+    // Custom streamFn without streamWithTtfsFn reports multiKbTtfsChars as null instead of reference-engine TTFS
+    const customSummary = evaluateStreamingGuardrailsSuite({
+      engineLabel: 'custom-override',
+      timedIterations: 1,
+      streamFn: (chunks) => chunks.join(''),
+    });
+    expect(customSummary.agentos.multiKbTtfsChars).toBeNull();
   });
 
   it('implements IBenchmark cleanly across all 338 cases', async () => {
