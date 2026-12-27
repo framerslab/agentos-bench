@@ -135,9 +135,9 @@ GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/framerslab/agentos-bench.git
 cd agentos-bench
 pnpm install
 # Required for guarded arms (the committed lockfile pins 0.21.9 for April CI regression checks):
-# Use 0.24.13 to reproduce the December LongMemEval-S, persona, and selectivity receipts,
-# or 0.24.15 for standalone createPremiseGuard() / verifyPremise():
-pnpm add -D @framers/agentos@0.24.15
+# Install 0.24.13 to reproduce the December LongMemEval-S, persona, and selectivity receipts:
+pnpm add -D @framers/agentos@0.24.13
+# (Or install @framers/agentos@0.24.15 for standalone createPremiseGuard() / verifyPremise() runs.)
 pnpm build
 ```
 
@@ -169,8 +169,8 @@ export ANTHROPIC_API_KEY=sk-ant-...
 pnpm selectivity --check
 pnpm writeback --check
 
-# Dual-judge 64-case callback selectivity evaluation on AgentOS (unguarded vs. guarded)
-pnpm selectivity --arms unguarded,guarded --openai-cap-usd 3 --anthropic-cap-usd 3 --out results/selectivity-eval
+# Dual-judge 64-case callback selectivity evaluation on AgentOS (unguarded vs. guarded; matches December receipt judge)
+pnpm selectivity --arms unguarded,guarded --judge-openai-model gpt-6.2-sol --openai-cap-usd 3 --anthropic-cap-usd 3 --out results/selectivity-eval
 
 # Dual-judge 12-scenario three-session memory write-back evaluation on AgentOS and Dense RAG
 # (see results/2026-12/README.md Section 7 for merging Mastra, ElizaOS, and Mem0 runs via vendors/run-writeback-vendors.mjs)

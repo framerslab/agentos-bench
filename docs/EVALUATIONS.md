@@ -1,6 +1,6 @@
 # Evaluations of AgentOS: what exists, what it measures, and what is not measured
 
-> **Note:** This page records benchmark milestones through 29 April 2026. For December 2026 results across `LongMemEval-S` (`87.8%`), unseen 4-library recall, and cross-library `createPremiseGuard()` testing, see the [Benchmarks Overview](https://docs.agentos.sh/benchmarks) and the [December 2026 JSON receipts](../results/2026-12/README.md).
+> **Note:** This page records historical memory-benchmark results through 29 April 2026 (alongside October and early-December 2026 persona milestones). For December 2026 results across `LongMemEval-S` (`87.8%`), unseen 4-library recall, and cross-library `createPremiseGuard()` testing, see the [Benchmarks Overview](https://docs.agentos.sh/benchmarks) and the [December 2026 JSON receipts](../results/2026-12/README.md).
 
 State on 8 Dec 2026. This page lists every public evaluation of AgentOS: what each measures, where it lives, when it last ran, its latest publishable figure, whether it runs in CI or by hand, and its known weaknesses. Every figure is quoted as first published, from the file and line linked beside it, and has a row in the [claims record](#claims-record) at the end. Anything without a run is marked **not measured**. No figure on this page is compared with another.
 
