@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "agentos-bench-receipt/2026-12.1",
+  "schemaVersion": "agentos-bench-receipt/2026-12.2",
   "benchmark": "longmemeval-s-unseen-vendor-head2head",
   "dataset": {
     "name": "LongMemEval-S (Unseen 50-session stratified slice)",
@@ -31,55 +31,38 @@
   },
   "evaluationProtocol": {
     "evaluatedAt": "2026-12",
-    "readerModel": "gpt-6.2-sol",
+    "readerModels": [
+      "gpt-4o-mini",
+      "gpt-6.2-sol"
+    ],
     "embedderModel": "text-embedding-3-small",
     "judgeModel": "gpt-6.2-sol",
+    "crossJudgeModel": "claude-sonnet-5-5",
     "judgeRubricVersion": "2026-11-15.1",
-    "isolationPolicy": "Per-case isolated store/database across all 50 haystack sessions; identical v11 dataset-agnostic reader prompt and upstream LongMemEval judge rubric across every vendor adapter.",
+    "contradictionGuardActive": false,
+    "isolationPolicy": "Per-case isolated store/database across all 50 haystack sessions; identical v11 dataset-agnostic reader prompt and upstream LongMemEval judge rubric across every adapter. Reader model is explicitly recorded on every system and slice.",
     "adapterDirectory": "vendors/"
   },
   "systems": {
-    "agentos_cognitive_memory_hybrid": {
-      "publicName": "AgentOS Cognitive Memory (hybrid recall)",
-      "sdkPackage": "@framers/agentos",
-      "unseen30CaseSlice": {
-        "passedCases": 28,
-        "totalCases": 30,
-        "accuracyPct": 93.33,
-        "accuracy": 0.9333,
-        "oracleGoldSessionCeilingPassed": 28,
-        "oracleGoldSessionCeilingTotal": 30,
-        "tiesOracleGoldSessionCeiling": true,
-        "avgLatencySeconds": 22.0,
-        "avgLatencyMs": 22000,
-        "costPerCaseUsd": 0.0125
-      },
-      "matched20CaseSlice": {
-        "readerModel": "gpt-6.2-sol",
-        "passedCases": 20,
-        "totalCases": 20,
-        "accuracyPct": 100.0,
-        "accuracy": 1.0,
-        "avgLatencySeconds": 48.9,
-        "avgLatencyMs": 48930,
-        "totalUsdExclEmbeddings": 0.23,
-        "costPerCaseUsdExclEmbeddings": 0.0115,
-        "costPerCaseUsdInclEmbeddings": 0.0135
-      },
-      "adapterPath": "src/benchmarks/longmemeval/LongMemEvalS.ts"
-    },
-    "mastra_observational_memory": {
-      "publicName": "Mastra Observational Memory",
+    "mastra_semantic_recall": {
+      "publicName": "Mastra Memory (semanticRecall (@mastra/memory))",
+      "mode": "semanticRecall (@mastra/memory)",
       "sdkVersions": {
         "@mastra/core": "1.89.0",
         "@mastra/memory": "1.44.0",
         "@mastra/libsql": "1.34.0"
       },
       "readerModel": "gpt-4o-mini",
+      "judgeModel": "gpt-6.2-sol",
       "passedCases": 19,
       "totalCases": 20,
       "accuracyPct": 95.0,
       "accuracy": 0.95,
+      "wilson95CiPct": [
+        76.4,
+        99.1
+      ],
+      "avgLatencySeconds": 72.8,
       "avgLatencyMs": 72786,
       "p50LatencyMs": 73100,
       "p95LatencyMs": 79100,
@@ -126,16 +109,56 @@
       },
       "adapterPath": "vendors/mastra/run-mastra.mjs"
     },
-    "elizaos": {
-      "publicName": "ElizaOS Memory Runtime",
-      "sdkVersions": {
-        "@elizaos/core": "1.7.2"
-      },
+    "agentos_cognitive_memory_hybrid_gpt4o_mini": {
+      "publicName": "AgentOS Cognitive Memory (hybrid recall, matched gpt-4o-mini)",
+      "mode": "hybrid recall",
+      "sdkPackage": "@framers/agentos",
       "readerModel": "gpt-4o-mini",
+      "judgeModel": "gpt-6.2-sol",
       "passedCases": 18,
       "totalCases": 20,
       "accuracyPct": 90.0,
       "accuracy": 0.9,
+      "wilson95CiPct": [
+        69.9,
+        97.2
+      ],
+      "avgLatencyMs": null,
+      "costPerCaseUsd": null,
+      "note": "20-case subset (matched20CaseIds) of the 30-case unseen gpt-4o-mini Oracle-comparison run; latency and cost were recorded across all 30 cases (28/30 = 93.33% at 22.0s mean and $0.0125/case).",
+      "unseen30CaseSlice": {
+        "readerModel": "gpt-4o-mini",
+        "judgeModel": "gpt-6.2-sol",
+        "passedCases": 28,
+        "totalCases": 30,
+        "accuracyPct": 93.33,
+        "accuracy": 0.9333,
+        "oracleGoldSessionCeilingPassed": 28,
+        "oracleGoldSessionCeilingTotal": 30,
+        "tiesOracleGoldSessionCeiling": true,
+        "avgLatencySeconds": 22.0,
+        "avgLatencyMs": 22000,
+        "costPerCaseUsd": 0.0125
+      },
+      "adapterPath": "src/benchmarks/longmemeval/LongMemEvalS.ts"
+    },
+    "elizaos": {
+      "publicName": "ElizaOS Memory Runtime",
+      "mode": "@elizaos/core memory",
+      "sdkVersions": {
+        "@elizaos/core": "1.7.2"
+      },
+      "readerModel": "gpt-4o-mini",
+      "judgeModel": "gpt-6.2-sol",
+      "passedCases": 18,
+      "totalCases": 20,
+      "accuracyPct": 90.0,
+      "accuracy": 0.9,
+      "wilson95CiPct": [
+        69.9,
+        97.2
+      ],
+      "avgLatencySeconds": 106.9,
       "avgLatencyMs": 106900,
       "p50LatencyMs": 106500,
       "p95LatencyMs": 115400,
@@ -184,12 +207,19 @@
     },
     "mem0": {
       "publicName": "Mem0 OSS Memory",
+      "mode": "mem0ai fact extraction",
       "sdkPackage": "mem0ai",
       "readerModel": "gpt-4o-mini",
+      "judgeModel": "gpt-6.2-sol",
       "passedCases": 13,
       "totalCases": 20,
       "accuracyPct": 65.0,
       "accuracy": 0.65,
+      "wilson95CiPct": [
+        43.3,
+        81.9
+      ],
+      "avgLatencySeconds": 480.0,
       "avgLatencyMs": 479969,
       "p50LatencyMs": 476091,
       "p95LatencyMs": 561530,
@@ -235,6 +265,139 @@
         }
       },
       "adapterPath": "vendors/mem0/run-mem0.mjs"
+    },
+    "agentos_cognitive_memory_hybrid": {
+      "publicName": "AgentOS Cognitive Memory (hybrid recall)",
+      "mode": "hybrid recall",
+      "sdkPackage": "@framers/agentos",
+      "readerModel": "gpt-6.2-sol",
+      "judgeModel": "gpt-6.2-sol",
+      "passedCases": 20,
+      "totalCases": 20,
+      "accuracyPct": 100.0,
+      "accuracy": 1.0,
+      "wilson95CiPct": [
+        83.9,
+        100.0
+      ],
+      "claudeCrossJudge": {
+        "judgeModel": "claude-sonnet-5-5",
+        "passedCases": 17,
+        "totalCases": 20,
+        "accuracyPct": 85.0,
+        "accuracy": 0.85
+      },
+      "avgLatencySeconds": 48.9,
+      "avgLatencyMs": 48930,
+      "totalUsdExclEmbeddings": 0.23,
+      "costPerCaseUsdExclEmbeddings": 0.0115,
+      "estimatedEmbeddingUsdPerCase": 0.002,
+      "costPerCaseUsdInclEmbeddings": 0.0135,
+      "matched20CaseSlice": {
+        "readerModel": "gpt-6.2-sol",
+        "judgeModel": "gpt-6.2-sol",
+        "passedCases": 20,
+        "totalCases": 20,
+        "accuracyPct": 100.0,
+        "accuracy": 1.0,
+        "claudeCrossJudgePassedCases": 17,
+        "claudeCrossJudgeAccuracyPct": 85.0,
+        "avgLatencySeconds": 48.9,
+        "avgLatencyMs": 48930,
+        "totalUsdExclEmbeddings": 0.23,
+        "costPerCaseUsdExclEmbeddings": 0.0115,
+        "costPerCaseUsdInclEmbeddings": 0.0135
+      },
+      "matched20CaseSliceGpt4oMini": {
+        "readerModel": "gpt-4o-mini",
+        "judgeModel": "gpt-6.2-sol",
+        "passedCases": 18,
+        "totalCases": 20,
+        "accuracyPct": 90.0,
+        "accuracy": 0.9,
+        "avgLatencyMs": null,
+        "costPerCaseUsd": null
+      },
+      "unseen30CaseSlice": {
+        "readerModel": "gpt-4o-mini",
+        "judgeModel": "gpt-6.2-sol",
+        "passedCases": 28,
+        "totalCases": 30,
+        "accuracyPct": 93.33,
+        "accuracy": 0.9333,
+        "oracleGoldSessionCeilingPassed": 28,
+        "oracleGoldSessionCeilingTotal": 30,
+        "tiesOracleGoldSessionCeiling": true,
+        "avgLatencySeconds": 22.0,
+        "avgLatencyMs": 22000,
+        "costPerCaseUsd": 0.0125
+      },
+      "adapterPath": "src/benchmarks/longmemeval/LongMemEvalS.ts"
+    },
+    "agentos_gmi_entity_graph": {
+      "publicName": "AgentOS GMI + Entity Graph",
+      "mode": "gmi cognitive memory + entity graph",
+      "sdkPackage": "@framers/agentos",
+      "readerModel": "gpt-6.2-sol",
+      "judgeModel": "gpt-6.2-sol",
+      "passedCases": 19,
+      "totalCases": 20,
+      "accuracyPct": 95.0,
+      "accuracy": 0.95,
+      "wilson95CiPct": [
+        76.4,
+        99.1
+      ],
+      "avgLatencySeconds": 156.7,
+      "avgLatencyMs": 156700,
+      "totalUsd": 0.2532,
+      "costPerCaseUsd": 0.0127,
+      "adapterPath": "src/benchmarks/longmemeval/LongMemEvalS.ts"
+    },
+    "agentos_dense_gmi": {
+      "publicName": "AgentOS Dense GMI",
+      "mode": "gmi dense recall",
+      "sdkPackage": "@framers/agentos",
+      "readerModel": "gpt-6.2-sol",
+      "judgeModel": "gpt-6.2-sol",
+      "passedCases": 18,
+      "totalCases": 20,
+      "accuracyPct": 90.0,
+      "accuracy": 0.9,
+      "wilson95CiPct": [
+        69.9,
+        97.2
+      ],
+      "avgLatencySeconds": 118.0,
+      "avgLatencyMs": 118000,
+      "totalUsd": 0.2528,
+      "costPerCaseUsd": 0.0126,
+      "adapterPath": "src/benchmarks/longmemeval/LongMemEvalS.ts"
+    },
+    "full_context_ceiling": {
+      "publicName": "Full-Context Ceiling (~115K tokens, all 50 sessions in prompt)",
+      "mode": "full-context prompt",
+      "readerModel": "gpt-6.2-sol",
+      "judgeModel": "gpt-6.2-sol",
+      "passedCases": 19,
+      "totalCases": 20,
+      "accuracyPct": 95.0,
+      "accuracy": 0.95,
+      "wilson95CiPct": [
+        76.4,
+        99.1
+      ],
+      "claudeCrossJudge": {
+        "judgeModel": "claude-sonnet-5-5",
+        "passedCases": 17,
+        "totalCases": 20,
+        "accuracyPct": 85.0,
+        "accuracy": 0.85
+      },
+      "avgLatencySeconds": 2.5,
+      "avgLatencyMs": 2500,
+      "totalUsd": 4.2107,
+      "costPerCaseUsd": 0.2105
     }
   }
 }
