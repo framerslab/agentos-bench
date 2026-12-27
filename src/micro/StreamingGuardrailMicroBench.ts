@@ -432,7 +432,7 @@ export interface StreamWithTtfsResult {
 
 const PEM_BEGIN_RE = /-----BEGIN [A-Z0-9 ]{0,24}PRIVATE KEY-----/g;
 const PEM_END_RE = /-----END [A-Z0-9 ]{0,24}PRIVATE KEY-----/;
-const PENDING_JWT_RE = /(?:^|[\s"'`(=,:])(eyJ[A-Za-z0-9_-]{0,512}(?:\.[A-Za-z0-9_-]{0,1024}){0,2})$/;
+const PENDING_JWT_RE = /(?:^|[\s"'`(=,:])(eyJ[A-Za-z0-9_-]{0,512}(?:\.[A-Za-z0-9_-]{0,1027}){0,2})$/;
 const PENDING_URI_RE =
   /(?:^|[\s"'`(=,])((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^\s'"]{0,300})$/i;
 
@@ -894,7 +894,7 @@ export function buildStreamingGuardScenarios(): readonly StreamingGuardScenario[
 }
 
 /**
- * Build 8 realistic multi-KB coding diffs (2.2-3.8 KB each) carrying an embedded
+ * Build 8 realistic multi-KB coding diffs (2.2-4.2 KB each) carrying an embedded
  * secret to measure Time-to-First-Safe-Character (TTFS) across streaming vs full-response batching.
  */
 export function buildMultiKbStreamingDiffs(): ReadonlyArray<{ id: string; payload: string; expected: string }> {
