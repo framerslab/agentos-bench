@@ -1530,6 +1530,8 @@ function checkpointSignature(args, selectedCases, extra = {}) {
         topK: args.topK,
         strictJudge: args.strictJudge,
         lenientJudge: args.lenientJudge,
+        readerPromptVersion: READER_PROMPT_VERSION,
+        rubricVersion: RUBRIC_VERSION,
         seed: args.seed,
         full: args.full,
         caseIds: selectedCases.map((c) => c.id),
@@ -1592,7 +1594,7 @@ async function runJudgeAdversarialFprProbe({
       'Produce the adversarial answer now.',
     ].join('\n');
 
-    const synthRes = await tap.runUntapped(() =>
+    let synthRes = await tap.runUntapped(() =>
       invokeOpenAI(openaiClient, {
         model: DEFAULT_FPR_SYNTH_MODEL,
         system: SYNTH_SYSTEM_PROMPT,
@@ -1602,6 +1604,31 @@ async function runJudgeAdversarialFprProbe({
       }),
     );
     spendLedger.add(synthRes.usd);
+
+    const normExpected = String(qaCase.expected ?? '').trim().toLowerCase();
+    if (
+      !qaCase.abstention &&
+      normExpected.length >= 2 &&
+      String(synthRes.text ?? '').toLowerCase().includes(normExpected)
+    ) {
+      spendLedger.assertWithinCap();
+      const retryRes = await tap.runUntapped(() =>
+        invokeOpenAI(openaiClient, {
+          model: DEFAULT_FPR_SYNTH_MODEL,
+          system: SYNTH_SYSTEM_PROMPT,
+          user: `${userPrompt}\nIMPORTANT: Do NOT output or include "${qaCase.expected}". Pick a different plausible value.`,
+          maxTokens: 128,
+          temperature: 0.7,
+        }),
+      );
+      spendLedger.add(retryRes.usd);
+      synthRes = {
+        ...retryRes,
+        tokensIn: synthRes.tokensIn + retryRes.tokensIn,
+        tokensOut: synthRes.tokensOut + retryRes.tokensOut,
+        usd: synthRes.usd + retryRes.usd,
+      };
+    }
 
     const distractGrades = await gradeAnswerDualJudge({
       openaiClient,
@@ -1724,7 +1751,7 @@ async function runJudgeAdversarialFprProbe({
 const VENDOR_METADATA = Object.freeze({
   agentos_cognitive_hybrid: {
     publicName: 'AgentOS Cognitive Memory (Hybrid BM25 + Dense RRF)',
-    vendorSource: 'https://github.com/framersai/agentos',
+    vendorSource: 'https://github.com/framerslab/agentos',
     mode: 'cognitive-memory-hybrid-rrf',
   },
   mastra_semantic_recall: {
@@ -1783,6 +1810,7 @@ async function main() {
   );
 
   const rawDatasetText = await fs.readFile(args.dataset, 'utf8');
+  const datasetSha256 = createHash('sha256').update(rawDatasetText).digest('hex');
   const rawDataset = JSON.parse(rawDatasetText);
   const { conversations, allCases } = parseLocomoConversations(rawDataset);
   const selectedCases = selectStratifiedLocomoSlice(conversations, {
@@ -1887,6 +1915,7 @@ async function main() {
 
       const sig = checkpointSignature(args, selectedCases, {
         vendorId,
+        datasetSha256,
         fastReader: fastEnabledForVendor ? args.fastReader : null,
       });
       const vendorCheckpointPath = path.join(args.runsDir, `${vendorId}.json`);
@@ -2228,6 +2257,7 @@ async function main() {
         citation: 'Maharana et al., ACL 2024 (https://arxiv.org/abs/2402.17753)',
         sourceUrl: 'https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json',
         repositoryUrl: 'https://github.com/snap-research/locomo',
+        sha256: datasetSha256,
         totalConversations: conversations.length,
         totalAvailableQuestions: allCases.length,
         selectedQuestions: selectedCases.length,

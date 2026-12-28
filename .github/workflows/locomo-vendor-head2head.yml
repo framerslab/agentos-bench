@@ -39,9 +39,9 @@ on:
         default: '8.0'
         type: string
       commit_receipt:
-        description: 'Commit and push results/2026-12/locomo-vendor-head2head.json back to branch'
+        description: 'Commit and push results/2026-12/locomo-vendor-head2head.json to a receipt branch'
         required: false
-        default: true
+        default: false
         type: boolean
 
 concurrency:
@@ -160,11 +160,16 @@ jobs:
         if: ${{ inputs.commit_receipt }}
         env:
           TARGET_BRANCH: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
           if [ ! -s results/2026-12/locomo-vendor-head2head.json ]; then
             echo "Receipt file missing or empty; skipping commit."
             exit 1
+          fi
+          PUSH_BRANCH="${TARGET_BRANCH}"
+          if [ "${PUSH_BRANCH}" = "master" ]; then
+            PUSH_BRANCH="bench/locomo-receipt-${RUN_ID}"
           fi
           git config user.name "${GITHUB_ACTOR}"
           git config user.email "${GITHUB_ACTOR_ID}+${GITHUB_ACTOR}@users.noreply.github.com"
@@ -174,5 +179,4 @@ jobs:
             exit 0
           fi
           git commit -m "bench(locomo): record 4-vendor head-to-head receipt"
-          git pull --rebase origin "${TARGET_BRANCH}"
-          git push origin HEAD:"${TARGET_BRANCH}"
+          git push origin HEAD:"${PUSH_BRANCH}"
