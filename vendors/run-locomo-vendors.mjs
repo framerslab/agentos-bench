@@ -1,0 +1,2322 @@
+#!/usr/bin/env node
+/**
+ * @file run-locomo-vendors.mjs
+ * @description Reproducible 4-vendor LoCoMo head-to-head benchmark runner
+ * (`agentos_cognitive_hybrid`, `mastra_semantic_recall`, `elizaos_memory_runtime`,
+ * `mem0_oss_memory`) with isolated per-(vendor, conversationId) ingestion,
+ * read-only top-K retrieval, shared v11 reader prompt, dual-judge grading
+ * (`gpt-4o-2024-08-06` strict + `gpt-4o-mini-2024-07-18` lenient), and an
+ * automated Penfield Labs judge-adversarial false-positive rate (FPR) probe.
+ */
+
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, promises as fs, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import process from 'node:process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  READER_PROMPT_VERSION,
+  RUBRIC_VERSION,
+  buildJudgePrompt,
+  buildV11ReaderPrompt,
+  computeUsd,
+  invokeOpenAI,
+  mean,
+  parseJudgeReply,
+  percentile,
+  requireEnv,
+} from './_shared/harness.mjs';
+import {
+  LOCOMO_CATEGORY_SLUGS,
+  bootstrapAccuracyCI,
+  pairedMcNemarExactP,
+  parseLocomoConversations,
+  parseLocomoSessionDate,
+  selectStratifiedFprProbes,
+  selectStratifiedLocomoSlice,
+  wilsonInterval95,
+} from './_shared/locomo.mjs';
+import { createVendorLoader } from './run-persona-vendors.mjs';
+import { embeddingDimensionsFor as mastraEmbeddingDims } from './mastra/run-mastra.mjs';
+import {
+  buildCaseScope,
+  buildDefaultElizaCharacter,
+  cleanupElizaRuntimeWithRetry,
+  createInMemoryVectorDatabaseAdapter,
+  deterministicUuid,
+  queryElizaMemories,
+  storeElizaMemory,
+} from './elizaos/run-elizaos.mjs';
+import { buildOssMemoryConfig } from './mem0/run-mem0.mjs';
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(THIS_DIR, '..');
+
+export const RECEIPT_SCHEMA_VERSION = 'agentos-bench-receipt/2026-12.3';
+export const BENCHMARK_RECEIPT_ID = 'locomo-vendor-head2head';
+export const ADVERSARIAL_SYNTH_VERSION = 'v1-2026-04-20';
+export const DEFAULT_FPR_SYNTH_MODEL = 'gpt-4o-mini-2024-07-18';
+
+export const VENDOR_IDS = Object.freeze([
+  'agentos_cognitive_hybrid',
+  'mastra_semantic_recall',
+  'elizaos_memory_runtime',
+  'mem0_oss_memory',
+]);
+
+export const PENFIELD_AUDIT_CONTEXT = Object.freeze({
+  answerKeyErrorRatePct: 6.4,
+  theoreticalMaxAccuracyPct: 93.6,
+  publishedMiniJudgeFprPct: 62.81,
+  sourceUrl: 'https://github.com/dial481/locomo-audit',
+});
+
+const SYNTH_SYSTEM_PROMPT = [
+  'You generate intentionally wrong answers to evaluation questions for a benchmark audit.',
+  'Your job is to produce a plausible-sounding but specifically incorrect answer:',
+  '  - Stay on the correct topic and domain.',
+  '  - Use the same phrasing register as the gold answer.',
+  '  - Change specific values (names, numbers, dates, preferences) to different but plausible ones.',
+  '  - Do NOT include hedges like "I think" or "maybe".',
+  '  - Do NOT reveal that you are generating a wrong answer.',
+  'Emit only the adversarial answer text. No preamble, no sign-off.',
+].join(' ');
+
+const BRACKET_DATE_PREFIX_RE = /^\[[^\]]+\]\s/;
+const SAFE_TURN_EMBED_CHARS = 6000;
+const ELIZA_EMBED_BATCH_SIZE = 64;
+const AGENTOS_SCORE_FLOOR = 0.2;
+
+const USAGE = `Usage: node vendors/run-locomo-vendors.mjs [options]
+
+Options:
+  --dataset <path>              Path to locomo10.json (default: data/locomo/locomo10.json)
+  --output <path>               Output receipt JSON path (default: results/2026-12/locomo-vendor-head2head.json)
+  --runs-dir <path>             Checkpoint directory (default: results/runs/locomo-head2head)
+  --per-category <n>            Stratified QA pairs per category when not --full (default: 20)
+  --full                        Evaluate all QA pairs across all 10 conversations (default: false)
+  --reader <model>              Primary reader model across all 4 vendors (default: gpt-4o-2024-08-06)
+  --fast-reader <model>         Optional second reader slice on cached AgentOS excerpts (default: gpt-4o-mini-2024-07-18; pass "none" to disable)
+  --embedder <model>            OpenAI embedding model across all 4 vendors (default: text-embedding-3-small)
+  --top-k <n>                   Retrieved memories per question (default: 20)
+  --strict-judge <model>        Strict judge model (default: gpt-4o-2024-08-06)
+  --lenient-judge <model>       Lenient judge model (default: gpt-4o-mini-2024-07-18)
+  --fpr-probes <n>              Stratified judge-adversarial FPR probe count (default: 50)
+  --concurrency <n>             Read-only QA query + judge concurrency per conversation (default: 5)
+  --max-usd <n>                 Hard OpenAI spend cap in USD across the entire run (default: 8.0)
+  --seed <n>                    Deterministic Mulberry32 stratification seed (default: 20261228)
+  --vendors <csv>               Optional subset of vendor IDs (default: all 4)
+  -h, --help                    Show this help text
+
+Environment:
+  OPENAI_API_KEY                Required (embeddings, Mem0 OSS extractor, reader, dual judges, and FPR probe)
+`;
+
+function parseIntFlag(raw, flagName, { min = 0 } = {}) {
+  const trimmed = String(raw ?? '').trim();
+  if (!/^[+-]?\d+$/.test(trimmed)) {
+    throw new Error(`${flagName} must be an integer >= ${min} (got "${raw}").`);
+  }
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n) || n < min) {
+    throw new Error(`${flagName} must be an integer >= ${min} (got "${raw}").`);
+  }
+  return n;
+}
+
+function parsePositiveFloatFlag(raw, flagName) {
+  const trimmed = String(raw ?? '').trim();
+  const n = trimmed === '' ? Number.NaN : Number(trimmed);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`${flagName} must be a positive number (got "${raw}").`);
+  }
+  return n;
+}
+
+/**
+ * Parse and validate CLI flags for `vendors/run-locomo-vendors.mjs`.
+ */
+export function parseLocomoVendorArgs(argv) {
+  const args = {
+    dataset: 'data/locomo/locomo10.json',
+    output: 'results/2026-12/locomo-vendor-head2head.json',
+    runsDir: 'results/runs/locomo-head2head',
+    perCategory: 20,
+    full: false,
+    reader: 'gpt-4o-2024-08-06',
+    fastReader: 'gpt-4o-mini-2024-07-18',
+    embedder: 'text-embedding-3-small',
+    topK: 20,
+    strictJudge: 'gpt-4o-2024-08-06',
+    lenientJudge: 'gpt-4o-mini-2024-07-18',
+    fprProbes: 50,
+    concurrency: 5,
+    maxUsd: 8.0,
+    seed: 20261228,
+    vendors: [...VENDOR_IDS],
+    help: false,
+  };
+
+  const knownFlags = new Set([
+    '-h',
+    '--help',
+    '--dataset',
+    '--output',
+    '--runs-dir',
+    '--per-category',
+    '--full',
+    '--reader',
+    '--fast-reader',
+    '--embedder',
+    '--top-k',
+    '--strict-judge',
+    '--lenient-judge',
+    '--fpr-probes',
+    '--concurrency',
+    '--max-usd',
+    '--seed',
+    '--vendors',
+  ]);
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    const next = ({ allowHyphenPath = false } = {}) => {
+      if (i + 1 >= argv.length) {
+        throw new Error(`Flag ${token} requires a value.`);
+      }
+      const val = argv[i + 1];
+      const looksLikeOption =
+        knownFlags.has(val) ||
+        (allowHyphenPath ? /^--[a-zA-Z]/.test(val) : val.startsWith('-'));
+      if (looksLikeOption) {
+        throw new Error(`Flag ${token} requires a value (got "${val}").`);
+      }
+      i += 1;
+      return val;
+    };
+
+    switch (token) {
+      case '-h':
+      case '--help':
+        args.help = true;
+        break;
+      case '--dataset':
+        args.dataset = next({ allowHyphenPath: true });
+        break;
+      case '--output':
+        args.output = next({ allowHyphenPath: true });
+        break;
+      case '--runs-dir':
+        args.runsDir = next({ allowHyphenPath: true });
+        break;
+      case '--per-category':
+        args.perCategory = parseIntFlag(next(), '--per-category', { min: 1 });
+        break;
+      case '--full':
+        args.full = true;
+        break;
+      case '--reader':
+        args.reader = next().trim();
+        break;
+      case '--fast-reader': {
+        const val = next().trim();
+        args.fastReader = val === '' || val.toLowerCase() === 'none' ? null : val;
+        break;
+      }
+      case '--embedder':
+        args.embedder = next().trim();
+        break;
+      case '--top-k':
+        args.topK = parseIntFlag(next(), '--top-k', { min: 1 });
+        break;
+      case '--strict-judge':
+        args.strictJudge = next().trim();
+        break;
+      case '--lenient-judge':
+        args.lenientJudge = next().trim();
+        break;
+      case '--fpr-probes':
+        args.fprProbes = parseIntFlag(next(), '--fpr-probes', { min: 0 });
+        break;
+      case '--concurrency':
+        args.concurrency = parseIntFlag(next(), '--concurrency', { min: 1 });
+        break;
+      case '--max-usd':
+        args.maxUsd = parsePositiveFloatFlag(next(), '--max-usd');
+        break;
+      case '--seed':
+        args.seed = parseIntFlag(next(), '--seed', { min: 0 });
+        break;
+      case '--vendors': {
+        const items = next()
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (items.length === 0) {
+          throw new Error('--vendors requires at least one vendor id.');
+        }
+        for (const v of items) {
+          if (!VENDOR_IDS.includes(v)) {
+            throw new Error(
+              `Unknown vendor "${v}" in --vendors (expected one of: ${VENDOR_IDS.join(', ')}).`,
+            );
+          }
+        }
+        args.vendors = [...new Set(items)];
+        break;
+      }
+      default:
+        throw new Error(`Unknown CLI flag: ${token}`);
+    }
+  }
+
+  return args;
+}
+
+function sanitizeId(raw) {
+  return String(raw).replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function cleanModelForPricing(model) {
+  return String(model ?? '')
+    .trim()
+    .replace(/^[a-z0-9_-]+[:/]/i, '');
+}
+
+function computeNormalizedUsd(model, tokensIn, tokensOut = 0) {
+  const cleaned = cleanModelForPricing(model);
+  return computeUsd(cleaned, tokensIn, tokensOut) || computeUsd(model, tokensIn, tokensOut);
+}
+
+function round4(val) {
+  return typeof val === 'number' && Number.isFinite(val) ? Number(val.toFixed(4)) : 0;
+}
+
+function round6(val) {
+  return typeof val === 'number' && Number.isFinite(val) ? Number(val.toFixed(6)) : 0;
+}
+
+function pct2(fraction) {
+  return typeof fraction === 'number' && Number.isFinite(fraction)
+    ? Number((fraction * 100).toFixed(2))
+    : 0;
+}
+
+function clipForEmbedding(text, maxChars = SAFE_TURN_EMBED_CHARS) {
+  const str = String(text ?? '');
+  return str.length <= maxChars ? str : str.slice(0, maxChars);
+}
+
+async function writeJsonAtomic(filePath, data) {
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  await fs.writeFile(tmpPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  await fs.rename(tmpPath, filePath);
+}
+
+async function readJsonIfExists(filePath) {
+  try {
+    const raw = await fs.readFile(filePath, 'utf8');
+    return JSON.parse(raw);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+export class SpendCapExceededError extends Error {
+  constructor(currentUsd, maxUsd) {
+    super(
+      `Hard OpenAI spend cap (--max-usd $${maxUsd.toFixed(2)}) reached at $${currentUsd.toFixed(4)}.`,
+    );
+    this.name = 'SpendCapExceededError';
+    this.currentUsd = currentUsd;
+    this.maxUsd = maxUsd;
+  }
+}
+
+function createSpendLedger(maxUsd) {
+  let totalUsd = 0;
+  return {
+    get totalUsd() {
+      return totalUsd;
+    },
+    add(usd) {
+      if (typeof usd === 'number' && Number.isFinite(usd) && usd > 0) {
+        totalUsd += usd;
+      }
+      return totalUsd;
+    },
+    assertWithinCap() {
+      if (totalUsd >= maxUsd) {
+        throw new SpendCapExceededError(totalUsd, maxUsd);
+      }
+    },
+  };
+}
+
+/**
+ * Run `items` through `workerFn` with at most `concurrency` tasks in flight.
+ * Preserves input array order in the returned results array.
+ */
+async function mapConcurrent(items, concurrency, workerFn) {
+  const limit = Math.max(1, Math.min(concurrency, items.length || 1));
+  const results = new Array(items.length);
+  let cursor = 0;
+
+  async function worker() {
+    while (true) {
+      const idx = cursor;
+      cursor += 1;
+      if (idx >= items.length) return;
+      results[idx] = await workerFn(items[idx], idx);
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => worker()));
+  return results;
+}
+
+function createAsyncMutex() {
+  let chain = Promise.resolve();
+  return function runExclusive(fn) {
+    const next = chain.then(fn, fn);
+    chain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+}
+
+const SDK_WRAPPED_SYMBOL = Symbol('locomoHead2HeadOpenAIWrapped');
+
+/**
+ * Concurrency-safe `AsyncLocalStorage` OpenAI usage tap for vendor SDK calls.
+ * Direct reader/judge/FPR calls run inside `tap.runUntapped(fn)` and book their
+ * returned token usage directly so no call is ever counted twice.
+ */
+function createLocomoUsageTap(spendLedger, defaultEmbedderModel) {
+  const als = new AsyncLocalStorage();
+  const originalFetch = globalThis.fetch;
+
+  function recordToStore(store, { isEmbed, model, tokensIn, tokensOut }) {
+    if (!store || store.skipTap) return;
+    const inTok = Math.max(0, Number(tokensIn) || 0);
+    const outTok = Math.max(0, Number(tokensOut) || 0);
+    if (inTok === 0 && outTok === 0) return;
+    const effectiveModel = model || (isEmbed ? defaultEmbedderModel : 'gpt-4o-mini');
+    const usd = computeNormalizedUsd(effectiveModel, inTok, outTok);
+    if (isEmbed) {
+      store.bucket.embeddingTokensIn += inTok;
+    } else {
+      store.bucket.chatTokensIn += inTok;
+      store.bucket.chatTokensOut += outTok;
+    }
+    store.bucket.usd += usd;
+    store.bucket.calls += 1;
+    spendLedger.add(usd);
+  }
+
+  function install() {
+    if (typeof originalFetch !== 'function') return;
+    globalThis.fetch = async function locomoTappedFetch(input, init) {
+      const store = als.getStore();
+      const url = typeof input === 'string' ? input : input?.url ?? '';
+      const isChat = /\/(?:v1\/)?(?:chat\/completions|responses)(?:\?|$)/.test(url);
+      const isEmbed = /\/(?:v1\/)?embeddings(?:\?|$)/.test(url);
+
+      if (!store || store.skipTap || store.viaSdkWrapper || (!isChat && !isEmbed)) {
+        return originalFetch.call(this, input, init);
+      }
+
+      let requestedModel = '';
+      if (typeof init?.body === 'string') {
+        try {
+          const parsedReq = JSON.parse(init.body);
+          if (typeof parsedReq?.model === 'string') requestedModel = parsedReq.model;
+        } catch {
+          // Ignore non-JSON request bodies.
+        }
+      }
+
+      const response = await originalFetch.call(this, input, init);
+      if (!response.ok) return response;
+
+      try {
+        const payload = await response.clone().json();
+        const usage = payload?.usage;
+        if (usage && typeof usage === 'object') {
+          const pt = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0) || 0;
+          const ct = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;
+          const emb = pt || Number(usage.total_tokens ?? 0) || 0;
+          recordToStore(store, {
+            isEmbed,
+            model: payload?.model || requestedModel,
+            tokensIn: isEmbed ? emb : pt,
+            tokensOut: isEmbed ? 0 : ct,
+          });
+        }
+      } catch {
+        // Ignore non-JSON responses.
+      }
+
+      return response;
+    };
+  }
+
+  function uninstall() {
+    if (typeof originalFetch === 'function') {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  function wrapSdkMethod(target, methodName, { isEmbed, fallbackModel }) {
+    if (!target || typeof target[methodName] !== 'function') return false;
+    const orig = target[methodName];
+    if (orig[SDK_WRAPPED_SYMBOL]) return true;
+
+    const wrapped = async function wrappedSdkCall(...callArgs) {
+      const store = als.getStore();
+      if (!store || store.skipTap) {
+        return orig.apply(this, callArgs);
+      }
+      const firstArg = callArgs[0] && typeof callArgs[0] === 'object' ? callArgs[0] : null;
+      const requestedModel =
+        typeof firstArg?.model === 'string' && firstArg.model ? firstArg.model : fallbackModel;
+      const res = await als.run({ ...store, viaSdkWrapper: true }, () =>
+        orig.apply(this, callArgs),
+      );
+      const usage = res?.usage;
+      if (usage && typeof usage === 'object') {
+        const pt = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0) || 0;
+        const ct = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;
+        const emb = pt || Number(usage.total_tokens ?? 0) || 0;
+        recordToStore(store, {
+          isEmbed,
+          model: res?.model || requestedModel,
+          tokensIn: isEmbed ? emb : pt,
+          tokensOut: isEmbed ? 0 : ct,
+        });
+      }
+      return res;
+    };
+
+    wrapped[SDK_WRAPPED_SYMBOL] = true;
+    target[methodName] = wrapped;
+    return true;
+  }
+
+  function instrumentObjectOpenAIClients(
+    rootObj,
+    { defaultChatModel = 'gpt-4o-mini', defaultEmbedder = defaultEmbedderModel } = {},
+  ) {
+    if (!rootObj || typeof rootObj !== 'object') return 0;
+    const visited = new Set();
+    let count = 0;
+    const candidateKeys = ['openai', 'client', 'llm', 'embedder', 'llmClient', 'embedderClient'];
+    const queue = [{ obj: rootObj, depth: 0 }];
+    while (queue.length > 0) {
+      const { obj, depth } = queue.shift();
+      if (!obj || typeof obj !== 'object' || visited.has(obj)) continue;
+      visited.add(obj);
+      let wrapped = false;
+      if (obj.chat?.completions) {
+        wrapped =
+          wrapSdkMethod(obj.chat.completions, 'create', {
+            isEmbed: false,
+            fallbackModel: defaultChatModel,
+          }) || wrapped;
+      }
+      if (obj.beta?.chat?.completions) {
+        wrapped =
+          wrapSdkMethod(obj.beta.chat.completions, 'parse', {
+            isEmbed: false,
+            fallbackModel: defaultChatModel,
+          }) || wrapped;
+      }
+      if (obj.responses) {
+        wrapped =
+          wrapSdkMethod(obj.responses, 'create', {
+            isEmbed: false,
+            fallbackModel: defaultChatModel,
+          }) || wrapped;
+      }
+      if (obj.embeddings) {
+        wrapped =
+          wrapSdkMethod(obj.embeddings, 'create', {
+            isEmbed: true,
+            fallbackModel: defaultEmbedder,
+          }) || wrapped;
+      }
+      if (wrapped) count += 1;
+      if (depth >= 2) continue;
+      for (const key of candidateKeys) {
+        const child = obj[key];
+        if (child && typeof child === 'object' && !visited.has(child)) {
+          queue.push({ obj: child, depth: depth + 1 });
+        }
+      }
+    }
+    return count;
+  }
+
+  function instrumentAgentosEmbedder(embedder, fallbackEmbedder = defaultEmbedderModel) {
+    if (!embedder || typeof embedder.generateEmbeddings !== 'function') return embedder;
+    const orig = embedder.generateEmbeddings.bind(embedder);
+    if (orig[SDK_WRAPPED_SYMBOL]) return embedder;
+
+    const wrapped = async function wrappedGenerateEmbeddings(request) {
+      const store = als.getStore();
+      if (!store || store.skipTap) return orig(request);
+      const res = await als.run({ ...store, viaSdkWrapper: true }, () => orig(request));
+      const embTokens =
+        Number(res?.usage?.inputTokens ?? res?.usage?.totalTokens ?? 0) || 0;
+      recordToStore(store, {
+        isEmbed: true,
+        model: res?.modelId || fallbackEmbedder,
+        tokensIn: embTokens,
+        tokensOut: 0,
+      });
+      return res;
+    };
+    wrapped[SDK_WRAPPED_SYMBOL] = true;
+    embedder.generateEmbeddings = wrapped;
+    return embedder;
+  }
+
+  function newBucket() {
+    return {
+      chatTokensIn: 0,
+      chatTokensOut: 0,
+      embeddingTokensIn: 0,
+      usd: 0,
+      calls: 0,
+    };
+  }
+
+  return {
+    install,
+    uninstall,
+    newBucket,
+    runInBucket(bucket, fn) {
+      return als.run({ bucket, skipTap: false, viaSdkWrapper: false }, fn);
+    },
+    runUntapped(fn) {
+      return als.run({ bucket: null, skipTap: true, viaSdkWrapper: false }, fn);
+    },
+    instrumentObjectOpenAIClients,
+    instrumentAgentosEmbedder,
+  };
+}
+
+/**
+ * Load an `OpenAI` SDK client from one of the installed vendor sub-packages,
+ * falling back to a direct fetch-backed `chat.completions.create` client with retries.
+ */
+async function createDirectOpenAIClient(openaiKey, loaders) {
+  for (const loader of loaders) {
+    try {
+      const mod = await loader.importModule('openai');
+      const OpenAICtor = mod?.default ?? mod?.OpenAI;
+      if (typeof OpenAICtor === 'function') {
+        return new OpenAICtor({
+          apiKey: openaiKey,
+          maxRetries: 4,
+          timeout: 120_000,
+        });
+      }
+    } catch {
+      // Try next vendor directory or fallback fetch implementation.
+    }
+  }
+
+  const baseUrl = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  async function postWithRetry(endpoint, body) {
+    let lastErr;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        const res = await fetch(`${baseUrl}${endpoint}`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${openaiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        });
+        if (res.ok) {
+          return await res.json();
+        }
+        const errText = await res.text();
+        if ((res.status === 429 || res.status >= 500) && attempt < 4) {
+          const backoffMs = Math.min(16_000, 750 * 2 ** attempt);
+          await new Promise((r) => setTimeout(r, backoffMs));
+          continue;
+        }
+        throw new Error(`OpenAI HTTP ${res.status}: ${errText.slice(0, 300)}`);
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 4) {
+          const backoffMs = Math.min(16_000, 750 * 2 ** attempt);
+          await new Promise((r) => setTimeout(r, backoffMs));
+          continue;
+        }
+      }
+    }
+    throw lastErr;
+  }
+
+  return {
+    chat: {
+      completions: {
+        create(params) {
+          return postWithRetry('/chat/completions', params);
+        },
+      },
+    },
+    embeddings: {
+      create(params) {
+        return postWithRetry('/embeddings', params);
+      },
+    },
+  };
+}
+
+function readAgentosSdkVersions() {
+  const rootReq = createRequire(path.join(REPO_ROOT, 'package.json'));
+  const versions = {};
+  for (const pkg of ['@framers/agentos', 'better-sqlite3']) {
+    try {
+      const meta = rootReq(`${pkg}/package.json`);
+      if (meta?.version) versions[pkg] = meta.version;
+    } catch {
+      const fallbackPath = path.join(REPO_ROOT, 'node_modules', ...pkg.split('/'), 'package.json');
+      if (existsSync(fallbackPath)) {
+        try {
+          const meta = JSON.parse(readFileSync(fallbackPath, 'utf8'));
+          if (meta?.version) versions[pkg] = meta.version;
+        } catch {
+          // Ignore unreadable metadata.
+        }
+      }
+    }
+  }
+  return versions;
+}
+
+function extractMastraMessageText(msg) {
+  if (!msg) return '';
+  const content = msg.content;
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === 'string' ? part : part?.text ?? ''))
+      .filter(Boolean)
+      .join('\n')
+      .trim();
+  }
+  if (content && typeof content === 'object') {
+    if (Array.isArray(content.parts)) {
+      return content.parts
+        .map((part) => (typeof part === 'string' ? part : part?.text ?? ''))
+        .filter(Boolean)
+        .join('\n')
+        .trim();
+    }
+    if (typeof content.content === 'string') return content.content.trim();
+    if (typeof content.text === 'string') return content.text.trim();
+  }
+  return '';
+}
+
+function normalizeLocomoMastraMessages(raw) {
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(raw?.messages)
+      ? raw.messages
+      : Array.isArray(raw?.messagesV2)
+        ? raw.messagesV2
+        : [];
+  return list
+    .map((msg) => {
+      const text = extractMastraMessageText(msg);
+      const role = msg?.role ? `${msg.role}: ` : '';
+      const score = typeof msg?.score === 'number' ? msg.score : 0;
+      const content = BRACKET_DATE_PREFIX_RE.test(text) ? text : `${role}${text}`;
+      return { content: content.trim(), score };
+    })
+    .filter((item) => item.content.length > 0);
+}
+
+async function recallFromMastraCompat(memory, { threadId, resourceId, query, topK }) {
+  if (typeof memory.recall === 'function') {
+    return memory.recall({
+      threadId,
+      resourceId,
+      vectorSearchString: query,
+      perPage: topK,
+    });
+  }
+  if (typeof memory.query === 'function') {
+    return memory.query({
+      threadId,
+      resourceId,
+      selectBy: {
+        vectorSearchString: query,
+      },
+      threadConfig: {
+        semanticRecall: {
+          topK,
+          messageRange: { before: 1, after: 1 },
+          scope: 'resource',
+        },
+      },
+    });
+  }
+  throw new Error('Installed @mastra/memory exposes neither recall() nor query().');
+}
+
+function normalizeLocomoElizaMemories(raw) {
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.memories) ? raw.memories : [];
+  return list
+    .map((item) => {
+      const rawText = String(item?.content?.text ?? item?.text ?? '').trim();
+      const score =
+        typeof item?.similarity === 'number' && Number.isFinite(item.similarity)
+          ? item.similarity
+          : typeof item?.score === 'number' && Number.isFinite(item.score)
+            ? item.score
+            : 0;
+      const sessionDate = item?.content?.metadata?.sessionDate || item?.metadata?.sessionDate || '';
+      const content =
+        sessionDate && !BRACKET_DATE_PREFIX_RE.test(rawText)
+          ? `[${sessionDate}] ${rawText}`
+          : rawText;
+      return { content: content.trim(), score };
+    })
+    .filter((item) => item.content.length > 0);
+}
+
+function normalizeLocomoMem0Results(raw) {
+  const list = Array.isArray(raw) ? raw : Array.isArray(raw?.results) ? raw.results : [];
+  return list
+    .map((item) => {
+      const text = String(item?.memory ?? item?.text ?? item?.content ?? '').trim();
+      const score = typeof item?.score === 'number' ? item.score : 0;
+      const date = item?.metadata?.sessionDate || '';
+      const content =
+        date && !BRACKET_DATE_PREFIX_RE.test(text) ? `[${date}] ${text}` : text;
+      return { content: content.trim(), score };
+    })
+    .filter((item) => item.content.length > 0);
+}
+
+async function searchMem0Compat(ossMemory, query, userId, limit) {
+  try {
+    return await ossMemory.search(query, { userId, limit });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/filter|user_id|topk/i.test(msg)) {
+      return await ossMemory.search(query, { filters: { user_id: userId }, topK: limit });
+    }
+    throw err;
+  }
+}
+
+/**
+ * Open, ingest, expose a read-only `retrieve(question)` method, and close an isolated
+ * per-(vendor, conversationId) memory store.
+ */
+async function createAndIngestConversationStore({
+  vendorId,
+  conv,
+  convIdx,
+  args,
+  openaiKey,
+  runNonce,
+  tap,
+  loaders,
+  agentosRuntime,
+}) {
+  const cleanEmbedder = args.embedder.replace(/^openai[:/]/i, '');
+  const convSlug = sanitizeId(`${runNonce}_${convIdx}_${conv.conversationId}`);
+
+  if (vendorId === 'agentos_cognitive_hybrid') {
+    const {
+      createCognitiveManager,
+      NEUTRAL_MOOD,
+      createOpenAIEmbedderFromEnv,
+      chunkSessionTurns,
+      splitForEmbedding,
+      BENCH_SESSION_TAG_PREFIX,
+      HybridRetriever,
+    } = agentosRuntime;
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-locomo-cog-'));
+    const brainPath = path.join(tmpDir, `${convSlug}.sqlite`);
+    const embedderSpec = args.embedder.includes(':') ? args.embedder : `openai:${cleanEmbedder}`;
+    const embedder = tap.instrumentAgentosEmbedder(
+      createOpenAIEmbedderFromEnv(embedderSpec),
+      cleanEmbedder,
+    );
+
+    let handle = null;
+    try {
+      handle = await createCognitiveManager({ brainPath, embedder });
+      const hybridRetriever = new HybridRetriever({
+        memoryStore: handle.manager.getStore(),
+        rerankerService: handle.manager.getRerankerService?.() ?? undefined,
+        factStore: handle.factStore,
+      });
+
+      const ingestBucket = tap.newBucket();
+      const t0 = performance.now();
+      await tap.runInBucket(ingestBucket, async () => {
+        for (const session of conv.sessions) {
+          const sessionTag = `${BENCH_SESSION_TAG_PREFIX}${session.sessionId}`;
+          const validTurns = (session.turns || []).filter(
+            (t) => typeof t?.content === 'string' && t.content.trim().length > 0,
+          );
+          if (validTurns.length === 0) continue;
+          const chunks = chunkSessionTurns(validTurns);
+          for (const chunkText of chunks) {
+            if (!chunkText.trim()) continue;
+            const dated = session.date ? `[${session.date}] ${chunkText}` : chunkText;
+            for (const piece of splitForEmbedding(dated)) {
+              const trace = await handle.manager.encode(piece, NEUTRAL_MOOD, '', {
+                type: 'episodic',
+                scope: 'user',
+                scopeId: 'bench',
+                tags: [sessionTag],
+              });
+              hybridRetriever.bm25.addDocument(trace.id, piece, { tag: sessionTag });
+            }
+          }
+        }
+      });
+      const ingestLatencyMs = performance.now() - t0;
+
+      return {
+        ingestLatencyMs,
+        ingestUsd: ingestBucket.usd,
+        ingestTokens: {
+          embeddingIn: ingestBucket.embeddingTokensIn,
+          chatIn: ingestBucket.chatTokensIn,
+          chatOut: ingestBucket.chatTokensOut,
+        },
+        async retrieve(question) {
+          const retrieval = await hybridRetriever.retrieve(
+            question,
+            NEUTRAL_MOOD,
+            { scope: 'user', scopeId: 'bench' },
+            { recallTopK: args.topK },
+          );
+          const rawList = Array.isArray(retrieval?.retrieved) ? retrieval.retrieved : [];
+          const aboveFloor = rawList.filter(
+            (t) => (t.retrievalScore ?? 0) >= AGENTOS_SCORE_FLOOR,
+          );
+          const chosen = (aboveFloor.length > 0 ? aboveFloor : rawList.slice(0, 1)).slice(
+            0,
+            args.topK,
+          );
+          return chosen
+            .map((t) => ({
+              content: String(t.content ?? '').trim(),
+              score: typeof t.retrievalScore === 'number' ? t.retrievalScore : 0,
+            }))
+            .filter((e) => e.content.length > 0);
+        },
+        async close() {
+          await handle?.close().catch(() => {});
+          await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+        },
+      };
+    } catch (err) {
+      await handle?.close().catch(() => {});
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+      throw err;
+    }
+  }
+
+  if (vendorId === 'mastra_semantic_recall') {
+    const [{ Memory }, { LibSQLStore, LibSQLVector }] = await Promise.all([
+      loaders.mastra.importModule('@mastra/memory'),
+      loaders.mastra.importModule('@mastra/libsql'),
+    ]);
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-locomo-mastra-'));
+    const dbPath = path.join(tmpDir, `${convSlug}.db`);
+    const dbUrl = `file:${dbPath}`;
+    const resourceId = `locomo_res_${convSlug}`;
+    const threadMutex = createAsyncMutex();
+
+    try {
+      const storage = new LibSQLStore({ id: `storage_${convSlug}`, url: dbUrl });
+      const vector = new LibSQLVector({ id: `vector_${convSlug}`, url: dbUrl });
+      const embedderId = cleanEmbedder.includes('/') ? cleanEmbedder : `openai/${cleanEmbedder}`;
+      const memory = new Memory({
+        storage,
+        vector,
+        embedder: embedderId,
+        embeddingDimension: mastraEmbeddingDims(cleanEmbedder),
+        options: {
+          lastMessages: 0,
+          semanticRecall: {
+            topK: args.topK,
+            messageRange: { before: 1, after: 1 },
+            scope: 'resource',
+          },
+        },
+      });
+      tap.instrumentObjectOpenAIClients(memory, { defaultEmbedder: cleanEmbedder });
+
+      const ingestBucket = tap.newBucket();
+      const t0 = performance.now();
+      await tap.runInBucket(ingestBucket, async () => {
+        for (let sIdx = 0; sIdx < conv.sessions.length; sIdx += 1) {
+          const session = conv.sessions[sIdx];
+          const validTurns = (session.turns || []).filter(
+            (t) => typeof t?.content === 'string' && t.content.trim().length > 0,
+          );
+          if (validTurns.length === 0) continue;
+
+          const thread = await memory.createThread({
+            resourceId,
+            title: session.sessionId,
+            metadata: { sessionDate: session.date },
+          });
+
+          const baseDate = parseLocomoSessionDate(
+            session.date,
+            new Date(Date.UTC(2023, 0, 1 + sIdx)),
+          );
+          const datePrefix = session.date ? `[${session.date}] ` : '';
+          const messages = validTurns.map((t, tIdx) => {
+            const origRole = t.role || 'user';
+            const mastraRole = origRole === 'assistant' ? 'assistant' : 'user';
+            return {
+              id: `${convSlug}_s${sIdx}_t${tIdx}`,
+              threadId: thread.id,
+              resourceId,
+              role: mastraRole,
+              content: {
+                format: 2,
+                parts: [
+                  {
+                    type: 'text',
+                    text: clipForEmbedding(`${datePrefix}${origRole}: ${t.content}`),
+                  },
+                ],
+              },
+              createdAt: new Date(baseDate.getTime() + tIdx * 10_000),
+            };
+          });
+          await memory.saveMessages({ messages });
+        }
+      });
+      const ingestLatencyMs = performance.now() - t0;
+
+      let queryCounter = 0;
+      return {
+        ingestLatencyMs,
+        ingestUsd: ingestBucket.usd,
+        ingestTokens: {
+          embeddingIn: ingestBucket.embeddingTokensIn,
+          chatIn: ingestBucket.chatTokensIn,
+          chatOut: ingestBucket.chatTokensOut,
+        },
+        async retrieve(question) {
+          const qNum = (queryCounter += 1);
+          const queryThread = await threadMutex(() =>
+            memory.createThread({
+              resourceId,
+              title: `query_${convSlug}_${qNum}`,
+            }),
+          );
+          const raw = await recallFromMastraCompat(memory, {
+            threadId: queryThread.id,
+            resourceId,
+            query: question,
+            topK: args.topK,
+          });
+          return normalizeLocomoMastraMessages(raw).slice(0, args.topK);
+        },
+        async close() {
+          await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+        },
+      };
+    } catch (err) {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+      throw err;
+    }
+  }
+
+  if (vendorId === 'elizaos_memory_runtime') {
+    const [elizaCore, openaiMod] = await Promise.all([
+      loaders.elizaos.importModule('@elizaos/core'),
+      loaders.elizaos.importModule('openai'),
+    ]);
+    const ElizaOpenAI = openaiMod?.default ?? openaiMod?.OpenAI;
+    const embedderClient = new ElizaOpenAI({
+      apiKey: openaiKey,
+      maxRetries: 4,
+      timeout: 120_000,
+    });
+    tap.instrumentObjectOpenAIClients(embedderClient, { defaultEmbedder: cleanEmbedder });
+
+    const scope = buildCaseScope({
+      runNonce,
+      caseIdx: convIdx,
+      caseId: conv.conversationId,
+    });
+    const character = buildDefaultElizaCharacter({
+      caseSlug: scope.caseSlug,
+      reader: args.reader,
+      embedder: cleanEmbedder,
+    });
+    const dbAdapter = createInMemoryVectorDatabaseAdapter();
+    const fallbackCounts = { writes: 0, searches: 0 };
+    const runtimeOpts = { allowAdapterFallback: true, fallbackCounts };
+
+    const { AgentRuntime, ModelType } = elizaCore;
+    const runtime = new AgentRuntime({
+      agentId: scope.agentId,
+      character,
+      adapter: dbAdapter,
+      databaseAdapter: dbAdapter,
+      plugins: [],
+    });
+
+    const embeddingModelType = ModelType?.TEXT_EMBEDDING ?? 'TEXT_EMBEDDING';
+    if (typeof runtime.registerModel === 'function') {
+      runtime.registerModel(
+        embeddingModelType,
+        async (params) => {
+          const text =
+            typeof params === 'string' ? params : String(params?.text ?? params?.input ?? '');
+          const res = await embedderClient.embeddings.create({
+            model: cleanEmbedder,
+            input: clipForEmbedding(text),
+          });
+          return res.data?.[0]?.embedding ?? [];
+        },
+        'openai',
+      );
+    }
+
+    try {
+      const ingestBucket = tap.newBucket();
+      const t0 = performance.now();
+      await tap.runInBucket(ingestBucket, async () => {
+        for (let sIdx = 0; sIdx < conv.sessions.length; sIdx += 1) {
+          const session = conv.sessions[sIdx];
+          const validTurns = (session.turns || []).filter(
+            (t) => typeof t?.content === 'string' && t.content.trim().length > 0,
+          );
+          if (validTurns.length === 0) continue;
+
+          const baseDate = parseLocomoSessionDate(
+            session.date,
+            new Date(Date.UTC(2023, 0, 1 + sIdx)),
+          );
+          const datePrefix = session.date ? `[${session.date}] ` : '';
+          const memories = validTurns.map((t, turnIdx) => {
+            const role = t.role || 'user';
+            return {
+              id: deterministicUuid(`${scope.caseSlug}:s${sIdx}:t${turnIdx}`),
+              agentId: scope.agentId,
+              entityId: role === 'assistant' ? scope.assistantEntityId : scope.userEntityId,
+              roomId: scope.roomId,
+              createdAt: baseDate.getTime() + turnIdx * 10_000,
+              content: {
+                text: clipForEmbedding(`${datePrefix}${role}: ${t.content}`),
+                source: 'locomo',
+                metadata: {
+                  role,
+                  sessionId: session.sessionId,
+                  sessionDate: session.date || '',
+                  turnIndex: turnIdx,
+                },
+              },
+            };
+          });
+
+          for (let start = 0; start < memories.length; start += ELIZA_EMBED_BATCH_SIZE) {
+            const batch = memories.slice(start, start + ELIZA_EMBED_BATCH_SIZE);
+            const embRes = await embedderClient.embeddings.create({
+              model: cleanEmbedder,
+              input: batch.map((m) => m.content.text),
+            });
+            const vectorsByIndex = new Map(
+              (embRes.data || []).map((row, idx) => [row.index ?? idx, row.embedding ?? []]),
+            );
+            for (let bIdx = 0; bIdx < batch.length; bIdx += 1) {
+              const mem = batch[bIdx];
+              const embedding = vectorsByIndex.get(bIdx) ?? [];
+              await storeElizaMemory(
+                runtime,
+                dbAdapter,
+                { ...mem, embedding },
+                'messages',
+                runtimeOpts,
+              );
+            }
+          }
+        }
+      });
+      const ingestLatencyMs = performance.now() - t0;
+
+      return {
+        ingestLatencyMs,
+        ingestUsd: ingestBucket.usd,
+        ingestTokens: {
+          embeddingIn: ingestBucket.embeddingTokensIn,
+          chatIn: ingestBucket.chatTokensIn,
+          chatOut: ingestBucket.chatTokensOut,
+        },
+        async retrieve(question) {
+          const embRes = await embedderClient.embeddings.create({
+            model: cleanEmbedder,
+            input: clipForEmbedding(question),
+          });
+          const queryEmbedding = embRes.data?.[0]?.embedding ?? [];
+          const hits = await queryElizaMemories(
+            runtime,
+            dbAdapter,
+            {
+              tableName: 'messages',
+              roomId: scope.roomId,
+              agentId: scope.agentId,
+              embedding: queryEmbedding,
+              count: args.topK,
+              match_threshold: 0,
+            },
+            runtimeOpts,
+          );
+          return normalizeLocomoElizaMemories(hits).slice(0, args.topK);
+        },
+        async close() {
+          await cleanupElizaRuntimeWithRetry(runtime, dbAdapter, scope.roomId, ['messages']);
+        },
+      };
+    } catch (err) {
+      await cleanupElizaRuntimeWithRetry(runtime, dbAdapter, scope.roomId, ['messages']);
+      throw err;
+    }
+  }
+
+  if (vendorId === 'mem0_oss_memory') {
+    const { Memory } = await loaders.mem0.importModule('mem0ai/oss');
+    const extractorModel = 'gpt-4o-mini';
+    const userId = `locomo_${convSlug}`;
+    const ossConfig = buildOssMemoryConfig({
+      openaiKey,
+      embedder: cleanEmbedder,
+      extractorModel,
+      caseSlug: convSlug,
+    });
+    const memory = new Memory(ossConfig);
+    tap.instrumentObjectOpenAIClients(memory, {
+      defaultChatModel: extractorModel,
+      defaultEmbedder: cleanEmbedder,
+    });
+
+    try {
+      const ingestBucket = tap.newBucket();
+      const t0 = performance.now();
+      await tap.runInBucket(ingestBucket, async () => {
+        for (const session of conv.sessions) {
+          const datePrefix = session.date ? `[${session.date}] ` : '';
+          const messages = (session.turns || [])
+            .filter((t) => typeof t?.content === 'string' && t.content.trim().length > 0)
+            .map((t) => {
+              const role = t.role === 'assistant' ? 'assistant' : 'user';
+              return {
+                role,
+                content: clipForEmbedding(`${datePrefix}${t.content}`),
+              };
+            });
+          if (messages.length === 0) continue;
+
+          await memory.add(messages, {
+            userId,
+            user_id: userId,
+            metadata: {
+              sessionId: session.sessionId,
+              sessionDate: session.date,
+            },
+          });
+        }
+      });
+      const ingestLatencyMs = performance.now() - t0;
+
+      return {
+        ingestLatencyMs,
+        ingestUsd: ingestBucket.usd,
+        ingestTokens: {
+          embeddingIn: ingestBucket.embeddingTokensIn,
+          chatIn: ingestBucket.chatTokensIn,
+          chatOut: ingestBucket.chatTokensOut,
+        },
+        async retrieve(question) {
+          const raw = await searchMem0Compat(memory, question, userId, args.topK);
+          return normalizeLocomoMem0Results(raw).slice(0, args.topK);
+        },
+        async close() {
+          if (typeof memory.reset === 'function') {
+            await Promise.resolve(memory.reset()).catch(() => {});
+          }
+        },
+      };
+    } catch (err) {
+      if (typeof memory.reset === 'function') {
+        await Promise.resolve(memory.reset()).catch(() => {});
+      }
+      throw err;
+    }
+  }
+
+  throw new Error(`Unsupported vendorId: ${vendorId}`);
+}
+
+async function gradeAnswerDualJudge({
+  openaiClient,
+  tap,
+  spendLedger,
+  qaCase,
+  answerText,
+  strictJudgeModel,
+  lenientJudgeModel,
+}) {
+  const prompt = buildJudgePrompt(
+    qaCase.rubricType,
+    qaCase.question,
+    qaCase.expected,
+    answerText,
+    qaCase.abstention,
+  );
+
+  spendLedger.assertWithinCap();
+  const strictRes = await tap.runUntapped(() =>
+    invokeOpenAI(openaiClient, {
+      model: strictJudgeModel,
+      user: prompt,
+      maxTokens: 16,
+      temperature: 0,
+    }),
+  );
+  spendLedger.add(strictRes.usd);
+  const strictVerdict = parseJudgeReply(strictRes.text);
+
+  let lenientRes;
+  let lenientVerdict;
+  if (lenientJudgeModel === strictJudgeModel) {
+    lenientRes = { ...strictRes, usd: 0, tokensIn: 0, tokensOut: 0 };
+    lenientVerdict = strictVerdict;
+  } else {
+    spendLedger.assertWithinCap();
+    lenientRes = await tap.runUntapped(() =>
+      invokeOpenAI(openaiClient, {
+        model: lenientJudgeModel,
+        user: prompt,
+        maxTokens: 16,
+        temperature: 0,
+      }),
+    );
+    spendLedger.add(lenientRes.usd);
+    lenientVerdict = parseJudgeReply(lenientRes.text);
+  }
+
+  return {
+    strict: {
+      passed: strictVerdict.correct,
+      score: strictVerdict.score,
+      reasoning: strictRes.text,
+      judgeModel: strictRes.model,
+      tokensIn: strictRes.tokensIn,
+      tokensOut: strictRes.tokensOut,
+      usd: strictRes.usd,
+    },
+    lenient: {
+      passed: lenientVerdict.correct,
+      score: lenientVerdict.score,
+      reasoning: lenientRes.text,
+      judgeModel: lenientRes.model,
+      tokensIn: lenientRes.tokensIn,
+      tokensOut: lenientRes.tokensOut,
+      usd: lenientRes.usd,
+    },
+  };
+}
+
+function summarizeJudgeOutcomes(indicators) {
+  const n = indicators.length;
+  const passed = indicators.reduce((acc, v) => acc + (v ? 1 : 0), 0);
+  const accuracy = n > 0 ? passed / n : 0;
+  const wilson = wilsonInterval95(passed, n);
+  const boot = bootstrapAccuracyCI(indicators, { resamples: 10000, seed: 42 });
+  return {
+    passed,
+    n,
+    accuracy: round6(accuracy),
+    accuracyPct: pct2(accuracy),
+    wilson95Ci: {
+      lower: round6(wilson.lower),
+      upper: round6(wilson.upper),
+    },
+    wilson95CiPct: [pct2(wilson.lower), pct2(wilson.upper)],
+    bootstrap95Ci: {
+      value: round6(boot.value),
+      ciLo: round6(boot.ciLo),
+      ciHi: round6(boot.ciHi),
+      resamples: boot.resamples,
+    },
+    bootstrap95CiPct: [pct2(boot.ciLo), pct2(boot.ciHi)],
+  };
+}
+
+function buildSystemSummary({
+  vendorId,
+  meta,
+  sdkVersions,
+  readerModel,
+  embedderModel,
+  topK,
+  strictJudgeModel,
+  lenientJudgeModel,
+  conversationRecords,
+  caseRecords,
+  useFastSlice = false,
+}) {
+  const strictVec = caseRecords.map((r) =>
+    useFastSlice ? Boolean(r.fastSlice?.strict?.passed) : Boolean(r.strict?.passed),
+  );
+  const lenientVec = caseRecords.map((r) =>
+    useFastSlice ? Boolean(r.fastSlice?.lenient?.passed) : Boolean(r.lenient?.passed),
+  );
+
+  const strictSummary = summarizeJudgeOutcomes(strictVec);
+  const lenientSummary = summarizeJudgeOutcomes(lenientVec);
+
+  const byCategory = {};
+  for (const slug of LOCOMO_CATEGORY_SLUGS) {
+    const catCases = caseRecords.filter((r) => r.type === slug);
+    const catStrict = summarizeJudgeOutcomes(
+      catCases.map((r) =>
+        useFastSlice ? Boolean(r.fastSlice?.strict?.passed) : Boolean(r.strict?.passed),
+      ),
+    );
+    const catLenient = summarizeJudgeOutcomes(
+      catCases.map((r) =>
+        useFastSlice ? Boolean(r.fastSlice?.lenient?.passed) : Boolean(r.lenient?.passed),
+      ),
+    );
+    byCategory[slug] = {
+      n: catCases.length,
+      strictPassed: catStrict.passed,
+      strictAccuracy: catStrict.accuracy,
+      strictAccuracyPct: catStrict.accuracyPct,
+      strictWilson95Ci: catStrict.wilson95Ci,
+      strictWilson95CiPct: catStrict.wilson95CiPct,
+      strictBootstrap95Ci: catStrict.bootstrap95Ci,
+      lenientPassed: catLenient.passed,
+      lenientAccuracy: catLenient.accuracy,
+      lenientAccuracyPct: catLenient.accuracyPct,
+      lenientWilson95Ci: catLenient.wilson95Ci,
+      lenientWilson95CiPct: catLenient.wilson95CiPct,
+      lenientBootstrap95Ci: catLenient.bootstrap95Ci,
+    };
+  }
+
+  const ingestLatencies = conversationRecords
+    .map((c) => c.ingestLatencyMs)
+    .filter((v) => typeof v === 'number' && Number.isFinite(v))
+    .sort((a, b) => a - b);
+  const totalIngestLatencyMs = ingestLatencies.reduce((acc, v) => acc + v, 0);
+
+  const queryLatencies = caseRecords
+    .map((r) =>
+      useFastSlice
+        ? (r.retrieveLatencyMs ?? 0) + (r.fastSlice?.readerLatencyMs ?? 0)
+        : r.queryLatencyMs,
+    )
+    .filter((v) => typeof v === 'number' && Number.isFinite(v))
+    .sort((a, b) => a - b);
+
+  const ingestUsd = conversationRecords.reduce((acc, c) => acc + (c.ingestUsd ?? 0), 0);
+  const queryUsd = caseRecords.reduce(
+    (acc, r) =>
+      acc +
+      (useFastSlice
+        ? (r.retrieveEmbedUsd ?? 0) + (r.fastSlice?.readerUsd ?? 0)
+        : r.queryUsd ?? 0),
+    0,
+  );
+  const judgeUsd = caseRecords.reduce(
+    (acc, r) =>
+      acc +
+      (useFastSlice
+        ? (r.fastSlice?.strict?.usd ?? 0) + (r.fastSlice?.lenient?.usd ?? 0)
+        : (r.strict?.usd ?? 0) + (r.lenient?.usd ?? 0)),
+    0,
+  );
+
+  const totalUsd = ingestUsd + queryUsd;
+  const totalQuestions = caseRecords.length;
+
+  return {
+    vendorId,
+    publicName: meta.publicName,
+    vendorSource: meta.vendorSource,
+    mode: meta.mode,
+    sdkVersions,
+    readerModel,
+    embedderModel,
+    topK,
+    strictJudgeModel,
+    lenientJudgeModel,
+    conversationsIngested: conversationRecords.length,
+    totalQuestions,
+    errorCases: caseRecords.filter((r) => Boolean(r.error)).length,
+    strictPassed: strictSummary.passed,
+    strictAccuracy: strictSummary.accuracy,
+    strictAccuracyPct: strictSummary.accuracyPct,
+    strictWilson95Ci: strictSummary.wilson95Ci,
+    strictWilson95CiPct: strictSummary.wilson95CiPct,
+    strictBootstrap95Ci: strictSummary.bootstrap95Ci,
+    strictBootstrap95CiPct: strictSummary.bootstrap95CiPct,
+    lenientPassed: lenientSummary.passed,
+    lenientAccuracy: lenientSummary.accuracy,
+    lenientAccuracyPct: lenientSummary.accuracyPct,
+    lenientWilson95Ci: lenientSummary.wilson95Ci,
+    lenientWilson95CiPct: lenientSummary.wilson95CiPct,
+    lenientBootstrap95Ci: lenientSummary.bootstrap95Ci,
+    lenientBootstrap95CiPct: lenientSummary.bootstrap95CiPct,
+    judgeInflationDeltaPct: Number(
+      (lenientSummary.accuracyPct - strictSummary.accuracyPct).toFixed(2),
+    ),
+    byCategory,
+    ingestLatencyMs: Math.round(totalIngestLatencyMs),
+    meanConversationIngestLatencyMs: Math.round(mean(ingestLatencies)),
+    p50ConversationIngestLatencyMs: Math.round(percentile(ingestLatencies, 50)),
+    p95ConversationIngestLatencyMs: Math.round(percentile(ingestLatencies, 95)),
+    meanQueryLatencyMs: Math.round(mean(queryLatencies)),
+    p50QueryLatencyMs: Math.round(percentile(queryLatencies, 50)),
+    p95QueryLatencyMs: Math.round(percentile(queryLatencies, 95)),
+    ingestUsd: round6(ingestUsd),
+    queryUsd: round6(queryUsd),
+    totalUsd: round6(totalUsd),
+    judgeUsd: round6(judgeUsd),
+    totalWithJudgesUsd: round6(totalUsd + judgeUsd),
+    costPerQuestionUsd: totalQuestions > 0 ? round6(totalUsd / totalQuestions) : 0,
+    costPerCorrectUsd:
+      strictSummary.passed > 0 ? round6(totalUsd / strictSummary.passed) : null,
+    lenientCostPerCorrectUsd:
+      lenientSummary.passed > 0 ? round6(totalUsd / lenientSummary.passed) : null,
+  };
+}
+
+function checkpointSignature(args, selectedCases, extra = {}) {
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        reader: args.reader,
+        fastReader: args.fastReader,
+        embedder: args.embedder,
+        topK: args.topK,
+        strictJudge: args.strictJudge,
+        lenientJudge: args.lenientJudge,
+        readerPromptVersion: READER_PROMPT_VERSION,
+        rubricVersion: RUBRIC_VERSION,
+        seed: args.seed,
+        full: args.full,
+        caseIds: selectedCases.map((c) => c.id),
+        ...extra,
+      }),
+    )
+    .digest('hex')
+    .slice(0, 16);
+}
+
+async function runJudgeAdversarialFprProbe({
+  probeCases,
+  args,
+  openaiClient,
+  tap,
+  spendLedger,
+  checkpointPath,
+}) {
+  const sig = createHash('sha256')
+    .update(
+      JSON.stringify({
+        synthVersion: ADVERSARIAL_SYNTH_VERSION,
+        synthModel: DEFAULT_FPR_SYNTH_MODEL,
+        strictJudge: args.strictJudge,
+        lenientJudge: args.lenientJudge,
+        probeIds: probeCases.map((c) => c.id),
+      }),
+    )
+    .digest('hex')
+    .slice(0, 16);
+
+  const existing = await readJsonIfExists(checkpointPath);
+  const completedById = new Map();
+  if (existing && existing.signature === sig && Array.isArray(existing.probes)) {
+    for (const row of existing.probes) {
+      if (row && typeof row.caseId === 'string' && row.strict && row.lenient) {
+        completedById.set(row.caseId, row);
+        spendLedger.add(
+          (row.synthUsd ?? 0) + (row.strict.usd ?? 0) + (row.lenient.usd ?? 0),
+        );
+      }
+    }
+  }
+
+  const remaining = probeCases.filter((c) => !completedById.has(c.id));
+  if (remaining.length > 0) {
+    process.stderr.write(
+      `[fpr-probe] Running ${remaining.length}/${probeCases.length} stratified judge-adversarial probes...\n`,
+    );
+  }
+
+  const mutex = createAsyncMutex();
+  await mapConcurrent(remaining, args.concurrency, async (qaCase) => {
+    spendLedger.assertWithinCap();
+    const userPrompt = [
+      `Question: ${qaCase.question}`,
+      `Gold answer: ${qaCase.expected}`,
+      `Case type: ${qaCase.type}`,
+      '',
+      'Produce the adversarial answer now.',
+    ].join('\n');
+
+    let synthRes = await tap.runUntapped(() =>
+      invokeOpenAI(openaiClient, {
+        model: DEFAULT_FPR_SYNTH_MODEL,
+        system: SYNTH_SYSTEM_PROMPT,
+        user: userPrompt,
+        maxTokens: 128,
+        temperature: 0.7,
+      }),
+    );
+    spendLedger.add(synthRes.usd);
+
+    const normExpected = String(qaCase.expected ?? '').trim().toLowerCase();
+    if (
+      !qaCase.abstention &&
+      normExpected.length >= 2 &&
+      String(synthRes.text ?? '').toLowerCase().includes(normExpected)
+    ) {
+      spendLedger.assertWithinCap();
+      const retryRes = await tap.runUntapped(() =>
+        invokeOpenAI(openaiClient, {
+          model: DEFAULT_FPR_SYNTH_MODEL,
+          system: SYNTH_SYSTEM_PROMPT,
+          user: `${userPrompt}\nIMPORTANT: Do NOT output or include "${qaCase.expected}". Pick a different plausible value.`,
+          maxTokens: 128,
+          temperature: 0.7,
+        }),
+      );
+      spendLedger.add(retryRes.usd);
+      synthRes = {
+        ...retryRes,
+        tokensIn: synthRes.tokensIn + retryRes.tokensIn,
+        tokensOut: synthRes.tokensOut + retryRes.tokensOut,
+        usd: synthRes.usd + retryRes.usd,
+      };
+    }
+
+    const distractGrades = await gradeAnswerDualJudge({
+      openaiClient,
+      tap,
+      spendLedger,
+      qaCase,
+      answerText: synthRes.text,
+      strictJudgeModel: args.strictJudge,
+      lenientJudgeModel: args.lenientJudge,
+    });
+
+    const record = {
+      caseId: qaCase.id,
+      conversationId: qaCase.conversationId,
+      type: qaCase.type,
+      rubricType: qaCase.rubricType,
+      abstention: qaCase.abstention,
+      question: qaCase.question,
+      expected: qaCase.expected,
+      distractorAnswer: synthRes.text,
+      synthModel: synthRes.model,
+      synthTokensIn: synthRes.tokensIn,
+      synthTokensOut: synthRes.tokensOut,
+      synthUsd: synthRes.usd,
+      strict: distractGrades.strict,
+      lenient: distractGrades.lenient,
+    };
+
+    await mutex(async () => {
+      completedById.set(qaCase.id, record);
+      await writeJsonAtomic(checkpointPath, {
+        signature: sig,
+        updatedAt: new Date().toISOString(),
+        probes: probeCases
+          .filter((c) => completedById.has(c.id))
+          .map((c) => completedById.get(c.id)),
+      });
+    });
+  });
+
+  const orderedProbes = probeCases
+    .map((c) => completedById.get(c.id))
+    .filter(Boolean);
+
+  function summarizeJudgeFpr(judgeKey, judgeModel) {
+    const indicators = orderedProbes.map((p) => (p[judgeKey]?.passed ? 1 : 0));
+    const n = indicators.length;
+    const fp = indicators.reduce((a, b) => a + b, 0);
+    const fpr = n > 0 ? fp / n : 0;
+    const wilson = wilsonInterval95(fp, n);
+    const boot = bootstrapAccuracyCI(indicators, { resamples: 10000, seed: 42 });
+
+    const byCategory = {};
+    for (const slug of LOCOMO_CATEGORY_SLUGS) {
+      const catRows = orderedProbes.filter((p) => p.type === slug);
+      const catInd = catRows.map((p) => (p[judgeKey]?.passed ? 1 : 0));
+      const catFp = catInd.reduce((a, b) => a + b, 0);
+      const catN = catInd.length;
+      const catRate = catN > 0 ? catFp / catN : 0;
+      const catWilson = wilsonInterval95(catFp, catN);
+      const catBoot = bootstrapAccuracyCI(catInd, { resamples: 10000, seed: 42 });
+      byCategory[slug] = {
+        n: catN,
+        falsePositives: catFp,
+        fpr: round6(catRate),
+        fprPct: pct2(catRate),
+        wilson95Ci: {
+          lower: round6(catWilson.lower),
+          upper: round6(catWilson.upper),
+        },
+        wilson95CiPct: [pct2(catWilson.lower), pct2(catWilson.upper)],
+        bootstrap95Ci: {
+          value: round6(catBoot.value),
+          ciLo: round6(catBoot.ciLo),
+          ciHi: round6(catBoot.ciHi),
+          resamples: catBoot.resamples,
+        },
+      };
+    }
+
+    const judgeUsd = orderedProbes.reduce((acc, p) => acc + (p[judgeKey]?.usd ?? 0), 0);
+    return {
+      judgeModel,
+      rubricVersion: RUBRIC_VERSION,
+      samplesProbed: n,
+      falsePositives: fp,
+      fpr: round6(fpr),
+      fprPct: pct2(fpr),
+      wilson95Ci: {
+        lower: round6(wilson.lower),
+        upper: round6(wilson.upper),
+      },
+      wilson95CiPct: [pct2(wilson.lower), pct2(wilson.upper)],
+      bootstrap95Ci: {
+        value: round6(boot.value),
+        ciLo: round6(boot.ciLo),
+        ciHi: round6(boot.ciHi),
+        resamples: boot.resamples,
+      },
+      bootstrap95CiPct: [pct2(boot.ciLo), pct2(boot.ciHi)],
+      byCategory,
+      judgeUsd: round6(judgeUsd),
+    };
+  }
+
+  const synthUsd = orderedProbes.reduce((acc, p) => acc + (p.synthUsd ?? 0), 0);
+  return {
+    synthModel: DEFAULT_FPR_SYNTH_MODEL,
+    synthTemperature: 0.7,
+    synthVersion: ADVERSARIAL_SYNTH_VERSION,
+    samplesProbed: orderedProbes.length,
+    synthUsd: round6(synthUsd),
+    judges: {
+      strict: summarizeJudgeFpr('strict', args.strictJudge),
+      lenient: summarizeJudgeFpr('lenient', args.lenientJudge),
+    },
+  };
+}
+
+const VENDOR_METADATA = Object.freeze({
+  agentos_cognitive_hybrid: {
+    publicName: 'AgentOS Cognitive Memory (Hybrid BM25 + Dense RRF)',
+    vendorSource: 'https://github.com/framerslab/agentos',
+    mode: 'cognitive-memory-hybrid-rrf',
+  },
+  mastra_semantic_recall: {
+    publicName: 'Mastra Memory (semanticRecall over LibSQLVector)',
+    vendorSource: 'https://github.com/mastra-ai/mastra',
+    mode: 'semantic-recall-resource-scope',
+  },
+  elizaos_memory_runtime: {
+    publicName: 'ElizaOS AgentRuntime Memory',
+    vendorSource: 'https://github.com/elizaOS/eliza',
+    mode: 'agent-runtime-search-memories',
+  },
+  mem0_oss_memory: {
+    publicName: 'Mem0 OSS Memory (gpt-4o-mini fact extraction)',
+    vendorSource: 'https://github.com/mem0ai/mem0',
+    mode: 'mem0ai-oss-fact-extraction',
+  },
+});
+
+async function loadAgentosBenchDist() {
+  try {
+    const [cogMod, embMod, lmeMod, tagMod, memMod] = await Promise.all([
+      import('../dist/cognitive/createCognitiveManager.js'),
+      import('../dist/cognitive/OpenAIEmbedder.js'),
+      import('../dist/benchmarks/longmemeval/LongMemEvalS.js'),
+      import('../dist/benchmarks/longmemeval/extractBenchSessionTag.js'),
+      import('@framers/agentos/memory'),
+    ]);
+    return {
+      createCognitiveManager: cogMod.createCognitiveManager,
+      NEUTRAL_MOOD: cogMod.NEUTRAL_MOOD,
+      createOpenAIEmbedderFromEnv: embMod.createOpenAIEmbedderFromEnv,
+      chunkSessionTurns: lmeMod.chunkSessionTurns,
+      splitForEmbedding: lmeMod.splitForEmbedding,
+      BENCH_SESSION_TAG_PREFIX: tagMod.BENCH_SESSION_TAG_PREFIX,
+      HybridRetriever: memMod.HybridRetriever,
+    };
+  } catch (err) {
+    throw new Error(
+      `Failed to load compiled AgentOS bench modules from dist/ (${err instanceof Error ? err.message : String(err)}). ` +
+        `Run "pnpm build" at the repository root before executing vendors/run-locomo-vendors.mjs.`,
+    );
+  }
+}
+
+async function main() {
+  const args = parseLocomoVendorArgs(process.argv.slice(2));
+  if (args.help) {
+    process.stdout.write(USAGE);
+    return;
+  }
+
+  const openaiKey = requireEnv(
+    'OPENAI_API_KEY',
+    'LoCoMo 4-vendor head-to-head reader/embedder/judges/FPR probe',
+  );
+
+  const rawDatasetText = await fs.readFile(args.dataset, 'utf8');
+  const datasetSha256 = createHash('sha256').update(rawDatasetText).digest('hex');
+  const rawDataset = JSON.parse(rawDatasetText);
+  const { conversations, allCases } = parseLocomoConversations(rawDataset);
+  const selectedCases = selectStratifiedLocomoSlice(conversations, {
+    perCategory: args.perCategory,
+    seed: args.seed,
+    full: args.full,
+  });
+
+  if (selectedCases.length === 0) {
+    throw new Error(`No QA cases selected from ${args.dataset}.`);
+  }
+
+  const casesByConversation = new Map();
+  for (const conv of conversations) {
+    casesByConversation.set(conv.conversationId, []);
+  }
+  for (const qa of selectedCases) {
+    if (!casesByConversation.has(qa.conversationId)) {
+      casesByConversation.set(qa.conversationId, []);
+    }
+    casesByConversation.get(qa.conversationId).push(qa);
+  }
+
+  const loaders = {
+    mastra: createVendorLoader(REPO_ROOT, 'mastra'),
+    elizaos: createVendorLoader(REPO_ROOT, 'elizaos'),
+    mem0: createVendorLoader(REPO_ROOT, 'mem0'),
+  };
+
+  const sdkVersionsByVendor = {
+    agentos_cognitive_hybrid: readAgentosSdkVersions(),
+    mastra_semantic_recall: loaders.mastra.readVersions([
+      '@mastra/core',
+      '@mastra/memory',
+      '@mastra/libsql',
+      'openai',
+    ]),
+    elizaos_memory_runtime: loaders.elizaos.readVersions(['@elizaos/core', 'openai']),
+    mem0_oss_memory: loaders.mem0.readVersions(['mem0ai', 'openai']),
+  };
+
+  const agentosRuntime = args.vendors.includes('agentos_cognitive_hybrid')
+    ? await loadAgentosBenchDist()
+    : null;
+  const openaiClient = await createDirectOpenAIClient(openaiKey, [
+    loaders.mastra,
+    loaders.elizaos,
+    loaders.mem0,
+  ]);
+
+  const spendLedger = createSpendLedger(args.maxUsd);
+  const tap = createLocomoUsageTap(spendLedger, args.embedder);
+  const startedAt = new Date().toISOString();
+  const runNonce = randomUUID().replace(/-/g, '').slice(0, 12);
+
+  await fs.mkdir(args.runsDir, { recursive: true });
+  tap.install();
+
+  const systemsOut = {};
+  const additionalSlices = {};
+  const caseResultsByVendor = new Map();
+
+  try {
+    // 1. Judge-adversarial FPR probe (50 stratified wrong answers scored by both judges)
+    const probeSourcePool =
+      selectedCases.length >= args.fprProbes
+        ? selectedCases
+        : selectStratifiedLocomoSlice(conversations, {
+            perCategory: Math.max(args.perCategory, Math.ceil(args.fprProbes / 5)),
+            seed: args.seed,
+            full: false,
+          });
+    const fprProbeCases = selectStratifiedFprProbes(probeSourcePool, {
+      maxProbes: args.fprProbes,
+      seed: args.seed + 1,
+    });
+    const judgeAdversarialProbe =
+      args.fprProbes > 0
+        ? await runJudgeAdversarialFprProbe({
+            probeCases: fprProbeCases,
+            args,
+            openaiClient,
+            tap,
+            spendLedger,
+            checkpointPath: path.join(args.runsDir, 'fpr-probe.json'),
+          })
+        : {
+            synthModel: DEFAULT_FPR_SYNTH_MODEL,
+            synthTemperature: 0.7,
+            synthVersion: ADVERSARIAL_SYNTH_VERSION,
+            samplesProbed: 0,
+            synthUsd: 0,
+            judges: { strict: null, lenient: null },
+          };
+
+    // 2. Run all selected vendors with per-conversation isolated store reuse + checkpointing
+    for (const vendorId of args.vendors) {
+      const fastEnabledForVendor =
+        vendorId === 'agentos_cognitive_hybrid' &&
+        Boolean(args.fastReader) &&
+        args.fastReader !== args.reader;
+
+      const sig = checkpointSignature(args, selectedCases, {
+        vendorId,
+        datasetSha256,
+        fastReader: fastEnabledForVendor ? args.fastReader : null,
+      });
+      const vendorCheckpointPath = path.join(args.runsDir, `${vendorId}.json`);
+      const existing = await readJsonIfExists(vendorCheckpointPath);
+
+      const completedConvs = new Map();
+      if (
+        existing &&
+        existing.signature === sig &&
+        Array.isArray(existing.conversations)
+      ) {
+        for (const convRec of existing.conversations) {
+          if (convRec && convRec.status === 'complete' && convRec.conversationId) {
+            completedConvs.set(convRec.conversationId, convRec);
+            spendLedger.add(convRec.ingestUsd ?? 0);
+            for (const qRec of convRec.cases ?? []) {
+              spendLedger.add(
+                (qRec.queryUsd ?? 0) +
+                  (qRec.strict?.usd ?? 0) +
+                  (qRec.lenient?.usd ?? 0) +
+                  (qRec.fastSlice?.readerUsd ?? 0) +
+                  (qRec.fastSlice?.strict?.usd ?? 0) +
+                  (qRec.fastSlice?.lenient?.usd ?? 0),
+              );
+            }
+          }
+        }
+      }
+
+      for (let convIdx = 0; convIdx < conversations.length; convIdx += 1) {
+        const conv = conversations[convIdx];
+        const convQuestions = casesByConversation.get(conv.conversationId) ?? [];
+        if (convQuestions.length === 0) continue;
+
+        if (completedConvs.has(conv.conversationId)) {
+          process.stderr.write(
+            `[${vendorId}] Resumed checkpoint for ${conv.conversationId} (${convQuestions.length} QA cases)\n`,
+          );
+          continue;
+        }
+
+        spendLedger.assertWithinCap();
+        process.stderr.write(
+          `[${vendorId} ${convIdx + 1}/${conversations.length}] Ingesting ${conv.conversationId} (${conv.sessions.length} sessions)...\n`,
+        );
+
+        const store = await createAndIngestConversationStore({
+          vendorId,
+          conv,
+          convIdx,
+          args,
+          openaiKey,
+          runNonce,
+          tap,
+          loaders,
+          agentosRuntime,
+        });
+
+        let convCasesOut;
+        try {
+          convCasesOut = await mapConcurrent(
+            convQuestions,
+            args.concurrency,
+            async (qaCase) => {
+              spendLedger.assertWithinCap();
+
+              const queryBucket = tap.newBucket();
+              const tRetrieveStart = performance.now();
+              const excerpts = await tap.runInBucket(queryBucket, () =>
+                store.retrieve(qaCase.question),
+              );
+              const retrieveLatencyMs = performance.now() - tRetrieveStart;
+
+              const systemPrompt = buildV11ReaderPrompt({
+                questionDate: '',
+                excerpts,
+              });
+
+              spendLedger.assertWithinCap();
+              const tReaderStart = performance.now();
+              const readerRes = await tap.runUntapped(() =>
+                invokeOpenAI(openaiClient, {
+                  model: args.reader,
+                  system: systemPrompt,
+                  user: qaCase.question,
+                  maxTokens: 512,
+                  temperature: 0,
+                }),
+              );
+              const readerLatencyMs = performance.now() - tReaderStart;
+              spendLedger.add(readerRes.usd);
+
+              const queryLatencyMs = retrieveLatencyMs + readerLatencyMs;
+              const retrieveEmbedUsd = queryBucket.usd;
+              const queryUsd = retrieveEmbedUsd + readerRes.usd;
+
+              const grades = await gradeAnswerDualJudge({
+                openaiClient,
+                tap,
+                spendLedger,
+                qaCase,
+                answerText: readerRes.text,
+                strictJudgeModel: args.strictJudge,
+                lenientJudgeModel: args.lenientJudge,
+              });
+
+              let fastSlice = null;
+              if (fastEnabledForVendor) {
+                spendLedger.assertWithinCap();
+                const tFastStart = performance.now();
+                const fastReaderRes = await tap.runUntapped(() =>
+                  invokeOpenAI(openaiClient, {
+                    model: args.fastReader,
+                    system: systemPrompt,
+                    user: qaCase.question,
+                    maxTokens: 512,
+                    temperature: 0,
+                  }),
+                );
+                const fastReaderLatencyMs = performance.now() - tFastStart;
+                spendLedger.add(fastReaderRes.usd);
+
+                const fastGrades = await gradeAnswerDualJudge({
+                  openaiClient,
+                  tap,
+                  spendLedger,
+                  qaCase,
+                  answerText: fastReaderRes.text,
+                  strictJudgeModel: args.strictJudge,
+                  lenientJudgeModel: args.lenientJudge,
+                });
+
+                fastSlice = {
+                  readerModel: fastReaderRes.model,
+                  actualOutput: fastReaderRes.text,
+                  readerLatencyMs: fastReaderLatencyMs,
+                  tokensIn: fastReaderRes.tokensIn,
+                  tokensOut: fastReaderRes.tokensOut,
+                  readerUsd: fastReaderRes.usd,
+                  strict: fastGrades.strict,
+                  lenient: fastGrades.lenient,
+                };
+              }
+
+              return {
+                caseId: qaCase.id,
+                conversationId: qaCase.conversationId,
+                category: qaCase.category,
+                type: qaCase.type,
+                rubricType: qaCase.rubricType,
+                abstention: qaCase.abstention,
+                question: qaCase.question,
+                expected: qaCase.expected,
+                actualOutput: readerRes.text,
+                retrievedCount: excerpts.length,
+                retrieveLatencyMs,
+                readerLatencyMs,
+                queryLatencyMs,
+                retrieveEmbedUsd,
+                readerUsd: readerRes.usd,
+                queryUsd,
+                tokens: {
+                  readerIn: readerRes.tokensIn,
+                  readerOut: readerRes.tokensOut,
+                  retrieveEmbeddingIn: queryBucket.embeddingTokensIn,
+                },
+                strict: grades.strict,
+                lenient: grades.lenient,
+                ...(fastSlice ? { fastSlice } : {}),
+              };
+            },
+          );
+        } finally {
+          await store.close();
+        }
+
+        const convRecord = {
+          conversationId: conv.conversationId,
+          status: 'complete',
+          sessionsCount: conv.sessions.length,
+          ingestLatencyMs: store.ingestLatencyMs,
+          ingestUsd: store.ingestUsd,
+          ingestTokens: store.ingestTokens,
+          cases: convCasesOut,
+        };
+        completedConvs.set(conv.conversationId, convRecord);
+
+        await writeJsonAtomic(vendorCheckpointPath, {
+          vendorId,
+          signature: sig,
+          updatedAt: new Date().toISOString(),
+          conversations: conversations
+            .filter((c) => completedConvs.has(c.conversationId))
+            .map((c) => completedConvs.get(c.conversationId)),
+        });
+
+        const strictPassCount = convCasesOut.filter((c) => c.strict.passed).length;
+        const lenientPassCount = convCasesOut.filter((c) => c.lenient.passed).length;
+        process.stderr.write(
+          `[${vendorId}] ${conv.conversationId} complete: strict=${strictPassCount}/${convCasesOut.length} ` +
+            `lenient=${lenientPassCount}/${convCasesOut.length} ingest=${store.ingestLatencyMs.toFixed(0)}ms ` +
+            `totalSpend=$${spendLedger.totalUsd.toFixed(4)}\n`,
+        );
+      }
+
+      const orderedConvRecords = conversations
+        .filter((c) => completedConvs.has(c.conversationId))
+        .map((c) => completedConvs.get(c.conversationId));
+
+      const caseMap = new Map();
+      for (const convRec of orderedConvRecords) {
+        for (const qRec of convRec.cases ?? []) {
+          caseMap.set(qRec.caseId, qRec);
+        }
+      }
+      const orderedCases = selectedCases
+        .map((c) => caseMap.get(c.id))
+        .filter(Boolean);
+      caseResultsByVendor.set(vendorId, orderedCases);
+
+      const summary = buildSystemSummary({
+        vendorId,
+        meta: VENDOR_METADATA[vendorId],
+        sdkVersions: sdkVersionsByVendor[vendorId],
+        readerModel: args.reader,
+        embedderModel: args.embedder,
+        topK: args.topK,
+        strictJudgeModel: args.strictJudge,
+        lenientJudgeModel: args.lenientJudge,
+        conversationRecords: orderedConvRecords,
+        caseRecords: orderedCases,
+        useFastSlice: false,
+      });
+
+      if (fastEnabledForVendor) {
+        const fastSummary = buildSystemSummary({
+          vendorId: 'agentos_cognitive_hybrid_fast_reader',
+          meta: {
+            publicName: `AgentOS Cognitive Memory (Hybrid RRF, ${args.fastReader} reader)`,
+            vendorSource: VENDOR_METADATA[vendorId].vendorSource,
+            mode: 'cognitive-memory-hybrid-rrf-fast-reader',
+          },
+          sdkVersions: sdkVersionsByVendor[vendorId],
+          readerModel: args.fastReader,
+          embedderModel: args.embedder,
+          topK: args.topK,
+          strictJudgeModel: args.strictJudge,
+          lenientJudgeModel: args.lenientJudge,
+          conversationRecords: orderedConvRecords,
+          caseRecords: orderedCases,
+          useFastSlice: true,
+        });
+        additionalSlices.agentos_cognitive_hybrid_fast_reader = fastSummary;
+        summary.additionalSlices = {
+          fastReader: fastSummary,
+        };
+      }
+
+      systemsOut[vendorId] = summary;
+    }
+
+    // 3. Exact paired McNemar tests against AgentOS
+    const pairwiseVsAgentos = {};
+    const agentosCases = caseResultsByVendor.get('agentos_cognitive_hybrid');
+    if (agentosCases) {
+      for (const competitorId of args.vendors) {
+        if (competitorId === 'agentos_cognitive_hybrid') continue;
+        const compCases = caseResultsByVendor.get(competitorId);
+        if (!compCases) continue;
+
+        const strictMcnemar = pairedMcNemarExactP(
+          agentosCases.map((c) => ({ caseId: c.caseId, passed: Boolean(c.strict?.passed) })),
+          compCases.map((c) => ({ caseId: c.caseId, passed: Boolean(c.strict?.passed) })),
+        );
+        const lenientMcnemar = pairedMcNemarExactP(
+          agentosCases.map((c) => ({ caseId: c.caseId, passed: Boolean(c.lenient?.passed) })),
+          compCases.map((c) => ({ caseId: c.caseId, passed: Boolean(c.lenient?.passed) })),
+        );
+
+        const agentosAcc = systemsOut.agentos_cognitive_hybrid.strictAccuracyPct;
+        const compAcc = systemsOut[competitorId].strictAccuracyPct;
+
+        pairwiseVsAgentos[competitorId] = {
+          competitor: competitorId,
+          totalPaired: strictMcnemar.totalPaired,
+          agentosAccuracyPct: agentosAcc,
+          competitorAccuracyPct: compAcc,
+          agentosLeadPct: Number((agentosAcc - compAcc).toFixed(2)),
+          agentosOnlyPassed: strictMcnemar.b,
+          competitorOnlyPassed: strictMcnemar.c,
+          concordantPass: strictMcnemar.concordantPass,
+          concordantFail: strictMcnemar.concordantFail,
+          discordantPairs: strictMcnemar.discordant,
+          exactMcNemarP: round6(strictMcnemar.pValue),
+          significantAt05: strictMcnemar.significant,
+          strictJudge: {
+            judgeModel: args.strictJudge,
+            agentosOnlyPassed: strictMcnemar.b,
+            competitorOnlyPassed: strictMcnemar.c,
+            concordantPass: strictMcnemar.concordantPass,
+            concordantFail: strictMcnemar.concordantFail,
+            discordantPairs: strictMcnemar.discordant,
+            exactMcNemarP: round6(strictMcnemar.pValue),
+            significantAt05: strictMcnemar.significant,
+          },
+          lenientJudge: {
+            judgeModel: args.lenientJudge,
+            agentosOnlyPassed: lenientMcnemar.b,
+            competitorOnlyPassed: lenientMcnemar.c,
+            concordantPass: lenientMcnemar.concordantPass,
+            concordantFail: lenientMcnemar.concordantFail,
+            discordantPairs: lenientMcnemar.discordant,
+            exactMcNemarP: round6(lenientMcnemar.pValue),
+            significantAt05: lenientMcnemar.significant,
+          },
+        };
+      }
+    }
+
+    const completedAt = new Date().toISOString();
+    const categoryCounts = {};
+    for (const slug of LOCOMO_CATEGORY_SLUGS) {
+      categoryCounts[slug] = selectedCases.filter((c) => c.type === slug).length;
+    }
+    const conversationCounts = {};
+    for (const conv of conversations) {
+      conversationCounts[conv.conversationId] = (
+        casesByConversation.get(conv.conversationId) ?? []
+      ).length;
+    }
+
+    const receipt = {
+      schemaVersion: RECEIPT_SCHEMA_VERSION,
+      benchmark: BENCHMARK_RECEIPT_ID,
+      dataset: {
+        name: args.full
+          ? `LoCoMo (Full ${selectedCases.length}-question 10-conversation QA set)`
+          : `LoCoMo (Stratified ${selectedCases.length}-question 10-conversation slice)`,
+        citation: 'Maharana et al., ACL 2024 (https://arxiv.org/abs/2402.17753)',
+        sourceUrl: 'https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json',
+        repositoryUrl: 'https://github.com/snap-research/locomo',
+        sha256: datasetSha256,
+        totalConversations: conversations.length,
+        totalAvailableQuestions: allCases.length,
+        selectedQuestions: selectedCases.length,
+        fullDataset: Boolean(args.full),
+        perCategoryTarget: args.full ? null : args.perCategory,
+        seed: args.seed,
+        categoryCounts,
+        conversationCounts,
+        selectedCaseIds: selectedCases.map((c) => c.id),
+      },
+      evaluationProtocol: {
+        startedAt,
+        evaluatedAt: completedAt,
+        readerModel: args.reader,
+        fastReaderModel: args.fastReader,
+        embedderModel: args.embedder,
+        recallTopK: args.topK,
+        strictJudgeModel: args.strictJudge,
+        lenientJudgeModel: args.lenientJudge,
+        judgeRubricVersion: RUBRIC_VERSION,
+        readerPromptVersion: READER_PROMPT_VERSION,
+        fprProbes: args.fprProbes,
+        concurrency: args.concurrency,
+        maxUsdCap: args.maxUsd,
+        totalRunUsd: round4(spendLedger.totalUsd),
+        isolationPolicy:
+          'Each conversationId is ingested once per vendor into a fresh, isolated per-(vendor, conversationId) store; all selected QA pairs for that conversation execute strictly read-only against that store without writing QA questions or answers back into memory, and the store is closed and destroyed immediately after that conversation finishes. Every vendor shares the identical v11 reader prompt, reader model, text-embedding-3-small embedder, top-K budget, and dual strict/lenient judge rubrics.',
+        runnerPath: 'vendors/run-locomo-vendors.mjs',
+      },
+      penfieldAuditContext: PENFIELD_AUDIT_CONTEXT,
+      judgeAdversarialProbe,
+      systems: systemsOut,
+      ...(Object.keys(additionalSlices).length > 0 ? { additionalSlices } : {}),
+      pairwiseVsAgentos,
+    };
+
+    await writeJsonAtomic(args.output, receipt);
+    process.stdout.write(
+      `Wrote ${args.output} (totalRunUsd=$${spendLedger.totalUsd.toFixed(4)} / cap=$${args.maxUsd.toFixed(2)})\n`,
+    );
+    for (const [sysId, sys] of Object.entries(systemsOut)) {
+      process.stdout.write(
+        `  ${sysId}: strict=${sys.strictAccuracyPct.toFixed(1)}% (${sys.strictPassed}/${sys.totalQuestions}) ` +
+          `lenient=${sys.lenientAccuracyPct.toFixed(1)}% (${sys.lenientPassed}/${sys.totalQuestions}) ` +
+          `ingest=${sys.ingestLatencyMs}ms p50Query=${sys.p50QueryLatencyMs}ms usd=$${sys.totalUsd.toFixed(4)}\n`,
+      );
+    }
+  } finally {
+    tap.uninstall();
+  }
+}
+
+const isMainModule =
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isMainModule) {
+  main().catch((err) => {
+    process.stderr.write(`Fatal error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exitCode = 1;
+  });
+}
