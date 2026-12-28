@@ -88,7 +88,22 @@ export const COMPETITOR_NUMBERS: Record<string, CompetitorScore[]> = {
     // Upstream M-variant is less-reported than S. Populate as sources surface.
   ],
   'longmemeval-oracle': [],
-  locomo: [],
+  locomo: [
+    {
+      system: 'Zep (Graphiti)',
+      reader: 'GPT-4o-mini',
+      accuracy: 0.751,
+      verifiedOn: '2026-12-28',
+      source: 'https://arxiv.org/abs/2501.13956',
+    },
+    {
+      system: 'Mem0',
+      reader: 'GPT-4o-mini',
+      accuracy: 0.669,
+      verifiedOn: '2026-12-28',
+      source: 'https://arxiv.org/abs/2504.19413',
+    },
+  ],
   'beam-500k': [
     {
       system: 'Hindsight',

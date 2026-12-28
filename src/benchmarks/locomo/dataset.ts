@@ -42,7 +42,7 @@ const TurnSchema = z.object({
   speaker: z.string(),
   dia_id: z.string().optional(),
   text: z.string(),
-  img_url: z.string().optional(),
+  img_url: z.union([z.string(), z.array(z.string())]).optional(),
   blip_caption: z.string().optional(),
 });
 

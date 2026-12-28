@@ -1,0 +1,178 @@
+name: LoCoMo 4-Vendor Head-to-Head
+
+on:
+  workflow_dispatch:
+    inputs:
+      per_category:
+        description: 'Stratified QA pairs per category (ignored when full is true)'
+        required: false
+        default: '20'
+        type: string
+      full:
+        description: 'Evaluate all QA pairs across all 10 LoCoMo conversations'
+        required: false
+        default: false
+        type: boolean
+      reader:
+        description: 'Primary OpenAI reader model across all 4 vendors'
+        required: false
+        default: 'gpt-4o-2024-08-06'
+        type: string
+      embedder:
+        description: 'OpenAI embedding model across all 4 vendors'
+        required: false
+        default: 'text-embedding-3-small'
+        type: string
+      top_k:
+        description: 'Top-K retrieved memory excerpts per question'
+        required: false
+        default: '20'
+        type: string
+      fpr_probes:
+        description: 'Stratified judge-adversarial false-positive probe count'
+        required: false
+        default: '50'
+        type: string
+      max_usd:
+        description: 'Hard OpenAI spend cap in USD across the run'
+        required: false
+        default: '8.0'
+        type: string
+      commit_receipt:
+        description: 'Commit and push results/2026-12/locomo-vendor-head2head.json back to branch'
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: locomo-vendor-head2head-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  head2head:
+    name: Run LoCoMo 4-Vendor Head-to-Head
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Setup pnpm 10
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Install root dependencies and build bench
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Cache vendor sub-package dependencies
+        id: vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            vendors/mastra/node_modules
+            vendors/elizaos/node_modules
+            vendors/mem0/node_modules
+          key: locomo-vendors-${{ runner.os }}-node22-${{ hashFiles('vendors/mastra/package.json', 'vendors/elizaos/package.json', 'vendors/mem0/package.json') }}
+
+      - name: Install vendor sub-packages
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        run: |
+          (cd vendors/mastra && npm install --no-audit --no-fund)
+          (cd vendors/elizaos && npm install --no-audit --no-fund)
+          (cd vendors/mem0 && npm install --no-audit --no-fund)
+
+      - name: Cache LoCoMo dataset
+        id: locomo-data-cache
+        uses: actions/cache@v4
+        with:
+          path: data/locomo/locomo10.json
+          key: locomo10-snap-research-main-v1
+
+      - name: Fetch and verify locomo10.json
+        run: |
+          mkdir -p data/locomo
+          if [ ! -s data/locomo/locomo10.json ]; then
+            curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 \
+              --output data/locomo/locomo10.json \
+              "https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json"
+          fi
+          node -e "
+            const fs = require('node:fs');
+            const parsed = JSON.parse(fs.readFileSync('data/locomo/locomo10.json', 'utf8'));
+            if (!Array.isArray(parsed) || parsed.length === 0) {
+              throw new Error('locomo10.json is empty or not a JSON array');
+            }
+            console.log('Verified locomo10.json conversations:', parsed.length);
+          "
+
+      - name: Execute 4-vendor LoCoMo head-to-head + dual-judge + FPR probe
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          INPUT_PER_CATEGORY: ${{ inputs.per_category }}
+          INPUT_FULL: ${{ inputs.full }}
+          INPUT_READER: ${{ inputs.reader }}
+          INPUT_EMBEDDER: ${{ inputs.embedder }}
+          INPUT_TOP_K: ${{ inputs.top_k }}
+          INPUT_FPR_PROBES: ${{ inputs.fpr_probes }}
+          INPUT_MAX_USD: ${{ inputs.max_usd }}
+        run: |
+          set -euo pipefail
+          EXTRA_FLAGS=()
+          if [ "${INPUT_FULL}" = "true" ]; then
+            EXTRA_FLAGS+=("--full")
+          fi
+          node vendors/run-locomo-vendors.mjs \
+            --dataset data/locomo/locomo10.json \
+            --output results/2026-12/locomo-vendor-head2head.json \
+            --runs-dir results/runs/locomo-head2head \
+            --per-category "${INPUT_PER_CATEGORY}" \
+            --reader "${INPUT_READER}" \
+            --embedder "${INPUT_EMBEDDER}" \
+            --top-k "${INPUT_TOP_K}" \
+            --fpr-probes "${INPUT_FPR_PROBES}" \
+            --max-usd "${INPUT_MAX_USD}" \
+            ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
+
+      - name: Upload LoCoMo receipt and checkpoints
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: locomo-vendor-head2head-${{ github.run_id }}
+          path: |
+            results/2026-12/locomo-vendor-head2head.json
+            results/runs/locomo-head2head/
+          if-no-files-found: warn
+
+      - name: Commit and push receipt
+        if: ${{ inputs.commit_receipt }}
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ ! -s results/2026-12/locomo-vendor-head2head.json ]; then
+            echo "Receipt file missing or empty; skipping commit."
+            exit 1
+          fi
+          git config user.name "${GITHUB_ACTOR}"
+          git config user.email "${GITHUB_ACTOR_ID}+${GITHUB_ACTOR}@users.noreply.github.com"
+          git add results/2026-12/locomo-vendor-head2head.json
+          if git diff --cached --quiet; then
+            echo "No changes to results/2026-12/locomo-vendor-head2head.json."
+            exit 0
+          fi
+          git commit -m "bench(locomo): record 4-vendor head-to-head receipt"
+          git pull --rebase origin "${TARGET_BRANCH}"
+          git push origin HEAD:"${TARGET_BRANCH}"
