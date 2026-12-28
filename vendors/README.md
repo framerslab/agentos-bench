@@ -115,6 +115,27 @@ node vendors/run-writeback-vendors.mjs \
   --out ./results/writeback-mem0.json
 ```
 
+### Matched 4-Vendor `LoCoMo` Head-to-Head & Judge-FPR Audit (`vendors/run-locomo-vendors.mjs`)
+
+To evaluate `AgentOS Cognitive Memory` (`HybridRetriever` BM25 + Dense RRF), `Mastra` (`semanticRecall` over `LibSQLVector`), `ElizaOS` (`AgentRuntime` memory), and `Mem0 OSS` (`mem0ai/oss`) head-to-head on `LoCoMo` (`locomo10.json`) with isolated per-`(vendor, conversationId)` ingestion, read-only top-K retrieval, dual strict/lenient judging, and a stratified 50-probe judge-adversarial wrong-answer FPR audit:
+
+```bash
+pnpm build
+node vendors/run-locomo-vendors.mjs \
+  --dataset ./data/locomo/locomo10.json \
+  --output ./results/2026-12/locomo-vendor-head2head.json \
+  --runs-dir ./results/runs/locomo-head2head \
+  --per-category 20 \
+  --reader gpt-4o-2024-08-06 \
+  --fast-reader gpt-4o-mini-2024-07-18 \
+  --embedder text-embedding-3-small \
+  --top-k 20 \
+  --fpr-probes 50 \
+  --max-usd 8.0
+```
+
+Pass `--full` to run all `1,986` QA pairs across the `10` conversations. Completed conversation and FPR checkpoints in `--runs-dir` resume automatically when signatures match.
+
 ## Invitation to Upstream Maintainers
 
 These adapters are meant to be fair, transparent, and open to scrutiny. If you maintain **Mem0**, **Mastra**, **Zep / Graphiti**, **ElizaOS**, **Letta**, or another memory system and want to tune retrieval depth, extraction/observer models, search recipes, or add a new adapter, please open a pull request. Every adapter uses documented public APIs with per-case isolation and no vendor-specific prompt handicaps.

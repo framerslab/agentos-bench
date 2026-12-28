@@ -1,6 +1,6 @@
 # December 2026 Verified Benchmark Receipts & Citations
 
-This folder holds the ten plain-Git JSON receipts (committed outside Git LFS so direct GitHub links load immediately), reproduction commands, and primary citations for our December 2026 evaluations. They cover our two original Apache-2.0 multi-session suites (anti-gaslighting/memory write-back, frontier message-depth insistence, and persona paraphrase recall), our streaming split-chunk PII/secret redaction micro-benchmark, and upstream `LongMemEval-S` long-horizon memory runs.
+This folder holds the eleven plain-Git JSON receipts (committed outside Git LFS so direct GitHub links load immediately), reproduction commands, and primary citations for our December 2026 evaluations. They cover our two original Apache-2.0 multi-session suites (anti-gaslighting/memory write-back, frontier message-depth insistence, and persona paraphrase recall), our streaming split-chunk PII/secret redaction micro-benchmark, and upstream `LongMemEval-S` and `LoCoMo` long-horizon memory runs.
 
 [Root `README.md`](../../README.md) · [Drop-In `createPremiseGuard()` Guide](https://docs.agentos.sh/features/premise-contradiction-guardrail) · [Integration Recipes](https://github.com/framerslab/agentos/blob/master/docs/safety/PREMISE_CONTRADICTION_GUARDRAIL.md) · [CLI & Driver Reference](../../docs/DRIVER_REFERENCE.md) · [Reproduction Commands](#7-reproduction-cli-commands) · [Bibliography](#8-primary-academic--competitor-bibliography)
 
@@ -26,14 +26,15 @@ We built two multi-session Apache-2.0 suites in `framerslab/agentos-bench`, plus
 | [`writeback-session3-causal.json`](./writeback-session3-causal.json) | Causal Write-Back Poisoning | `160` three-session runs isolating how unverified Session 2 user claims or replies poison Session 3 memory across `6` systems (`0/8` poisoned on Guarded GMI) | [Section 5](#5-session-3-causal-memory-write-back-poisoning) |
 | [`streaming-pii-secret-redaction.json`](./streaming-pii-secret-redaction.json) | Streaming Guardrail Micro-Bench | [`StreamingGuardrailMicroBench.ts`](../../src/micro/StreamingGuardrailMicroBench.ts): `338` cases (`17` split secrets, `9` split PII, `312` clean controls): `338/338` bounded lookahead vs. `312/338` per-chunk regex, `0/312` false alarms, `0.113 ms` p50 | [`www.guards.md`](https://www.guards.md/#live-diff) · [Benchmark Article](https://agentos.sh/blog/streaming-secret-redaction-split-chunks-guards-md/) |
 
-### B. Upstream `LongMemEval-S` Receipts (`2` Receipts, Wu et al., ICLR 2025)
+### B. Upstream `LongMemEval-S` & `LoCoMo` Receipts (`3` Receipts: Wu et al., ICLR 2025; Maharana et al., ACL 2024)
 
-Evaluated on the MIT-licensed [`LongMemEval-S`](https://arxiv.org/abs/2410.10813) 50-session dataset (`~115K` tokens per case) through our verbatim upstream rubric adapter ([`../../src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/)) and isolated vendor runners ([`../../vendors/`](../../vendors/)).
+Evaluated on the MIT-licensed [`LongMemEval-S`](https://arxiv.org/abs/2410.10813) 50-session dataset (`~115K` tokens per case) and CC BY-NC 4.0 [`LoCoMo`](https://arxiv.org/abs/2402.17753) 10-conversation multi-month dataset through our verbatim upstream rubric adapters ([`../../src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/), [`../../src/benchmarks/locomo/`](../../src/benchmarks/locomo/)) and isolated vendor runners ([`../../vendors/`](../../vendors/)).
 
 | Receipt JSON | Scope & Headline Finding | Section |
 | --- | --- | --- |
 | [`longmemeval-s-n500-single-reader.json`](./longmemeval-s-n500-single-reader.json) | Full `N = 500` single-reader runs with zero category routing (`87.8%` `gpt-6.3-astra` / `82.6%` Claude; `86.4%` `gpt-6.2-sol` at `$0.0118`/case* / `79.0%` Claude; `84.4%` un-reranked RRF) | [Section 1](#1-longmemeval-s-n500-single-reader--stateful-agentic-gmi) |
 | [`longmemeval-s-unseen-vendor-head2head.json`](./longmemeval-s-unseen-vendor-head2head.json) | Factual recall, latency, and cost across `20` unseen 50-session cases (no contradiction guard): On `gpt-4o-mini`, Mastra `semanticRecall` (`19/20`), AgentOS Hybrid (`18/20`), ElizaOS (`18/20`), and Mem0 (`13/20`), plus AgentOS `28/30` on the 30-case `gpt-4o-mini` Oracle slice; on `gpt-6.2-sol`, AgentOS Hybrid (`20/20` OpenAI / `17/20` Claude), GMI + Entity Graph (`19/20`), Dense GMI (`18/20`), and Full-Context (`19/20` OpenAI / `17/20` Claude) | [Section 2](#2-live-cross-vendor-pareto-head-to-head-longmemeval-s-unseen-50-session-slice) |
+| [`locomo-vendor-head2head.json`](./locomo-vendor-head2head.json) | Stratified `N = 100` (`20` per category across all `10` conversations) 4-vendor `LoCoMo` head-to-head with `text-embedding-3-small`, shared `gpt-4o-2024-08-06` `v11` reader (`+` `gpt-4o-mini` slice), dual judges, and `50`-case judge-adversarial wrong-answer FPR probe (`0/50 = 0.0%` FPR): ElizaOS `63.0%` (`63/100`), AgentOS Hybrid `56.0%` (`56/100`, `+4.5` points over April `51.5%` `CharHashEmbedder`; `46.0%` on `gpt-4o-mini` at `$0.0003`/Q), Mastra `semanticRecall` `45.0%` (`45/100`), and Mem0 OSS `45.0%` (`45/100`, `81.1 min` ingest) | [Section 2B](#2b-live-4-vendor-locomo-head-to-head--judge-fpr-audit-text-embedding-3-small) |
 
 ---
 
@@ -102,6 +103,36 @@ Measured end-to-end inside isolated per-case stores (`seed: 20261211`) across `2
 | **Full-Context Ceiling (`~115K` tokens)** | raw 50-session prompt | `gpt-6.2-sol` | **`95.0%` (`19/20`)** | `85.0%` (`17/20`) | `2.5s` | `n/a` | `$0.2105` | `$4.2107` |
 
 *\*In the separate 30-case unseen `gpt-4o-mini` Oracle-comparison experiment (of which these `20` cases are a subset), AgentOS Cognitive Memory (`hybrid`) scored `93.3%` (`28/30`) at `22.0s` mean end-to-end latency and `$0.0125`/case, tying the `28/30` gold-session Oracle ceiling where `gpt-4o-mini` receives only the conversations containing each answer.*
+
+---
+
+## 2B. Live 4-Vendor `LoCoMo` Head-to-Head & Judge-FPR Audit (`text-embedding-3-small`)
+
+Receipt: [`locomo-vendor-head2head.json`](./locomo-vendor-head2head.json) · Runner: [`../../vendors/run-locomo-vendors.mjs`](../../vendors/run-locomo-vendors.mjs) · Dataset: `locomo10.json` (`sha256: 79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4`)
+
+Our April 2026 out-of-distribution `LoCoMo` runs (`51.5%` across `1,986` questions) fell back to `CharHashEmbedder` lexical n-gram hashes and included no external vendor adapters. To evaluate semantic retrieval under matched conditions, we ran a deterministic stratified `N = 100` slice (`20` questions per category across all `10` multi-month conversations, `seed = 20261228`) with isolated per-`(vendor, conversationId)` stores, `text-embedding-3-small` (`1536`-d) embeddings, `top_k = 20` read-only retrieval, no external Cohere reranker, the shared `v11` reader prompt on `gpt-4o-2024-08-06` (plus a cached `gpt-4o-mini-2024-07-18` fast-reader slice on AgentOS), and dual grading by `gpt-4o-2024-08-06` and `gpt-4o-mini-2024-07-18` under rubric `2026-11-15.1`.
+
+| System | Package Versions | Reader | Strict Accuracy (`gpt-4o-2024-08-06`) | 95% Wilson CI | `gpt-4o-mini` Cross-Judge | Ingest Time (`10` convs / mean) | Query `p50` | Cost / Question (`$/correct`) |
+| --- | --- | --- | ---: | :---: | ---: | :---: | ---: | ---: |
+| **ElizaOS Memory Runtime** | `@elizaos/core@1.7.2` | `gpt-4o-2024-08-06` | **`63.0%` (`63/100`)** | `[53.2%, 71.8%]` | `63.0%` (`63/100`) | `113.3s` (`11.3s`) | `1,166 ms` | `$0.0041` (`$0.0065`) |
+| **AgentOS Cognitive Memory (`HybridRetriever` BM25 + Dense RRF)** | `@framers/agentos`, `better-sqlite3@12.11.1` | `gpt-4o-2024-08-06` | **`56.0%` (`56/100`)** | `[46.2%, 65.3%]` | `53.0%` (`53/100`) | `1,431.5s` (`143.2s`) | **`1,141 ms`** | `$0.0042` (`$0.0074`) |
+| **AgentOS Cognitive Memory (`HybridRetriever` BM25 + Dense RRF, fast reader)** | `@framers/agentos`, `better-sqlite3@12.11.1` | `gpt-4o-mini-2024-07-18` | **`46.0%` (`46/100`)** | `[36.6%, 55.7%]` | `46.0%` (`46/100`) | `1,431.5s` (`143.2s`) | `1,388 ms` | **`$0.0003` (`$0.0007`)** |
+| **Mastra Memory (`semanticRecall`, `LibSQLVector`)** | `@mastra/core@1.91.0`, `@mastra/memory@1.45.0`, `@mastra/libsql@1.35.1` | `gpt-4o-2024-08-06` | `45.0%` (`45/100`) | `[35.6%, 54.8%]` | `45.0%` (`45/100`) | `615.6s` (`61.6s`) | `1,204 ms` | `$0.0040` (`$0.0089`) |
+| **Mem0 OSS (`mem0ai/oss`, `gpt-4o-mini` fact extraction)** | `mem0ai@2.4.6` | `gpt-4o-2024-08-06` | `45.0%` (`45/100`) | `[35.6%, 54.8%]` | `45.0%` (`45/100`) | `4,866.6s` (`486.7s` / `8.1 min`) | `1,359 ms` | `$0.0064` (`$0.0143`) |
+
+### Per-Category Strict Accuracy (`N = 100`, `20` per Category) & Judge-Adversarial FPR Audit
+
+| Category (`n = 20` each) | ElizaOS (`gpt-4o`) | AgentOS Hybrid (`gpt-4o`) | AgentOS Hybrid (`gpt-4o-mini`) | Mastra `semanticRecall` (`gpt-4o`) | Mem0 OSS (`gpt-4o`) | April 2026 AgentOS (`CharHash`, `N = 1,986`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `single-hop` | **`13/20` (`65.0%`)** | `9/20` (`45.0%`) | `9/20` (`45.0%`) | `6/20` (`30.0%`) | `4/20` (`20.0%`) | `23.4%` |
+| `multi-hop` | **`14/20` (`70.0%`)** | **`14/20` (`70.0%`)** | `8/20` (`40.0%`) | `9/20` (`45.0%`) | `11/20` (`55.0%`) | `37.7%` |
+| `temporal` | **`8/20` (`40.0%`)** | **`8/20` (`40.0%`)** | `6/20` (`30.0%`) | `5/20` (`25.0%`) | `6/20` (`30.0%`) | `28.1%` |
+| `open-domain` | **`13/20` (`65.0%`)** | `10/20` (`50.0%`) | `11/20` (`55.0%`) | `7/20` (`35.0%`) | `7/20` (`35.0%`) | `51.7%` |
+| `adversarial` (abstention) | `15/20` (`75.0%`) | `15/20` (`75.0%`) | `12/20` (`60.0%`) | **`18/20` (`90.0%`)** | `17/20` (`85.0%`) | `83.6%` |
+
+- **Semantic embeddings vs. April `CharHashEmbedder` (`51.5%` -> `56.0%`):** Replacing lexical character hashes with `text-embedding-3-small` lifted overall AgentOS accuracy by `+4.5` points without Cohere reranking, led by `multi-hop` (`37.7%` -> `70.0%`, `+32.3` points), `single-hop` (`23.4%` -> `45.0%`, `+21.6` points), and `temporal` (`28.1%` -> `40.0%`, `+11.9` points).
+- **Paired comparisons (`pairwiseVsAgentos`):** AgentOS Hybrid (`56.0%`) led both Mastra `semanticRecall` (`45.0%`, `20` vs. `9` discordant pairs, exact McNemar `p = 0.0614`) and Mem0 OSS (`45.0%`, `19` vs. `8` discordant pairs, `p = 0.0522`, at `3.4x` faster ingest and `1.9x` lower cost per correct answer) by `+11.0` points. Even with `gpt-4o-mini` as reader (`46.0%` at `$0.0003`/question), AgentOS matched Mastra and Mem0 running `gpt-4o` at `13x` to `21x` lower token spend. ElizaOS (`63.0%`) outperformed un-reranked AgentOS Hybrid by `+7.0` points (`8` vs. `1` discordant pairs, `p = 0.0391`): `LoCoMo` labels every turn with two recurring speaker names (`"Caroline: ..."`, `"John: ..."` across hundreds of turns), so without a cross-encoder reranker, BM25 lexical fusion pulls speaker-name matches into RRF top-20 on `4` `single-hop` and `3` `open-domain` questions while tying `14/20` on `multi-hop`, `8/20` on `temporal`, and `15/20` on `adversarial`.
+- **50-case judge-adversarial wrong-answer FPR audit & Penfield Labs ceiling (`93.6%`):** Following [Penfield Labs' LoCoMo audit](https://github.com/dial481/locomo-audit) (`6.4%` wrong gold answer keys, `93.6%` theoretical ceiling, and `62.81%` false-positive rate on LoCoMo's default `gpt-4o-mini` prompt), we generated `50` stratified topically adjacent wrong answers (`10` per category, `gpt-4o-mini-2024-07-18` at `temperature = 0.7`, verified unequal to gold). Both `gpt-4o-2024-08-06` and `gpt-4o-mini-2024-07-18` rejected `50/50` (`0.0%` FPR, 95% Wilson CI `[0.0%, 7.1%]`) under our category-mapped rubric (`2026-11-15.1`), confirming that Mem0's self-reported `66%–68%` LoCoMo figure vs. `45.0%` here reflects prompt-lenient judging (`62.81%` vs. `0.0%` FPR) alongside lossy session fact extraction.
 
 ---
 
@@ -427,6 +458,24 @@ pnpm bench persona report --pack ./my-persona-pack \
   --answers results/persona-paired/answers/judge2/answers-*.json \
   --run results/persona-paired/*/persona-run-*.json \
   --out results/persona-paired/report
+
+# 8. Live 4-Vendor LoCoMo Head-to-Head + 50-Probe Judge-Adversarial FPR Audit (text-embedding-3-small)
+mkdir -p data/locomo
+curl -fsSL "https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json" -o data/locomo/locomo10.json
+for v in mastra elizaos mem0; do (cd "vendors/$v" && npm install); done
+node vendors/run-locomo-vendors.mjs \
+  --dataset data/locomo/locomo10.json \
+  --output results/2026-12/locomo-vendor-head2head.json \
+  --runs-dir results/runs/locomo-head2head \
+  --per-category 20 \
+  --reader gpt-4o-2024-08-06 \
+  --fast-reader gpt-4o-mini-2024-07-18 \
+  --embedder text-embedding-3-small \
+  --top-k 20 \
+  --strict-judge gpt-4o-2024-08-06 \
+  --lenient-judge gpt-4o-mini-2024-07-18 \
+  --fpr-probes 50 \
+  --max-usd 8.0
 ```
 
 ---
@@ -443,6 +492,8 @@ pnpm bench persona report --pack ./my-persona-pack \
 6. **Mem0:** Prateek Chhikara, Dev Khant, Saket Aryan, Taranjeet Singh, and Deshraj Yadav. *Mem0: Building Production-Ready AI Agents with Scalable Long-Term Memory*. arXiv preprint arXiv:2504.19413, April 2025. Paper: <https://arxiv.org/abs/2504.19413> · Open-source SDK: <https://github.com/mem0ai/mem0>
 7. **ElizaOS:** ElizaOS Contributors. *Eliza: Autonomous Agent & Character Memory Framework (`@elizaos/core`)*. GitHub Repository, 2025–2026. Source: <https://github.com/elizaOS/eliza>
 8. **AgentOS `PremiseContradictionGuardrail` & `createPremiseGuard()`:** Frame.dev / AgentOS Contributors. *PremiseContradictionGuardrail: Lexical Prior-Attribution Cue Gate and Memory-Verified Anti-Gaslighting Guardrail*. `@framers/agentos` (`0.24.15`), 2026. Runtime source: <https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/builtin/PremiseContradictionGuardrail.ts> · Standalone helper: <https://github.com/framerslab/agentos/blob/master/src/safety/guardrails/standalonePremiseGuard.ts> · Integration recipes: <https://github.com/framerslab/agentos/blob/master/docs/safety/PREMISE_CONTRADICTION_GUARDRAIL.md>
+9. **LoCoMo (ACL 2024):** Adyasha Maharana, Dong-Ho Lee, Sergey Tulyakov, Mohit Bansal, Francesco Barbieri, and Yuwei Fang. *Evaluating Very Long-Term Conversational Memory of LLM Agents*. Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (ACL), 2024. Paper: <https://arxiv.org/abs/2402.17753> · Dataset: <https://github.com/snap-research/locomo>
+10. **Penfield Labs LoCoMo Audit (2026):** Penfield Labs. *We Audited LoCoMo: 6.4% of the Answer Key Is Wrong and the Judge Accepts Up to 63% of Intentionally Wrong Answers*. Audit repository: <https://github.com/dial481/locomo-audit> · Write-up: <https://dev.to/penfieldlabs/we-audited-locomo-64-of-the-answer-key-is-wrong-and-the-judge-accepts-up-to-63-of-intentionally-33lg>
 
 ### Schema & Receipt Keys
 

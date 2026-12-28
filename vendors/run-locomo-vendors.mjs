@@ -1544,6 +1544,7 @@ function checkpointSignature(args, selectedCases, extra = {}) {
 
 async function runJudgeAdversarialFprProbe({
   probeCases,
+  datasetSha256,
   args,
   openaiClient,
   tap,
@@ -1557,7 +1558,13 @@ async function runJudgeAdversarialFprProbe({
         synthModel: DEFAULT_FPR_SYNTH_MODEL,
         strictJudge: args.strictJudge,
         lenientJudge: args.lenientJudge,
-        probeIds: probeCases.map((c) => c.id),
+        datasetSha256: datasetSha256 || '',
+        probes: probeCases.map((c) => ({
+          id: c.id,
+          question: c.question,
+          expected: c.expected,
+          type: c.type,
+        })),
       }),
     )
     .digest('hex')
@@ -1891,6 +1898,7 @@ async function main() {
       args.fprProbes > 0
         ? await runJudgeAdversarialFprProbe({
             probeCases: fprProbeCases,
+            datasetSha256,
             args,
             openaiClient,
             tap,
@@ -1916,6 +1924,7 @@ async function main() {
       const sig = checkpointSignature(args, selectedCases, {
         vendorId,
         datasetSha256,
+        sdkVersions: sdkVersionsByVendor[vendorId] ?? {},
         fastReader: fastEnabledForVendor ? args.fastReader : null,
       });
       const vendorCheckpointPath = path.join(args.runsDir, `${vendorId}.json`);

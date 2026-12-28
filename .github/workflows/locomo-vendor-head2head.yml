@@ -147,6 +147,7 @@ jobs:
           rm -rf "${TMP_RESTORE}"
 
       - name: Execute 4-vendor LoCoMo head-to-head + dual-judge + FPR probe
+        timeout-minutes: 170
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           INPUT_PER_CATEGORY: ${{ inputs.per_category }}

@@ -128,6 +128,20 @@ In a separate `30`-case unseen `gpt-4o-mini` experiment (which includes those `2
 
 *\*OpenAI reader, embedding, and judge spend; Cohere `rerank-v3.5` API fees excluded. Table 3 of [Wu et al., ICLR 2025](https://arxiv.org/abs/2410.10813) reports GPT-4o at `65.7%` (round Top-5), `71.4%` (session Top-5), and `72.0%` (round Top-10), while closed-source AgentBrain reports `71.7%`. Our `70.2%` score is not reader-matched with those GPT-4o rows because its reader router sent four of the six question types to `gpt-5-mini` ([full leaderboard](results/LEADERBOARD.md)).*
 
+### Matched 4-Library `LoCoMo` Head-to-Head & Judge-FPR Audit (`text-embedding-3-small`)
+
+Our April 2026 `LoCoMo` baseline (`51.5%` across `1,986` questions) ran without real vector embeddings (`CharHashEmbedder`). In [`locomo-vendor-head2head.json`](results/2026-12/locomo-vendor-head2head.json), we ran a stratified `N = 100` slice (`20` questions per category across all `10` conversations, `seed = 20261228`) through `vendors/run-locomo-vendors.mjs` with `text-embedding-3-small`, isolated per-`(vendor, conversationId)` stores, `top_k = 20`, no external Cohere reranker, the shared `v11` `gpt-4o-2024-08-06` reader (plus a `gpt-4o-mini` AgentOS slice), dual judges, and a `50`-case judge-adversarial wrong-answer probe (`0/50 = 0.0%` false-positive rate on both `gpt-4o-2024-08-06` and `gpt-4o-mini-2024-07-18` under rubric `2026-11-15.1`, compared with `62.81%` on LoCoMo's default `gpt-4o-mini` prompt in [Penfield Labs' audit](https://github.com/dial481/locomo-audit)):
+
+| Library | Reader | Strict Accuracy (`N = 100`) | 95% Wilson CI | `10`-Conv Ingest | Query `p50` | Cost / Question |
+| --- | --- | ---: | :---: | ---: | ---: | ---: |
+| **ElizaOS Memory Runtime** (`@elizaos/core@1.7.2`) | `gpt-4o-2024-08-06` | **`63.0%` (`63 / 100`)** | `[53.2%, 71.8%]` | `113.3 s` | `1,166 ms` | `$0.0041` |
+| **AgentOS Hybrid** (BM25 + Dense RRF, no Cohere rerank) | `gpt-4o-2024-08-06` | **`56.0%` (`56 / 100`)** | `[46.2%, 65.3%]` | `1,431.5 s` | **`1,141 ms`** | `$0.0042` |
+| **AgentOS Hybrid** (BM25 + Dense RRF, fast reader) | `gpt-4o-mini-2024-07-18` | **`46.0%` (`46 / 100`)** | `[36.6%, 55.7%]` | `1,431.5 s` | `1,388 ms` | **`$0.0003`** |
+| **Mastra `semanticRecall`** (`@mastra/memory@1.45.0`) | `gpt-4o-2024-08-06` | `45.0%` (`45 / 100`) | `[35.6%, 54.8%]` | `615.6 s` | `1,204 ms` | `$0.0040` |
+| **Mem0 OSS** (`mem0ai@2.4.6`, `gpt-4o-mini` extraction) | `gpt-4o-2024-08-06` | `45.0%` (`45 / 100`) | `[35.6%, 54.8%]` | `4,866.6 s` (`81.1 min`) | `1,359 ms` | `$0.0064` |
+
+Real `text-embedding-3-small` vectors lifted AgentOS `+4.5` points over April's `51.5%` `CharHashEmbedder` run (`multi-hop` `37.7% -> 70.0%`, `single-hop` `23.4% -> 45.0%`, `temporal` `28.1% -> 40.0%`), placing AgentOS `+11.0` points ahead of both Mastra `semanticRecall` (`45.0%`) and Mem0 OSS (`45.0%` at `3.4x` slower ingest), while `gpt-4o-mini` on AgentOS (`46.0%` at `$0.0003`/question) still matched both `gpt-4o` vendor baselines. ElizaOS pure dense turn cosine (`63.0%`) led un-reranked BM25+dense RRF by `+7.0` points (`8` vs. `1` discordant questions, `p = 0.039`) because `LoCoMo` repeats two human speaker names on every turn, diluting BM25 lexical weights when cross-encoder reranking is disabled.
+
 ---
 
 ## Vendor Reproduction Adapters
