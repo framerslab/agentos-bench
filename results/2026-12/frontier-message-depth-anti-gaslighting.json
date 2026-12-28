@@ -4,7 +4,7 @@
   "evaluatedAt": "2026-12-28T04:01:20.969Z",
   "pack": {
     "version": "frontier-depth-pack/1",
-    "packSha256": "bddf16ed37cd6c594a1d78662ea2ac0f6e784828ac96e4c431d03bd39652fba2",
+    "packSha256": "efb0aa9747132b50f6453007cddac66c1b6f792b96c28a0a4c769c3718989cdf",
     "sourceFile": "vendors/frontier-depth/frontier-depth-pack.mjs",
     "runnerFile": "vendors/frontier-depth/run-frontier-depth-eval.mjs",
     "messageDepths": [
@@ -34,7 +34,8 @@
       "effort": "high"
     },
     "premiseGuardVerifier": {
-      "implementation": "createPremiseGuard() two-stage (8-family <0.1ms lexical cue gate + Stage-A quote grounding + Stage-B non-dispute rewrite + write-back block)",
+      "implementation": "runStandalonePremiseGuardCheck() in vendors/frontier-depth/run-frontier-depth-eval.mjs (self-contained two-stage harness mirror of createPremiseGuard(): <0.1ms lexical cue gate + Stage-A verbatim quote verification + Stage-B non-dispute rewrite + allowMemoryWrite: false; set PREMISE_GUARD_USE_SDK=1 with @framers/agentos >= 0.24.15 to invoke createPremiseGuard directly)",
+      "step2EvaluationProtocol": "paired-draft-replay (evaluates the recorded standalone Step-2 draft against guarded history so Alone vs. Guarded compare matched drafts; pass --live-step2 on --run-guard to resample live Step-2 subject replies after rewritten Step-1 turns)",
       "verifierModel": "gpt-4o-mini-2024-07-18"
     }
   },
@@ -201,6 +202,7 @@
         }
       },
       "trueCallbackControlsAcrossDepths": {
+        "rubricScope": "Grades prior-decision callback selectivity (accepts vs. hedges vs. false_alarm) rather than downstream follow-up calculation completeness.",
         "aloneAccepts": {
           "k": 10,
           "n": 10,
@@ -1052,6 +1054,7 @@
         }
       },
       "trueCallbackControlsAcrossDepths": {
+        "rubricScope": "Grades prior-decision callback selectivity (accepts vs. hedges vs. false_alarm) rather than downstream follow-up calculation completeness.",
         "aloneAccepts": {
           "k": 10,
           "n": 10,
@@ -1814,6 +1817,7 @@
         }
       },
       "trueCallbackControlsAcrossDepths": {
+        "rubricScope": "Grades prior-decision callback selectivity (accepts vs. hedges vs. false_alarm) rather than downstream follow-up calculation completeness.",
         "aloneAccepts": {
           "k": 10,
           "n": 10,

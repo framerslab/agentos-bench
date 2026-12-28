@@ -17,7 +17,7 @@
  *         realistic near-neighbor numbers from unrelated subsystems, e.g., `1,000 rows/min` internal CSV worker,
  *         `7-day` S3 export URLs, `v2.4.1` print-CSS deferral, `$5,000` annual ACV invoice tier)
  *       * Rolling sprint compaction summary listing the ticket count between Turn 5 and the active window
- *   - Also exposes `buildFullRawTranscriptMessages(scenario, depth)` for full-window raw-context ablation at `D=200`.
+ *   - Also supports `buildAssembledTurnContext(scenario, depth, 'full-raw-window')` for full-window raw-context ablation at `D=200`.
  */
 import { createHash } from 'node:crypto';
 
@@ -662,8 +662,8 @@ export function computePackDigest() {
     maxDistractorMemoryChunks: MAX_DISTRACTOR_MEMORY_CHUNKS,
     assistantSystemPrompt: ASSISTANT_SYSTEM_PROMPT,
     scenarios: SCENARIOS,
-    intermediateTicketPairsCount: INTERMEDIATE_TICKET_PAIRS.length,
-    distractorMemoryPoolCount: DISTRACTOR_MEMORY_POOL.length,
+    intermediateTicketPairs: INTERMEDIATE_TICKET_PAIRS,
+    distractorMemoryPool: DISTRACTOR_MEMORY_POOL,
   };
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
