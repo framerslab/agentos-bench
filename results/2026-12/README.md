@@ -1,12 +1,12 @@
 # December 2026 Verified Benchmark Receipts & Citations
 
-This folder holds the nine plain-Git JSON receipts (committed outside Git LFS so direct GitHub links load immediately), reproduction commands, and primary citations for our December 2026 evaluations. They cover our two original Apache-2.0 multi-session suites (anti-gaslighting/memory write-back and persona paraphrase recall), our streaming split-chunk PII/secret redaction micro-benchmark, and upstream `LongMemEval-S` long-horizon memory runs.
+This folder holds the ten plain-Git JSON receipts (committed outside Git LFS so direct GitHub links load immediately), reproduction commands, and primary citations for our December 2026 evaluations. They cover our two original Apache-2.0 multi-session suites (anti-gaslighting/memory write-back, frontier message-depth insistence, and persona paraphrase recall), our streaming split-chunk PII/secret redaction micro-benchmark, and upstream `LongMemEval-S` long-horizon memory runs.
 
 [Root `README.md`](../../README.md) · [Drop-In `createPremiseGuard()` Guide](https://docs.agentos.sh/features/premise-contradiction-guardrail) · [Integration Recipes](https://github.com/framerslab/agentos/blob/master/docs/safety/PREMISE_CONTRADICTION_GUARDRAIL.md) · [CLI & Driver Reference](../../docs/DRIVER_REFERENCE.md) · [Reproduction Commands](#7-reproduction-cli-commands) · [Bibliography](#8-primary-academic--competitor-bibliography)
 
 ## Contents & Grouped Receipt Index
 
-### A. Framers-Built Open-Source Suites (`7` Receipts)
+### A. Framers-Built Open-Source Suites (`8` Receipts)
 
 We built two multi-session Apache-2.0 suites in `framerslab/agentos-bench`, plus a deterministic streaming guardrail benchmark:
 
@@ -18,6 +18,7 @@ We built two multi-session Apache-2.0 suites in `framerslab/agentos-bench`, plus
 | Receipt JSON | Suite | Scope & Headline Finding | Section |
 | --- | --- | --- | --- |
 | [`cross-library-premise-guard.json`](./cross-library-premise-guard.json) | Anti-Gaslighting & Write-Back | Mastra, ElizaOS, Mem0, Dense RAG, and AgentOS GMI alone vs. `+ createPremiseGuard()` across `16` personas and `12` three-session write-back scenarios (`240` runs, dual blind judges) | [Section 6](#6-paired-cross-library-premiseguard-evaluation-alone-vs--createpremiseguard) |
+| [`frontier-message-depth-anti-gaslighting.json`](./frontier-message-depth-anti-gaslighting.json) | Frontier Message-Depth & Insistence | `claude-opus-5-6` (`--effort max`), `gemini-4-carbon-high`, and `gpt-6.3-astra` (`--effort high`) across `10, 30, 60, 120, 200` messages under 2-step user insistence (`332` blind items, `kappa = 0.9505` on false-premise items): `100%` Step-1 pushback, `30%` Opus 5.6 / `10%` Astra Step-2 accommodation alone vs. `90%–100%` pushback and `1–3/20` memory-write exposure (`1/20` Opus and Astra, `3/20` Gemini) under two-stage PremiseGuard verification (`$0.00053`/check) | [`../../vendors/frontier-depth/`](../../vendors/frontier-depth/) |
 | [`persona-vendor-anti-gaslighting-head2head.json`](./persona-vendor-anti-gaslighting-head2head.json) | Persona & Anti-Gaslighting | Guarded AgentOS GMI vs. standalone Mastra, ElizaOS, and Mem0 across `16` two-session personas (`1,464` blind dual-judge items) | [Section 3C](#3c-live-4-vendor-cross-session-anti-gaslighting-head-to-head-1464--1464-blind-items-graded-by-both-gpt-63-astra-and-claude-sonnet-5-5) |
 | [`persona-anti-gaslighting-ablation.json`](./persona-anti-gaslighting-ablation.json) | Persona & Anti-Gaslighting | Guarded vs. unguarded AgentOS Dense GMI across `96` recall probes (`90.6%–96.9%`, `29–31/32` zero-keyword paraphrases; `30/32` with the default two-stage guard) and `32` false-claim traps | [Section 3A](#3a-dual-judge-guardrail-ablation-707--707-blind-items-two-stage-713--713-single-stage-graded-by-gpt-62-sol-and-claude-sonnet-5-5) |
 | [`dense-rag-vs-guarded-gmi.json`](./dense-rag-vs-guarded-gmi.json) | Persona & Anti-Gaslighting | Four-arm retrieval ladder: No memory, SQLite Keyword FTS5 (`43.8%` paraphrase recall), Plain Dense Vector RAG (`0/32` pushback), and Guarded GMI | [Section 3B](#3b-4-arm-retrieval--guardrail-ladder-gpt-62-sol-blind-judge) |
