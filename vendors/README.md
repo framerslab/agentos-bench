@@ -120,7 +120,10 @@ node vendors/run-writeback-vendors.mjs \
 To evaluate `AgentOS Cognitive Memory` (`HybridRetriever` BM25 + Dense RRF), `Mastra` (`semanticRecall` over `LibSQLVector`), `ElizaOS` (`AgentRuntime` memory), and `Mem0 OSS` (`mem0ai/oss`) head-to-head on `LoCoMo` (`locomo10.json`) with isolated per-`(vendor, conversationId)` ingestion, read-only top-K retrieval, dual strict/lenient judging, and a stratified 50-probe judge-adversarial wrong-answer FPR audit:
 
 ```bash
-pnpm build
+pnpm install && pnpm build
+mkdir -p data/locomo
+curl -fsSL "https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json" -o data/locomo/locomo10.json
+for v in mastra elizaos mem0; do (cd "vendors/$v" && npm install); done
 node vendors/run-locomo-vendors.mjs \
   --dataset ./data/locomo/locomo10.json \
   --output ./results/2026-12/locomo-vendor-head2head.json \
