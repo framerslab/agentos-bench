@@ -2496,8 +2496,8 @@ packages:
       socks:
         optional: true
 
-  mongoose@8.24.12:
-    resolution: {integrity: sha512-Mr36sdQfeh7u33UiWSr1A8gN6it+PWNI7evEYNejmE7xXk8gEAqfzR7yyK53c/DvmMrkdxVHjz6Lj09Ihp2ylA==}
+  mongoose@8.24.15:
+    resolution: {integrity: sha512-u3mYTQMI9MikXU0zIEwgp3ZKtZc+M4eZVBGjKv1xb9gj9UBiwWuZbpPCveGUyDnOobO/KKg8gpJkL6JBhxSXmQ==}
     engines: {node: '>=16.20.1'}
 
   mpath@0.9.0:
@@ -6275,7 +6275,7 @@ snapshots:
       bson: 6.10.4
       mongodb-connection-string-url: 3.0.2
 
-  mongoose@8.24.12(supports-color@7.2.0):
+  mongoose@8.24.15(supports-color@7.2.0):
     dependencies:
       bson: 6.10.4
       kareem: 2.6.3
@@ -6320,7 +6320,7 @@ snapshots:
       apparatus: 0.0.10
       dotenv: 16.6.1
       memjs: 1.3.2
-      mongoose: 8.24.12(supports-color@7.2.0)
+      mongoose: 8.24.15(supports-color@7.2.0)
       pg: 8.23.1
       redis: 4.7.1
       safe-stable-stringify: 2.5.0
