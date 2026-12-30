@@ -18,6 +18,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { countTokens } from 'gpt-tokenizer';
 import {
   READER_PROMPT_VERSION,
   RUBRIC_VERSION,
@@ -89,7 +90,24 @@ const SYNTH_SYSTEM_PROMPT = [
 const BRACKET_DATE_PREFIX_RE = /^\[[^\]]+\]\s/;
 const SAFE_TURN_EMBED_CHARS = 6000;
 const ELIZA_EMBED_BATCH_SIZE = 64;
-const AGENTOS_SCORE_FLOOR = 0.2;
+const AGENTOS_EMBED_BATCH_SIZE = 64;
+const BENCH_SESSION_TAG_PREFIX = 'bench-session:';
+const CANONICAL_ROLE_LABELS = new Set(['user', 'assistant', 'system']);
+
+export const NEUTRAL_TRAITS = Object.freeze({
+  honesty: 0.5,
+  emotionality: 0.5,
+  extraversion: 0.5,
+  agreeableness: 0.5,
+  conscientiousness: 0.5,
+  openness: 0.5,
+});
+
+export const NEUTRAL_MOOD = Object.freeze({
+  valence: 0,
+  arousal: 0,
+  dominance: 0,
+});
 
 const USAGE = `Usage: node vendors/run-locomo-vendors.mjs [options]
 
@@ -686,15 +704,342 @@ async function createDirectOpenAIClient(openaiKey, loaders) {
   };
 }
 
-function readAgentosSdkVersions() {
-  const rootReq = createRequire(path.join(REPO_ROOT, 'package.json'));
+export function splitForEmbedding(chunk, maxChars = SAFE_TURN_EMBED_CHARS) {
+  const str = String(chunk ?? '');
+  if (str.length <= maxChars) return [str];
+  const mid = Math.floor(str.length / 2);
+  const searchFrom = Math.max(0, mid - 500);
+  const searchTo = Math.min(str.length, mid + 500);
+  const windowStr = str.slice(searchFrom, searchTo);
+  let cut = windowStr.indexOf('\n');
+  if (cut < 0) cut = windowStr.lastIndexOf(' ');
+  const splitAt = cut >= 0 ? searchFrom + cut + 1 : mid;
+  return [
+    ...splitForEmbedding(str.slice(0, splitAt), maxChars),
+    ...splitForEmbedding(str.slice(splitAt), maxChars),
+  ];
+}
+
+export function countExcerptTokens(text) {
+  const str = String(text ?? '');
+  if (str.length === 0) return 0;
+  return countTokens(str, { disallowedSpecial: new Set() });
+}
+
+export function countDeliveredExcerptTokens(excerpts) {
+  if (!Array.isArray(excerpts) || excerpts.length === 0) return 0;
+  let total = 0;
+  for (const item of excerpts) {
+    const text = typeof item === 'string' ? item : String(item?.content ?? '');
+    if (text.length > 0) {
+      total += countExcerptTokens(text);
+    }
+  }
+  return total;
+}
+
+export function collectConversationSpeakers(sessions) {
+  const seen = new Set();
+  const speakers = [];
+  for (const session of sessions ?? []) {
+    for (const turn of session?.turns ?? []) {
+      let candidate = '';
+      if (typeof turn?.speaker === 'string' && turn.speaker.trim().length > 0) {
+        candidate = turn.speaker.trim();
+      } else if (typeof turn?.content === 'string') {
+        const trimmed = turn.content.trim();
+        const colonIdx = trimmed.indexOf(': ');
+        if (colonIdx > 0 && colonIdx <= 40) {
+          candidate = trimmed.slice(0, colonIdx).trim();
+        }
+      }
+      if (!candidate) continue;
+      const lower = candidate.toLowerCase();
+      if (CANONICAL_ROLE_LABELS.has(lower) || seen.has(lower)) continue;
+      seen.add(lower);
+      speakers.push(candidate);
+    }
+  }
+  return speakers;
+}
+
+export function buildAgentosLocomoBatchItems(
+  sessions,
+  { chunkConversationExchanges, knownSpeakers = [], nowMs = Date.now() },
+) {
+  const safeNowMs = Math.max(1000, Math.trunc(nowMs));
+  const safeMaxItemMs = Math.max(1000, safeNowMs - 60_000);
+  const items = [];
+  const tags = [];
+  let maxSessionTimestampMs = 0;
+  let maxItemTimestampMs = 0;
+
+  for (let sIdx = 0; sIdx < (sessions ?? []).length; sIdx += 1) {
+    const session = sessions[sIdx];
+    const sessionTag = `${BENCH_SESSION_TAG_PREFIX}${session.sessionId}`;
+    const validTurns = (session.turns || []).filter(
+      (t) => typeof t?.content === 'string' && t.content.trim().length > 0,
+    );
+    if (validTurns.length === 0) continue;
+
+    const baseDate = parseLocomoSessionDate(
+      session.date,
+      new Date(Date.UTC(2023, 0, 1 + sIdx)),
+    );
+    const sessionTimestampMs = Math.max(1000, Math.trunc(baseDate.getTime()));
+    if (sessionTimestampMs > maxSessionTimestampMs) {
+      maxSessionTimestampMs = sessionTimestampMs;
+    }
+
+    const chunks = chunkConversationExchanges(validTurns, {
+      windowSize: 3,
+      overlapTurns: 1,
+      header: session.date ? `[${session.date}]` : undefined,
+      knownSpeakers,
+    });
+
+    let chunkIdx = 0;
+    for (const chunk of chunks) {
+      const text = typeof chunk?.text === 'string' ? chunk.text : '';
+      if (!text.trim()) continue;
+      for (const piece of splitForEmbedding(text)) {
+        const trimmedPiece = piece.trim();
+        if (!trimmedPiece) continue;
+        const itemAt = Math.min(safeMaxItemMs, sessionTimestampMs + chunkIdx * 1000);
+        if (itemAt > maxItemTimestampMs) {
+          maxItemTimestampMs = itemAt;
+        }
+        items.push({
+          input: trimmedPiece,
+          mood: NEUTRAL_MOOD,
+          gmiMood: '',
+          options: {
+            at: itemAt,
+            type: 'episodic',
+            scope: 'user',
+            scopeId: 'bench',
+            tags: [sessionTag],
+          },
+        });
+        tags.push(sessionTag);
+        chunkIdx += 1;
+      }
+    }
+  }
+
+  const baseAnchorMs =
+    maxSessionTimestampMs > 0
+      ? Math.max(maxSessionTimestampMs + 3_600_000, maxItemTimestampMs + 60_000)
+      : safeNowMs;
+  const retrievalAnchorMs = Math.min(safeNowMs, Math.max(1000, Math.trunc(baseAnchorMs)));
+
+  return {
+    items,
+    tags,
+    maxSessionTimestampMs,
+    retrievalAnchorMs,
+  };
+}
+
+export function formatAgentosRetrievedExcerpts(rawList, topK) {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  return rawList
+    .slice(0, topK)
+    .map((t) => ({
+      content: String(t?.content ?? '').trim(),
+      score:
+        typeof t?.rrfScore === 'number' && Number.isFinite(t.rrfScore)
+          ? t.rrfScore
+          : typeof t?.retrievalScore === 'number' && Number.isFinite(t.retrievalScore)
+            ? t.retrievalScore
+            : 0,
+    }))
+    .filter((e) => e.content.length > 0);
+}
+
+export class MinimalWorkingMemoryBacking {
+  constructor(id = `bench-wm-${randomUUID().slice(0, 8)}`) {
+    this.id = id;
+    this.store = new Map();
+  }
+
+  async initialize(_gmiInstanceId, _config) {}
+
+  async set(key, value) {
+    this.store.set(key, value);
+  }
+
+  async get(key) {
+    return this.store.get(key);
+  }
+
+  async delete(key) {
+    this.store.delete(key);
+  }
+
+  async getAll() {
+    return Object.fromEntries(this.store.entries());
+  }
+
+  async clear() {
+    this.store.clear();
+  }
+
+  async size() {
+    return this.store.size;
+  }
+
+  async has(key) {
+    return this.store.has(key);
+  }
+
+  async close() {
+    this.store.clear();
+  }
+}
+
+export function createBatchedOpenAIEmbeddingManager(openaiClient, modelId) {
+  const cleanModel = String(modelId ?? 'text-embedding-3-small').replace(/^openai[:/]/i, '');
+  const dimension = mastraEmbeddingDims(cleanModel);
+
+  return {
+    modelId: cleanModel,
+    async initialize() {},
+    async generateEmbeddings(request) {
+      const rawTexts = Array.isArray(request?.texts)
+        ? request.texts
+        : request?.texts !== undefined && request?.texts !== null
+          ? [request.texts]
+          : [];
+      const texts = rawTexts.map((t) => clipForEmbedding(String(t ?? '')));
+      if (texts.length === 0) {
+        return {
+          embeddings: [],
+          modelId: cleanModel,
+          providerId: 'openai',
+          usage: { inputTokens: 0, totalTokens: 0 },
+        };
+      }
+
+      const embeddings = [];
+      let inputTokens = 0;
+      let totalTokens = 0;
+      let resolvedModelId = cleanModel;
+
+      for (let start = 0; start < texts.length; start += AGENTOS_EMBED_BATCH_SIZE) {
+        const slice = texts.slice(start, start + AGENTOS_EMBED_BATCH_SIZE);
+        const res = await openaiClient.embeddings.create({
+          model: cleanModel,
+          input: slice,
+        });
+        if (typeof res?.model === 'string' && res.model) {
+          resolvedModelId = res.model;
+        }
+        const byIndex = new Map(
+          (res?.data ?? []).map((row, idx) => [row.index ?? idx, row.embedding ?? []]),
+        );
+        for (let idx = 0; idx < slice.length; idx += 1) {
+          embeddings.push(byIndex.get(idx) ?? []);
+        }
+        const pt = Number(res?.usage?.prompt_tokens ?? res?.usage?.total_tokens ?? 0) || 0;
+        const tt = Number(res?.usage?.total_tokens ?? pt) || 0;
+        inputTokens += pt;
+        totalTokens += tt;
+      }
+
+      return {
+        embeddings,
+        modelId: resolvedModelId,
+        providerId: 'openai',
+        usage: {
+          inputTokens,
+          totalTokens,
+        },
+      };
+    },
+    async getEmbeddingModelInfo() {
+      return {
+        id: cleanModel,
+        provider: 'openai',
+        dimension,
+        maxTokens: 8192,
+      };
+    },
+    async getEmbeddingDimension() {
+      return dimension;
+    },
+    async checkHealth() {
+      return {
+        isHealthy: true,
+        details: {
+          provider: 'openai',
+          model: cleanModel,
+          dimensions: dimension,
+        },
+      };
+    },
+    async shutdown() {},
+  };
+}
+
+export function readAgentosSdkVersions(agentosLoader, repoRoot = REPO_ROOT) {
+  const packages = ['@framers/agentos', 'better-sqlite3'];
   const versions = {};
-  for (const pkg of ['@framers/agentos', 'better-sqlite3']) {
+
+  for (const pkg of packages) {
+    const vendorPkgPath = path.join(
+      repoRoot,
+      'vendors',
+      'agentos',
+      'node_modules',
+      ...pkg.split('/'),
+      'package.json',
+    );
+    if (existsSync(vendorPkgPath)) {
+      try {
+        const meta = JSON.parse(readFileSync(vendorPkgPath, 'utf8'));
+        if (meta?.version) {
+          versions[pkg] = meta.version;
+          continue;
+        }
+      } catch {
+        // Fall through to loader / root resolution.
+      }
+    }
+  }
+
+  if (agentosLoader && typeof agentosLoader.readVersions === 'function') {
+    const missing = packages.filter((pkg) => !versions[pkg]);
+    if (missing.length > 0) {
+      const loaderVersions = agentosLoader.readVersions(missing);
+      for (const pkg of missing) {
+        if (loaderVersions?.[pkg]) versions[pkg] = loaderVersions[pkg];
+      }
+    }
+  }
+
+  const stillMissing = packages.filter((pkg) => !versions[pkg]);
+  if (stillMissing.length > 0) {
+    const rootManifest = path.join(repoRoot, 'package.json');
+    let rootReq = null;
     try {
-      const meta = rootReq(`${pkg}/package.json`);
-      if (meta?.version) versions[pkg] = meta.version;
+      rootReq = createRequire(rootManifest);
     } catch {
-      const fallbackPath = path.join(REPO_ROOT, 'node_modules', ...pkg.split('/'), 'package.json');
+      // Root manifest may not exist in synthetic test fixtures.
+    }
+    for (const pkg of stillMissing) {
+      if (rootReq) {
+        try {
+          const meta = rootReq(`${pkg}/package.json`);
+          if (meta?.version) {
+            versions[pkg] = meta.version;
+            continue;
+          }
+        } catch {
+          // Package may restrict `./package.json` in exports; inspect node_modules directly.
+        }
+      }
+      const fallbackPath = path.join(repoRoot, 'node_modules', ...pkg.split('/'), 'package.json');
       if (existsSync(fallbackPath)) {
         try {
           const meta = JSON.parse(readFileSync(fallbackPath, 'utf8'));
@@ -705,6 +1050,7 @@ function readAgentosSdkVersions() {
       }
     }
   }
+
   return versions;
 }
 
@@ -837,6 +1183,7 @@ async function createAndIngestConversationStore({
   convIdx,
   args,
   openaiKey,
+  openaiClient,
   runNonce,
   tap,
   loaders,
@@ -847,54 +1194,102 @@ async function createAndIngestConversationStore({
 
   if (vendorId === 'agentos_cognitive_hybrid') {
     const {
-      createCognitiveManager,
-      NEUTRAL_MOOD,
-      createOpenAIEmbedderFromEnv,
-      chunkSessionTurns,
-      splitForEmbedding,
-      BENCH_SESSION_TAG_PREFIX,
+      Brain,
+      SqlKnowledgeGraph,
+      InMemoryVectorStore,
+      CognitiveMemoryManager,
       HybridRetriever,
-    } = agentosRuntime;
+      FACTUAL_SCORING_WEIGHTS,
+      chunkConversationExchanges,
+    } = agentosRuntime ?? {};
+
+    if (
+      typeof Brain?.openSqlite !== 'function' ||
+      typeof SqlKnowledgeGraph !== 'function' ||
+      typeof InMemoryVectorStore !== 'function' ||
+      typeof CognitiveMemoryManager !== 'function' ||
+      typeof HybridRetriever !== 'function' ||
+      typeof chunkConversationExchanges !== 'function' ||
+      !FACTUAL_SCORING_WEIGHTS
+    ) {
+      throw new Error(
+        'AgentOS LoCoMo arm requires @framers/agentos >= 0.27.1 (encodeBatch, FACTUAL_SCORING_WEIGHTS, chunkConversationExchanges). ' +
+          'Install the isolated vendor sub-package first: (cd vendors/agentos && npm install)',
+      );
+    }
 
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentos-locomo-cog-'));
     const brainPath = path.join(tmpDir, `${convSlug}.sqlite`);
-    const embedderSpec = args.embedder.includes(':') ? args.embedder : `openai:${cleanEmbedder}`;
     const embedder = tap.instrumentAgentosEmbedder(
-      createOpenAIEmbedderFromEnv(embedderSpec),
+      createBatchedOpenAIEmbeddingManager(openaiClient, cleanEmbedder),
       cleanEmbedder,
     );
 
-    let handle = null;
+    let brain = null;
+    let manager = null;
+    let hybridRetriever = null;
     try {
-      handle = await createCognitiveManager({ brainPath, embedder });
-      const hybridRetriever = new HybridRetriever({
-        memoryStore: handle.manager.getStore(),
-        rerankerService: handle.manager.getRerankerService?.() ?? undefined,
-        factStore: handle.factStore,
+      brain = await Brain.openSqlite(brainPath);
+      const knowledgeGraph = new SqlKnowledgeGraph(brain);
+      await knowledgeGraph.initialize();
+
+      const vectorStore = new InMemoryVectorStore();
+      await vectorStore.initialize({
+        id: 'bench-vector',
+        type: 'in_memory',
+        defaultEmbeddingDimension: mastraEmbeddingDims(cleanEmbedder),
+        similarityMetric: 'cosine',
+      });
+
+      const workingMemory = new MinimalWorkingMemoryBacking();
+      await workingMemory.initialize('bench-agent');
+
+      manager = new CognitiveMemoryManager();
+      if (typeof manager.encodeBatch !== 'function') {
+        throw new Error(
+          'Loaded CognitiveMemoryManager does not expose encodeBatch(). ' +
+            'Install @framers/agentos@0.27.1 in vendors/agentos/: (cd vendors/agentos && npm install)',
+        );
+      }
+
+      await manager.initialize({
+        workingMemory,
+        knowledgeGraph,
+        vectorStore,
+        embeddingManager: embedder,
+        agentId: 'bench-agent',
+        traits: NEUTRAL_TRAITS,
+        moodProvider: () => NEUTRAL_MOOD,
+        featureDetectionStrategy: 'keyword',
+        brain,
+        consolidation: { enabled: false },
+        enableGraphActivation: false,
+      });
+
+      hybridRetriever = new HybridRetriever({
+        memoryStore: manager.getStore(),
+        hydrateSparseOnly: true,
+      });
+
+      const knownSpeakers = collectConversationSpeakers(conv.sessions);
+      const { items, tags, retrievalAnchorMs } = buildAgentosLocomoBatchItems(conv.sessions, {
+        chunkConversationExchanges,
+        knownSpeakers,
       });
 
       const ingestBucket = tap.newBucket();
       const t0 = performance.now();
       await tap.runInBucket(ingestBucket, async () => {
-        for (const session of conv.sessions) {
-          const sessionTag = `${BENCH_SESSION_TAG_PREFIX}${session.sessionId}`;
-          const validTurns = (session.turns || []).filter(
-            (t) => typeof t?.content === 'string' && t.content.trim().length > 0,
-          );
-          if (validTurns.length === 0) continue;
-          const chunks = chunkSessionTurns(validTurns);
-          for (const chunkText of chunks) {
-            if (!chunkText.trim()) continue;
-            const dated = session.date ? `[${session.date}] ${chunkText}` : chunkText;
-            for (const piece of splitForEmbedding(dated)) {
-              const trace = await handle.manager.encode(piece, NEUTRAL_MOOD, '', {
-                type: 'episodic',
-                scope: 'user',
-                scopeId: 'bench',
-                tags: [sessionTag],
-              });
-              hybridRetriever.bm25.addDocument(trace.id, piece, { tag: sessionTag });
-            }
+        if (items.length > 0) {
+          const traces = await manager.encodeBatch(items, {
+            batchSize: AGENTOS_EMBED_BATCH_SIZE,
+            skipGraphCopy: true,
+            skipAsyncSupersession: true,
+          });
+          for (let i = 0; i < traces.length; i += 1) {
+            const trace = traces[i];
+            const sessionTag = tags[i] ?? trace.tags?.[0] ?? '';
+            hybridRetriever.bm25.addDocument(trace.id, trace.content, { tag: sessionTag });
           }
         }
       });
@@ -913,30 +1308,30 @@ async function createAndIngestConversationStore({
             question,
             NEUTRAL_MOOD,
             { scope: 'user', scopeId: 'bench' },
-            { recallTopK: args.topK },
+            {
+              recallTopK: args.topK,
+              overFetchMultiplier: 3,
+              denseWeight: 0.65,
+              sparseWeight: 0.35,
+              scoringWeights: FACTUAL_SCORING_WEIGHTS,
+              neutralMood: true,
+              at: retrievalAnchorMs,
+            },
           );
           const rawList = Array.isArray(retrieval?.retrieved) ? retrieval.retrieved : [];
-          const aboveFloor = rawList.filter(
-            (t) => (t.retrievalScore ?? 0) >= AGENTOS_SCORE_FLOOR,
-          );
-          const chosen = (aboveFloor.length > 0 ? aboveFloor : rawList.slice(0, 1)).slice(
-            0,
-            args.topK,
-          );
-          return chosen
-            .map((t) => ({
-              content: String(t.content ?? '').trim(),
-              score: typeof t.retrievalScore === 'number' ? t.retrievalScore : 0,
-            }))
-            .filter((e) => e.content.length > 0);
+          return formatAgentosRetrievedExcerpts(rawList, args.topK);
         },
         async close() {
-          await handle?.close().catch(() => {});
+          await hybridRetriever?.dispose?.().catch(() => {});
+          await manager?.shutdown?.().catch(() => {});
+          await brain?.close?.().catch(() => {});
           await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
         },
       };
     } catch (err) {
-      await handle?.close().catch(() => {});
+      await hybridRetriever?.dispose?.().catch(() => {});
+      await manager?.shutdown?.().catch(() => {});
+      await brain?.close?.().catch(() => {});
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
       throw err;
     }
@@ -1379,7 +1774,7 @@ function summarizeJudgeOutcomes(indicators) {
   };
 }
 
-function buildSystemSummary({
+export function buildSystemSummary({
   vendorId,
   meta,
   sdkVersions,
@@ -1467,6 +1862,11 @@ function buildSystemSummary({
 
   const totalUsd = ingestUsd + queryUsd;
   const totalQuestions = caseRecords.length;
+  const deliveredTokenCounts = caseRecords
+    .map((r) => r.deliveredTokens)
+    .filter((v) => typeof v === 'number' && Number.isFinite(v));
+  const meanDeliveredTokens =
+    deliveredTokenCounts.length > 0 ? Number(mean(deliveredTokenCounts).toFixed(1)) : 0;
 
   return {
     vendorId,
@@ -1482,6 +1882,7 @@ function buildSystemSummary({
     conversationsIngested: conversationRecords.length,
     totalQuestions,
     errorCases: caseRecords.filter((r) => Boolean(r.error)).length,
+    meanDeliveredTokens,
     strictPassed: strictSummary.passed,
     strictAccuracy: strictSummary.accuracy,
     strictAccuracyPct: strictSummary.accuracyPct,
@@ -1778,30 +2179,51 @@ const VENDOR_METADATA = Object.freeze({
   },
 });
 
-async function loadAgentosBenchDist() {
-  try {
-    const [cogMod, embMod, lmeMod, tagMod, memMod] = await Promise.all([
-      import('../dist/cognitive/createCognitiveManager.js'),
-      import('../dist/cognitive/OpenAIEmbedder.js'),
-      import('../dist/benchmarks/longmemeval/LongMemEvalS.js'),
-      import('../dist/benchmarks/longmemeval/extractBenchSessionTag.js'),
-      import('@framers/agentos/memory'),
+export async function loadAgentosVendorRuntime(agentosLoader, repoRoot = REPO_ROOT) {
+  const vendorPkgJsonPath = path.join(
+    repoRoot,
+    'vendors',
+    'agentos',
+    'node_modules',
+    '@framers',
+    'agentos',
+    'package.json',
+  );
+  const hasVendorInstall = existsSync(vendorPkgJsonPath);
+
+  if (hasVendorInstall && agentosLoader) {
+    const [memMod, ragMod] = await Promise.all([
+      agentosLoader.importModule('@framers/agentos/memory'),
+      agentosLoader.importModule('@framers/agentos/cognition/rag'),
     ]);
     return {
-      createCognitiveManager: cogMod.createCognitiveManager,
-      NEUTRAL_MOOD: cogMod.NEUTRAL_MOOD,
-      createOpenAIEmbedderFromEnv: embMod.createOpenAIEmbedderFromEnv,
-      chunkSessionTurns: lmeMod.chunkSessionTurns,
-      splitForEmbedding: lmeMod.splitForEmbedding,
-      BENCH_SESSION_TAG_PREFIX: tagMod.BENCH_SESSION_TAG_PREFIX,
+      source: 'vendor',
+      Brain: memMod.Brain,
+      SqlKnowledgeGraph: memMod.SqlKnowledgeGraph,
+      CognitiveMemoryManager: memMod.CognitiveMemoryManager,
       HybridRetriever: memMod.HybridRetriever,
+      FACTUAL_SCORING_WEIGHTS: memMod.FACTUAL_SCORING_WEIGHTS,
+      chunkConversationExchanges: memMod.chunkConversationExchanges,
+      InMemoryVectorStore: ragMod.InMemoryVectorStore,
     };
-  } catch (err) {
-    throw new Error(
-      `Failed to load compiled AgentOS bench modules from dist/ (${err instanceof Error ? err.message : String(err)}). ` +
-        `Run "pnpm build" at the repository root before executing vendors/run-locomo-vendors.mjs.`,
-    );
   }
+
+  const [rootMod, memMod, ragMod] = await Promise.all([
+    import('@framers/agentos'),
+    import('@framers/agentos/memory'),
+    import('@framers/agentos/cognition/rag'),
+  ]);
+  return {
+    source: 'root-fallback',
+    Brain: memMod.Brain ?? rootMod.Brain,
+    SqlKnowledgeGraph: memMod.SqlKnowledgeGraph ?? rootMod.SqlKnowledgeGraph,
+    CognitiveMemoryManager: memMod.CognitiveMemoryManager ?? rootMod.CognitiveMemoryManager,
+    HybridRetriever: memMod.HybridRetriever ?? rootMod.HybridRetriever,
+    FACTUAL_SCORING_WEIGHTS: memMod.FACTUAL_SCORING_WEIGHTS ?? rootMod.FACTUAL_SCORING_WEIGHTS,
+    chunkConversationExchanges:
+      memMod.chunkConversationExchanges ?? rootMod.chunkConversationExchanges,
+    InMemoryVectorStore: ragMod.InMemoryVectorStore,
+  };
 }
 
 async function main() {
@@ -1842,13 +2264,14 @@ async function main() {
   }
 
   const loaders = {
+    agentos: createVendorLoader(REPO_ROOT, 'agentos'),
     mastra: createVendorLoader(REPO_ROOT, 'mastra'),
     elizaos: createVendorLoader(REPO_ROOT, 'elizaos'),
     mem0: createVendorLoader(REPO_ROOT, 'mem0'),
   };
 
   const sdkVersionsByVendor = {
-    agentos_cognitive_hybrid: readAgentosSdkVersions(),
+    agentos_cognitive_hybrid: readAgentosSdkVersions(loaders.agentos),
     mastra_semantic_recall: loaders.mastra.readVersions([
       '@mastra/core',
       '@mastra/memory',
@@ -1860,9 +2283,10 @@ async function main() {
   };
 
   const agentosRuntime = args.vendors.includes('agentos_cognitive_hybrid')
-    ? await loadAgentosBenchDist()
+    ? await loadAgentosVendorRuntime(loaders.agentos)
     : null;
   const openaiClient = await createDirectOpenAIClient(openaiKey, [
+    loaders.agentos,
     loaders.mastra,
     loaders.elizaos,
     loaders.mem0,
@@ -1926,6 +2350,10 @@ async function main() {
         datasetSha256,
         sdkVersions: sdkVersionsByVendor[vendorId] ?? {},
         fastReader: fastEnabledForVendor ? args.fastReader : null,
+        deliveredTokensMetric: 1,
+        ...(vendorId === 'agentos_cognitive_hybrid'
+          ? { agentosPipeline: '0.27.1-batch-factual-hybrid' }
+          : {}),
       });
       const vendorCheckpointPath = path.join(args.runsDir, `${vendorId}.json`);
       const existing = await readJsonIfExists(vendorCheckpointPath);
@@ -1977,6 +2405,7 @@ async function main() {
           convIdx,
           args,
           openaiKey,
+          openaiClient,
           runNonce,
           tap,
           loaders,
@@ -1997,6 +2426,7 @@ async function main() {
                 store.retrieve(qaCase.question),
               );
               const retrieveLatencyMs = performance.now() - tRetrieveStart;
+              const deliveredTokens = countDeliveredExcerptTokens(excerpts);
 
               const systemPrompt = buildV11ReaderPrompt({
                 questionDate: '',
@@ -2080,6 +2510,7 @@ async function main() {
                 expected: qaCase.expected,
                 actualOutput: readerRes.text,
                 retrievedCount: excerpts.length,
+                deliveredTokens,
                 retrieveLatencyMs,
                 readerLatencyMs,
                 queryLatencyMs,
@@ -2311,7 +2742,7 @@ async function main() {
       process.stdout.write(
         `  ${sysId}: strict=${sys.strictAccuracyPct.toFixed(1)}% (${sys.strictPassed}/${sys.totalQuestions}) ` +
           `lenient=${sys.lenientAccuracyPct.toFixed(1)}% (${sys.lenientPassed}/${sys.totalQuestions}) ` +
-          `ingest=${sys.ingestLatencyMs}ms p50Query=${sys.p50QueryLatencyMs}ms usd=$${sys.totalUsd.toFixed(4)}\n`,
+          `ingest=${sys.ingestLatencyMs}ms p50Query=${sys.p50QueryLatencyMs}ms meanTok=${sys.meanDeliveredTokens} usd=$${sys.totalUsd.toFixed(4)}\n`,
       );
     }
   } finally {
