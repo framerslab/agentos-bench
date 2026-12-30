@@ -857,6 +857,15 @@ export function formatAgentosRetrievedExcerpts(rawList, topK) {
     .filter((e) => e.content.length > 0);
 }
 
+export async function safeCloseResource(resource, methodName) {
+  if (!resource || typeof resource[methodName] !== 'function') return;
+  try {
+    await resource[methodName]();
+  } catch {
+    // Preserve original setup/caller errors and guarantee remaining cleanup runs.
+  }
+}
+
 export class MinimalWorkingMemoryBacking {
   constructor(id = `bench-wm-${randomUUID().slice(0, 8)}`) {
     this.id = id;
@@ -1228,6 +1237,12 @@ async function createAndIngestConversationStore({
     let brain = null;
     let manager = null;
     let hybridRetriever = null;
+    const cleanupAgentosResources = async () => {
+      await safeCloseResource(hybridRetriever, 'dispose');
+      await safeCloseResource(manager, 'shutdown');
+      await safeCloseResource(brain, 'close');
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    };
     try {
       brain = await Brain.openSqlite(brainPath);
       const knowledgeGraph = new SqlKnowledgeGraph(brain);
@@ -1322,17 +1337,11 @@ async function createAndIngestConversationStore({
           return formatAgentosRetrievedExcerpts(rawList, args.topK);
         },
         async close() {
-          await hybridRetriever?.dispose?.().catch(() => {});
-          await manager?.shutdown?.().catch(() => {});
-          await brain?.close?.().catch(() => {});
-          await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+          await cleanupAgentosResources();
         },
       };
     } catch (err) {
-      await hybridRetriever?.dispose?.().catch(() => {});
-      await manager?.shutdown?.().catch(() => {});
-      await brain?.close?.().catch(() => {});
-      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+      await cleanupAgentosResources();
       throw err;
     }
   }

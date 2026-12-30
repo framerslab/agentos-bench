@@ -88,6 +88,16 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
+      - name: Validate agentos_version input
+        env:
+          INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_AGENTOS_VERSION}" ] && [[ ! "${INPUT_AGENTOS_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+            echo "agentos_version must be an exact immutable semver (for example 0.27.1): ${INPUT_AGENTOS_VERSION}"
+            exit 1
+          fi
+
       - name: Cache vendor sub-package dependencies
         id: vendor-cache
         uses: actions/cache@v4
@@ -108,11 +118,7 @@ jobs:
           (cd vendors/agentos && npm install --no-audit --no-fund)
           PINNED_AGENTOS_VERSION="$(node -p "require('./vendors/agentos/package.json').dependencies['@framers/agentos']")"
           if [ -n "${INPUT_AGENTOS_VERSION}" ] && [ "${INPUT_AGENTOS_VERSION}" != "${PINNED_AGENTOS_VERSION}" ]; then
-            if [[ ! "${INPUT_AGENTOS_VERSION}" =~ ^[0-9A-Za-z._-]+$ ]]; then
-              echo "Invalid agentos_version: ${INPUT_AGENTOS_VERSION}"
-              exit 1
-            fi
-            (cd vendors/agentos && npm install --no-save --no-audit --no-fund "@framers/agentos@${INPUT_AGENTOS_VERSION}")
+            (cd vendors/agentos && npm install --no-save --no-package-lock --no-audit --no-fund "@framers/agentos@${INPUT_AGENTOS_VERSION}")
           fi
           (cd vendors/mastra && npm install --no-audit --no-fund)
           (cd vendors/elizaos && npm install --no-audit --no-fund)

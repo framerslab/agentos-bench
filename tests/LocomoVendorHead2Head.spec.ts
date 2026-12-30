@@ -400,7 +400,47 @@ describe('vendors/_shared/locomo.mjs', () => {
     expect(vendorPkg.private).toBe(true);
     expect(vendorPkg.type).toBe('module');
     expect(vendorPkg.dependencies?.['@framers/agentos']).toBe('0.27.1');
+    expect(vendorPkg.dependencies?.['better-sqlite3']).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(vendorPkg.dependencies?.openai).toMatch(/^\d+\.\d+\.\d+$/);
     expect(rootPkg.devDependencies?.['@framers/agentos']).toBe('0.21.9');
+  });
+
+  it('safeCloseResource tolerates null resources, non-Promise returns, sync throws, and rejections', async () => {
+    await expect(locomoRunner.safeCloseResource(null, 'close')).resolves.toBeUndefined();
+    await expect(locomoRunner.safeCloseResource({}, 'close')).resolves.toBeUndefined();
+    let syncCalled = false;
+    await expect(
+      locomoRunner.safeCloseResource(
+        {
+          dispose() {
+            syncCalled = true;
+            return undefined;
+          },
+        },
+        'dispose',
+      ),
+    ).resolves.toBeUndefined();
+    expect(syncCalled).toBe(true);
+    await expect(
+      locomoRunner.safeCloseResource(
+        {
+          shutdown() {
+            throw new Error('sync cleanup fault');
+          },
+        },
+        'shutdown',
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      locomoRunner.safeCloseResource(
+        {
+          async close() {
+            throw new Error('async cleanup fault');
+          },
+        },
+        'close',
+      ),
+    ).resolves.toBeUndefined();
   });
 
   it('extracts distinct non-canonical conversation speakers and builds anchored encodeBatch items', () => {
