@@ -53,17 +53,25 @@ async function main(): Promise<void> {
     .sort((a: { r: number }, b: { r: number }) => a.r - b.r)
     .map((x: { c: BenchCase }) => x.c);
   const sampled = shuffled.slice(0, maxProbes);
-  const probeCases: AdversarialProbeCase[] = sampled.map((c: BenchCase) => ({
-    id: c.id,
-    // Preserve the native LOCOMO category slug (multi-hop, temporal,
-    // open-domain, single-hop, adversarial) for per-category bucketing
-    // while routing judge evaluation through `judgeCaseType` + `hints`.
-    type: c.type,
-    judgeCaseType: remapLocomoCategoryToRubric(c.type),
-    hints: { abstention: Boolean(c.metadata?.abstention) },
-    question: c.question,
-    expected: c.expected,
-  }));
+  const probeCases: AdversarialProbeCase[] = sampled.map((c: BenchCase) => {
+    const advSeed =
+      typeof c.metadata?.adversarialAnswer === 'string' &&
+      c.metadata.adversarialAnswer.trim().length > 0
+        ? c.metadata.adversarialAnswer.trim()
+        : undefined;
+    return {
+      id: c.id,
+      // Preserve the native LOCOMO category slug (multi-hop, temporal,
+      // open-domain, single-hop, adversarial) for per-category bucketing
+      // while routing judge evaluation through `judgeCaseType` + `hints`.
+      type: c.type,
+      judgeCaseType: remapLocomoCategoryToRubric(c.type),
+      hints: { abstention: Boolean(c.metadata?.abstention) },
+      ...(advSeed !== undefined ? { synthGoldAnswer: advSeed } : {}),
+      question: c.question,
+      expected: c.expected,
+    };
+  });
 
   const synthesizer = createReader(DEFAULT_SMALL_MODEL);
   const judgeReader = createReader('gpt-4o');

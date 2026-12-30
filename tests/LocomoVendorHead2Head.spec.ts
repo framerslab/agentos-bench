@@ -918,7 +918,8 @@ describe('vendors/_shared/locomo.mjs', () => {
     });
   });
 
-  it('uses a non-copyable session-date placeholder in buildV11ReaderPrompt without literal 2023/05/21', () => {
+  it('uses a non-copyable session-date placeholder in buildV11ReaderPrompt (v12) without literal 2023/05/21', () => {
+    expect(vendorHarness.READER_PROMPT_VERSION).toBe('v12');
     const prompt = vendorHarness.buildV11ReaderPrompt({
       questionDate: '15 August, 2023',
       excerpts: [{ content: '[1:56 pm on 8 May, 2023] Caroline: Started pottery classes.', score: 0.91 }],
@@ -1091,6 +1092,7 @@ describe('vendors/_shared/locomo.mjs', () => {
       falseNegatives: 0,
       passRatePct: 100,
       fnrPct: 0,
+      bootstrap95CiPct: [0, 0],
     });
     expect(cleanProbe.judges.lenient).toMatchObject({
       passedCount: 4,
@@ -1146,6 +1148,63 @@ describe('vendors/_shared/locomo.mjs', () => {
       passRatePct: 75,
       fnrPct: 25,
     });
+    expect(Number.isFinite(fnDetected.judges.strict.bootstrap95CiPct[0])).toBe(true);
+    expect(fnDetected.judges.strict.bootstrap95CiPct[1]).toBeGreaterThanOrEqual(25);
+
+    // Checkpoint reuse from readCheckpointPath (--rejudge-from-dir): zero OpenAI calls and copies checkpoint forward
+    const tmpProbeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'abstention-probe-cp-'));
+    try {
+      const srcProbePath = path.join(tmpProbeDir, 'prior', '_abstention_fn_probe.json');
+      const dstProbePath = path.join(tmpProbeDir, 'out', '_abstention_fn_probe.json');
+      await fs.mkdir(path.dirname(srcProbePath), { recursive: true });
+      await fs.mkdir(path.dirname(dstProbePath), { recursive: true });
+
+      await locomoRunner.runAbstentionFalseNegativeProbe({
+        probeCases: abstentionCases,
+        datasetSha256: 'sha-cp',
+        args: {
+          strictJudge: 'gpt-4o-2024-08-06',
+          lenientJudge: 'gpt-4o-mini-2024-07-18',
+          concurrency: 2,
+        },
+        openaiClient: acceptAllClient,
+        tap: noopTap,
+        spendLedger: makeLedger(),
+        checkpointPath: srcProbePath,
+      });
+
+      const throwingClient = {
+        chat: {
+          completions: {
+            async create() {
+              throw new Error('Unexpected OpenAI call on cached abstention FN probe');
+            },
+          },
+        },
+      };
+      const cachedProbe = (await locomoRunner.runAbstentionFalseNegativeProbe({
+        probeCases: abstentionCases,
+        datasetSha256: 'sha-cp',
+        args: {
+          strictJudge: 'gpt-4o-2024-08-06',
+          lenientJudge: 'gpt-4o-mini-2024-07-18',
+          concurrency: 2,
+        },
+        openaiClient: throwingClient,
+        tap: noopTap,
+        spendLedger: makeLedger(),
+        checkpointPath: dstProbePath,
+        readCheckpointPath: srcProbePath,
+      })) as { samplesProbed: number };
+
+      expect(cachedProbe.samplesProbed).toBe(4);
+      const copiedRaw = JSON.parse(await fs.readFile(dstProbePath, 'utf8')) as {
+        probes: unknown[];
+      };
+      expect(copiedRaw.probes).toHaveLength(4);
+    } finally {
+      await fs.rm(tmpProbeDir, { recursive: true, force: true });
+    }
   });
 
   it('splits evidenceSignature from judgeSignature, shuffles execution order deterministically, and rejudges only categories 2, 3, and 5', async () => {
@@ -1354,21 +1413,26 @@ describe('vendors/_shared/locomo.mjs', () => {
       spendLedger: { totalUsd: 0, add() {}, assertWithinCap() {} },
       fastEnabledForVendor: false,
       strictMode: true,
+      targetJudgeSignature: j1,
     })) as {
       rejudgedPrimaryCount: number;
       conversationRecord: {
+        rubricVersion: string;
+        judgeSignature: string;
         cases: Array<{
           caseId: string;
           category: number;
           type: string;
           rubricType: string;
-          strict: { passed: boolean };
+          strict: { passed: boolean; rubricVersion?: string };
         }>;
       };
     };
 
     // Categories 1 & 4 have byte-identical judge prompts -> 0 judge calls; Categories 2, 3, and 5 re-run (3 * 2 = 6 calls)
     expect(rejudgeOut.rejudgedPrimaryCount).toBe(3);
+    expect(rejudgeOut.conversationRecord.rubricVersion).toBe(vendorHarness.RUBRIC_VERSION);
+    expect(rejudgeOut.conversationRecord.judgeSignature).toBe(j1);
     expect(rejudgedPrompts).toHaveLength(6);
     expect(rejudgedPrompts.some((p) => p.includes('Question: Q1?'))).toBe(false);
     expect(rejudgedPrompts.some((p) => p.includes('Question: Q4?'))).toBe(false);
@@ -1391,6 +1455,113 @@ describe('vendors/_shared/locomo.mjs', () => {
       [4, 'single-hop', 'multi-session', true],
       [5, 'adversarial', 'abstention', true],
     ]);
+
+    // Rubric version bump triggers rejudging even when prompt text is otherwise identical (Category 1)
+    const cat1Saved = rejudgeOut.conversationRecord.cases[0]!;
+    expect(
+      locomoRunner.shouldRejudgeSavedCase(cat1Saved, qaCases[0], {
+        strictJudgeModel: 'gpt-4o-2024-08-06',
+        lenientJudgeModel: 'gpt-4o-mini-2024-07-18',
+        savedRubricVersion: vendorHarness.RUBRIC_VERSION,
+        currentRubricVersion: vendorHarness.RUBRIC_VERSION,
+      }),
+    ).toBe(false);
+    expect(
+      locomoRunner.shouldRejudgeSavedCase(cat1Saved, qaCases[0], {
+        strictJudgeModel: 'gpt-4o-2024-08-06',
+        lenientJudgeModel: 'gpt-4o-mini-2024-07-18',
+        savedRubricVersion: vendorHarness.RUBRIC_VERSION,
+        currentRubricVersion: 'v99-future-rubric',
+      }),
+    ).toBe(true);
+
+    // Strict rejudging rejects question-text mismatches between saved checkpoint and loaded dataset
+    const mismatchedQuestions = qaCases.map((q, idx) =>
+      idx === 0 ? { ...q, question: 'Completely different Q1?' } : q,
+    );
+    await expect(
+      locomoRunner.rejudgeConversationRecord({
+        convRecord: legacySavedConv,
+        convQuestions: mismatchedQuestions,
+        args: { ...baseArgs, fastReader: null, concurrency: 1 },
+        openaiClient: judgeClient,
+        tap: { runUntapped: <T>(fn: () => Promise<T>) => fn() },
+        spendLedger: { totalUsd: 0, add() {}, assertWithinCap() {} },
+        fastEnabledForVendor: false,
+        strictMode: true,
+      }),
+    ).rejects.toThrow(/saved question text/);
+
+    // Provenance preservation & incompatible CLI flag rejection under --rejudge-only
+    const legacyProv = locomoRunner.resolveRejudgeEvidenceConfig({
+      vendorId: 'agentos_cognitive_hybrid',
+      existingCheckpoint: { conversations: [legacySavedConv] },
+      args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only']),
+      datasetSha256: 'sha-ds-1',
+      currentSdkVersions: { '@framers/agentos': '0.27.1' },
+      fastEnabledForVendor: true,
+    }) as {
+      isLegacyPreV12: boolean;
+      readerPromptVersion: string;
+      caseExecutionOrder: string;
+      readerModel: string;
+    };
+    expect(legacyProv).toMatchObject({
+      isLegacyPreV12: true,
+      readerPromptVersion: 'v11',
+      caseExecutionOrder: 'canonical-pre-shuffle',
+      readerModel: 'gpt-4o-2024-08-06',
+    });
+
+    const stampedEvidenceConfig = locomoRunner.buildCheckpointEvidenceConfig({
+      vendorId: 'agentos_cognitive_hybrid',
+      args: baseArgs,
+      datasetSha256: 'sha-ds-1',
+      sdkVersions: { '@framers/agentos': '0.27.1' },
+      fastReader: 'gpt-4o-mini-2024-07-18',
+    });
+    const modernProv = locomoRunner.resolveRejudgeEvidenceConfig({
+      vendorId: 'agentos_cognitive_hybrid',
+      existingCheckpoint: { evidenceConfig: stampedEvidenceConfig },
+      args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only']),
+      datasetSha256: 'sha-ds-1',
+      currentSdkVersions: { '@framers/agentos': '0.27.2' },
+      fastEnabledForVendor: true,
+    }) as {
+      isLegacyPreV12: boolean;
+      readerPromptVersion: string;
+      sdkVersions: Record<string, string>;
+    };
+    expect(modernProv).toMatchObject({
+      isLegacyPreV12: false,
+      readerPromptVersion: 'v12',
+      sdkVersions: { '@framers/agentos': '0.27.1' },
+    });
+
+    expect(() =>
+      locomoRunner.resolveRejudgeEvidenceConfig({
+        vendorId: 'agentos_cognitive_hybrid',
+        existingCheckpoint: { evidenceConfig: stampedEvidenceConfig },
+        args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only']),
+        datasetSha256: 'different-dataset-sha',
+      }),
+    ).toThrow(/datasetSha256/);
+    expect(() =>
+      locomoRunner.resolveRejudgeEvidenceConfig({
+        vendorId: 'agentos_cognitive_hybrid',
+        existingCheckpoint: { evidenceConfig: stampedEvidenceConfig },
+        args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only', '--reader', 'gpt-6.3-astra']),
+        datasetSha256: 'sha-ds-1',
+      }),
+    ).toThrow(/cannot override --reader/);
+    expect(() =>
+      locomoRunner.resolveRejudgeEvidenceConfig({
+        vendorId: 'agentos_cognitive_hybrid',
+        existingCheckpoint: { evidenceConfig: stampedEvidenceConfig },
+        args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only', '--neighbor-window', '1']),
+        datasetSha256: 'sha-ds-1',
+      }),
+    ).toThrow(/--neighbor-window/);
   });
 
   it('parses forward-compatible 0.27.2 experiment flags, validates extra_cli_args safely, and wires exchange/temporal options', () => {
@@ -1500,6 +1671,23 @@ describe('vendors/_shared/locomo.mjs', () => {
       locomoRunner.createSharedAgentosLocalReranker(fakeRuntime, {
         localRerankMode: 'off',
       }),
+    ).toBeNull();
+    // Root-fallback runtime without DEFAULT_LOCAL_RERANK_SETTING still accepts disabled reranker modes cleanly
+    expect(
+      locomoRunner.createSharedAgentosLocalReranker(
+        {},
+        {
+          localRerankMode: 'off',
+        },
+      ),
+    ).toBeNull();
+    expect(
+      locomoRunner.createSharedAgentosLocalReranker(
+        {},
+        {
+          maxRerankCandidates: 0,
+        },
+      ),
     ).toBeNull();
     const pooled = locomoRunner.createSharedAgentosLocalReranker(fakeRuntime, {
       concurrency: 5,

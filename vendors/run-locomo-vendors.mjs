@@ -64,7 +64,8 @@ export const BENCHMARK_RECEIPT_ID = 'locomo-vendor-head2head';
 export const ADVERSARIAL_SYNTH_VERSION = 'v1-2026-04-20';
 export const ABSTENTION_FN_PROBE_VERSION = 'v1-2026-12-30';
 export const DEFAULT_FPR_SYNTH_MODEL = 'gpt-4o-mini-2024-07-18';
-export const READER_PROMPT_REV = 'v11-placeholder-date-1';
+export const READER_PROMPT_REV = 'v12-placeholder-date-1';
+export const LEGACY_PRE_V12_RUBRIC_VERSION = '2026-11-15.1';
 export const ABSTENTION_EXPLANATION_FORMAT = 'locomo-abstention-v2';
 
 export const ABSTENTION_FN_RESPONSES = Object.freeze([
@@ -332,8 +333,19 @@ export function parseLocomoVendorArgs(argv) {
     help: false,
   };
 
+  const explicitFlags = new Set();
+  Object.defineProperty(args, 'explicitFlags', {
+    value: explicitFlags,
+    enumerable: false,
+    writable: false,
+    configurable: true,
+  });
+
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
+    if (typeof token === 'string' && token.startsWith('-')) {
+      explicitFlags.add(token);
+    }
     const next = ({ allowHyphenPath = false } = {}) => {
       if (i + 1 >= argv.length) {
         throw new Error(`Flag ${token} requires a value.`);
@@ -1736,22 +1748,22 @@ async function createAndIngestConversationStore({
         enableGraphActivation: false,
       });
 
-      if (
-        typeof HybridRetriever.createTiered !== 'function' ||
-        (!sharedLocalReranker && !agentosRuntime?.DEFAULT_LOCAL_RERANK_SETTING)
-      ) {
-        throw new Error(
-          'AgentOS LoCoMo arm requires HybridRetriever.createTiered and DEFAULT_LOCAL_RERANK_SETTING from @framers/agentos >= 0.27.1. ' +
-            'Install the isolated vendor sub-package first: (cd vendors/agentos && npm install)',
-        );
-      }
-
       const rerankDisabled =
         args.localRerankMode === 'off' ||
         (args.maxRerankCandidates ?? AGENTOS_LOCAL_RERANK_MAX_CANDIDATES) <= 0;
       const effectiveMaxCandidates = rerankDisabled
         ? 0
         : (args.maxRerankCandidates ?? AGENTOS_LOCAL_RERANK_MAX_CANDIDATES);
+
+      if (
+        typeof HybridRetriever.createTiered !== 'function' ||
+        (!rerankDisabled && !sharedLocalReranker && !agentosRuntime?.DEFAULT_LOCAL_RERANK_SETTING)
+      ) {
+        throw new Error(
+          'AgentOS LoCoMo arm requires HybridRetriever.createTiered (and DEFAULT_LOCAL_RERANK_SETTING when local reranking is enabled) from @framers/agentos >= 0.27.1. ' +
+            'Install the isolated vendor sub-package first: (cd vendors/agentos && npm install)',
+        );
+      }
 
       const localRerankOption = rerankDisabled
         ? false
@@ -2325,6 +2337,7 @@ async function gradeAnswerDualJudge({
       score: strictVerdict.score,
       reasoning: strictRes.text,
       judgeModel: strictRes.model,
+      rubricVersion: RUBRIC_VERSION,
       tokensIn: strictRes.tokensIn,
       tokensOut: strictRes.tokensOut,
       usd: strictRes.usd,
@@ -2334,6 +2347,7 @@ async function gradeAnswerDualJudge({
       score: lenientVerdict.score,
       reasoning: lenientRes.text,
       judgeModel: lenientRes.model,
+      rubricVersion: RUBRIC_VERSION,
       tokensIn: lenientRes.tokensIn,
       tokensOut: lenientRes.tokensOut,
       usd: lenientRes.usd,
@@ -2728,18 +2742,31 @@ export function judgeModelMatches(recordedModel, requestedModel) {
 }
 
 /**
- * Return `true` only when a saved checkpoint case's effective judge prompt or
- * strict/lenient judge models differ from `qaCase` (for example Categories 2, 3, and 5
+ * Return `true` only when a saved checkpoint case's effective judge prompt, rubric version,
+ * or strict/lenient judge models differ from `qaCase` (for example Categories 2, 3, and 5
  * after taxonomy/abstention fixes), leaving byte-identical prompts (Categories 1 and 4)
- * cached with zero redundant judge calls.
+ * cached with zero redundant judge calls when `RUBRIC_VERSION` matches.
  */
 export function shouldRejudgeSavedCase(
   savedCase,
   qaCase,
-  { strictJudgeModel, lenientJudgeModel },
+  {
+    strictJudgeModel,
+    lenientJudgeModel,
+    savedRubricVersion = undefined,
+    currentRubricVersion = RUBRIC_VERSION,
+  },
 ) {
   if (!savedCase || typeof savedCase.actualOutput !== 'string') return true;
   if (!savedCase.strict || !savedCase.lenient) return true;
+  const effectiveSavedRubric =
+    savedCase.strict?.rubricVersion ??
+    savedCase.lenient?.rubricVersion ??
+    savedRubricVersion ??
+    LEGACY_PRE_V12_RUBRIC_VERSION;
+  if (effectiveSavedRubric !== currentRubricVersion) {
+    return true;
+  }
   if (
     !judgeModelMatches(savedCase.strict.judgeModel, strictJudgeModel) ||
     !judgeModelMatches(savedCase.lenient.judgeModel, lenientJudgeModel)
@@ -2766,10 +2793,218 @@ export function shouldRejudgeSavedCase(
   return prevPrompt !== nextPrompt;
 }
 
+function buildAgentosLocalRerankerSummary(args, agentosRuntime) {
+  const baseLocal = agentosRuntime?.DEFAULT_LOCAL_RERANK_SETTING;
+  const rerankDisabled =
+    args.localRerankMode === 'off' ||
+    (args.maxRerankCandidates ?? AGENTOS_LOCAL_RERANK_MAX_CANDIDATES) <= 0;
+  return {
+    model: baseLocal?.model ?? 'cross-encoder/ms-marco-MiniLM-L6-v2',
+    revision: baseLocal?.revision ?? null,
+    mode: rerankDisabled ? 'off' : args.localRerankMode,
+    maxCandidates: rerankDisabled ? 0 : args.maxRerankCandidates,
+    workerPoolSize: args.workerPoolSize ?? 1,
+    intraOpThreads: args.intraOpThreads ?? null,
+    timeoutMs: AGENTOS_LOCAL_RERANK_TIMEOUT_MS,
+    rerankBlendBase: 'rrf-normalized',
+    rerankWeight: args.rerankWeight ?? null,
+    overFetchMultiplier: 4,
+    denseWeight: args.denseWeight,
+    sparseWeight: args.sparseWeight,
+    neighborWindow: args.neighborWindow,
+    temporalHeaders: args.temporalHeaders,
+    ...(args.localRerankMode === 'selective' ||
+    args.probeTopN !== null ||
+    args.probeConfidence !== null ||
+    args.minSimDrop !== null
+      ? {
+          selectiveRerank: {
+            probeTopN: args.probeTopN,
+            probeConfidence: args.probeConfidence,
+            minSimDrop: args.minSimDrop,
+          },
+        }
+      : {}),
+  };
+}
+
+export function buildCheckpointEvidenceConfig({
+  vendorId,
+  args,
+  datasetSha256,
+  sdkVersions,
+  fastReader,
+  agentosRuntime = null,
+}) {
+  return {
+    datasetSha256: datasetSha256 || '',
+    readerModel: args.reader,
+    fastReaderModel: fastReader ?? null,
+    embedderModel: args.embedder,
+    topK: args.topK,
+    readerPromptVersion: READER_PROMPT_VERSION,
+    readerPromptRev: READER_PROMPT_REV,
+    caseExecutionOrder: 'shuffled-mulberry32-seed-xor-convIdx',
+    sdkVersions: sdkVersions ?? {},
+    ...(vendorId === 'agentos_cognitive_hybrid'
+      ? { localReranker: buildAgentosLocalRerankerSummary(args, agentosRuntime) }
+      : {}),
+  };
+}
+
+const AGENTOS_RETRIEVAL_CLI_FLAGS = [
+  '--worker-pool-size',
+  '--intra-op-threads',
+  '--max-rerank-candidates',
+  '--local-rerank-mode',
+  '--probe-top-n',
+  '--probe-confidence',
+  '--min-sim-drop',
+  '--rerank-weight',
+  '--dense-weight',
+  '--sparse-weight',
+  '--neighbor-window',
+  '--temporal-headers',
+];
+
+/**
+ * Validate that a `--rejudge-only` invocation does not misattribute saved answers to a
+ * different dataset, reader, embedder, top-K, or retrieval configuration, and return the
+ * preserved source evidence metadata that actually produced the checkpointed answers.
+ */
+export function resolveRejudgeEvidenceConfig({
+  vendorId,
+  existingCheckpoint,
+  args,
+  datasetSha256,
+  currentSdkVersions = {},
+  fastEnabledForVendor = false,
+}) {
+  const explicit = args?.explicitFlags instanceof Set ? args.explicitFlags : new Set();
+  const savedCfg =
+    existingCheckpoint?.evidenceConfig && typeof existingCheckpoint.evidenceConfig === 'object'
+      ? existingCheckpoint.evidenceConfig
+      : null;
+
+  if (
+    savedCfg?.datasetSha256 &&
+    datasetSha256 &&
+    savedCfg.datasetSha256 !== datasetSha256
+  ) {
+    throw new Error(
+      `--rejudge-only rejected for ${vendorId}: checkpoint datasetSha256 (${savedCfg.datasetSha256.slice(0, 12)}) does not match loaded dataset (${datasetSha256.slice(0, 12)}).`,
+    );
+  }
+
+  const sourceReaderModel = savedCfg?.readerModel ?? 'gpt-4o-2024-08-06';
+  const sourceEmbedderModel = savedCfg?.embedderModel ?? 'text-embedding-3-small';
+  const sourceTopK = savedCfg?.topK ?? 20;
+  const sourceFastReader =
+    savedCfg !== null ? savedCfg.fastReaderModel : 'gpt-4o-mini-2024-07-18';
+
+  if (explicit.has('--reader') && args.reader !== sourceReaderModel) {
+    throw new Error(
+      `--rejudge-only rejected for ${vendorId}: cannot override --reader to "${args.reader}" on answers produced by "${sourceReaderModel}".`,
+    );
+  }
+  if (explicit.has('--embedder') && args.embedder !== sourceEmbedderModel) {
+    throw new Error(
+      `--rejudge-only rejected for ${vendorId}: cannot override --embedder to "${args.embedder}" on answers produced with "${sourceEmbedderModel}".`,
+    );
+  }
+  if (explicit.has('--top-k') && args.topK !== sourceTopK) {
+    throw new Error(
+      `--rejudge-only rejected for ${vendorId}: cannot override --top-k to ${args.topK} on answers retrieved at topK=${sourceTopK}.`,
+    );
+  }
+  if (
+    vendorId === 'agentos_cognitive_hybrid' &&
+    fastEnabledForVendor &&
+    explicit.has('--fast-reader') &&
+    args.fastReader !== sourceFastReader
+  ) {
+    throw new Error(
+      `--rejudge-only rejected for ${vendorId}: cannot override --fast-reader to "${args.fastReader}" on saved fast-slice answers from "${sourceFastReader ?? 'none'}".`,
+    );
+  }
+
+  if (vendorId === 'agentos_cognitive_hybrid') {
+    const savedRerank = savedCfg?.localReranker ?? {
+      mode: 'always',
+      maxCandidates: AGENTOS_LOCAL_RERANK_MAX_CANDIDATES,
+      workerPoolSize: 1,
+      intraOpThreads: null,
+      rerankWeight: null,
+      denseWeight: 0.72,
+      sparseWeight: 0.28,
+      neighborWindow: 0,
+      temporalHeaders: false,
+    };
+    const requestedRerank = buildAgentosLocalRerankerSummary(args, null);
+    for (const flag of AGENTOS_RETRIEVAL_CLI_FLAGS) {
+      if (!explicit.has(flag)) continue;
+      const mismatch =
+        requestedRerank.mode !== (savedRerank.mode ?? 'always') ||
+        requestedRerank.maxCandidates !==
+          (savedRerank.maxCandidates ?? AGENTOS_LOCAL_RERANK_MAX_CANDIDATES) ||
+        requestedRerank.workerPoolSize !== (savedRerank.workerPoolSize ?? 1) ||
+        requestedRerank.intraOpThreads !== (savedRerank.intraOpThreads ?? null) ||
+        requestedRerank.rerankWeight !== (savedRerank.rerankWeight ?? null) ||
+        requestedRerank.denseWeight !== (savedRerank.denseWeight ?? 0.72) ||
+        requestedRerank.sparseWeight !== (savedRerank.sparseWeight ?? 0.28) ||
+        requestedRerank.neighborWindow !== (savedRerank.neighborWindow ?? 0) ||
+        requestedRerank.temporalHeaders !== Boolean(savedRerank.temporalHeaders) ||
+        JSON.stringify(requestedRerank.selectiveRerank ?? null) !==
+          JSON.stringify(savedRerank.selectiveRerank ?? null);
+      if (mismatch) {
+        throw new Error(
+          `--rejudge-only rejected for ${vendorId}: retrieval flag ${flag} differs from the configuration that produced the saved checkpoint.`,
+        );
+      }
+    }
+  }
+
+  const legacyLocalReranker = {
+    model: 'cross-encoder/ms-marco-MiniLM-L6-v2',
+    revision: null,
+    mode: 'always',
+    maxCandidates: AGENTOS_LOCAL_RERANK_MAX_CANDIDATES,
+    workerPoolSize: 1,
+    intraOpThreads: null,
+    timeoutMs: AGENTOS_LOCAL_RERANK_TIMEOUT_MS,
+    rerankBlendBase: 'rrf-normalized',
+    rerankWeight: null,
+    overFetchMultiplier: 4,
+    denseWeight: 0.72,
+    sparseWeight: 0.28,
+    neighborWindow: 0,
+    temporalHeaders: false,
+  };
+
+  return {
+    isLegacyPreV12: savedCfg === null,
+    datasetSha256: savedCfg?.datasetSha256 || datasetSha256 || '',
+    readerModel: sourceReaderModel,
+    fastReaderModel: fastEnabledForVendor ? sourceFastReader : null,
+    embedderModel: sourceEmbedderModel,
+    topK: sourceTopK,
+    readerPromptVersion: savedCfg?.readerPromptVersion ?? 'v11',
+    readerPromptRev: savedCfg?.readerPromptRev ?? 'v11-legacy-concrete-date',
+    caseExecutionOrder: savedCfg?.caseExecutionOrder ?? 'canonical-pre-shuffle',
+    sdkVersions:
+      savedCfg?.sdkVersions && Object.keys(savedCfg.sdkVersions).length > 0
+        ? savedCfg.sdkVersions
+        : currentSdkVersions,
+    ...(vendorId === 'agentos_cognitive_hybrid'
+      ? { localReranker: savedCfg?.localReranker ?? legacyLocalReranker }
+      : {}),
+  };
+}
+
 /**
  * Reuse saved `actualOutput`, latencies, and token/USD ledger from a checkpointed
  * conversation record while re-running `gradeAnswerDualJudge` only on cases whose
- * effective judge prompt or judge models changed.
+ * effective judge prompt, rubric version, or judge models changed.
  */
 export async function rejudgeConversationRecord({
   convRecord,
@@ -2780,6 +3015,8 @@ export async function rejudgeConversationRecord({
   spendLedger,
   fastEnabledForVendor = false,
   strictMode = false,
+  checkpointRubricVersion = undefined,
+  targetJudgeSignature = undefined,
 }) {
   if (
     !convRecord ||
@@ -2811,6 +3048,14 @@ export async function rejudgeConversationRecord({
       }
       return null;
     }
+    if (typeof saved.question === 'string' && saved.question !== qaCase.question) {
+      if (strictMode) {
+        throw new Error(
+          `--rejudge-only rejected: saved question text for ${qaCase.id} differs from the loaded dataset.`,
+        );
+      }
+      return null;
+    }
     if (
       fastEnabledForVendor &&
       (!saved.fastSlice || typeof saved.fastSlice.actualOutput !== 'string')
@@ -2823,6 +3068,9 @@ export async function rejudgeConversationRecord({
       return null;
     }
   }
+
+  const savedConvRubricVersion =
+    convRecord.rubricVersion ?? checkpointRubricVersion ?? LEGACY_PRE_V12_RUBRIC_VERSION;
 
   spendLedger.add(convRecord.ingestUsd ?? 0);
 
@@ -2842,6 +3090,8 @@ export async function rejudgeConversationRecord({
         shouldRejudgeSavedCase(saved, qaCase, {
           strictJudgeModel: args.strictJudge,
           lenientJudgeModel: args.lenientJudge,
+          savedRubricVersion: savedConvRubricVersion,
+          currentRubricVersion: RUBRIC_VERSION,
         })
       ) {
         const freshGrades = await gradeAnswerDualJudge({
@@ -2873,6 +3123,8 @@ export async function rejudgeConversationRecord({
           shouldRejudgeSavedCase(syntheticFastSaved, qaCase, {
             strictJudgeModel: args.strictJudge,
             lenientJudgeModel: args.lenientJudge,
+            savedRubricVersion: savedConvRubricVersion,
+            currentRubricVersion: RUBRIC_VERSION,
           })
         ) {
           const freshFastGrades = await gradeAnswerDualJudge({
@@ -2925,6 +3177,8 @@ export async function rejudgeConversationRecord({
   return {
     conversationRecord: {
       ...convRecord,
+      rubricVersion: RUBRIC_VERSION,
+      ...(targetJudgeSignature ? { judgeSignature: targetJudgeSignature } : {}),
       cases: updatedCases,
     },
     rejudgedPrimaryCount,
@@ -2945,6 +3199,7 @@ export async function runAbstentionFalseNegativeProbe({
   tap,
   spendLedger,
   checkpointPath,
+  readCheckpointPath = undefined,
 }) {
   const abstentionCases = (probeCases ?? []).filter((c) => Boolean(c?.abstention));
   if (abstentionCases.length === 0) {
@@ -2975,7 +3230,8 @@ export async function runAbstentionFalseNegativeProbe({
     .digest('hex')
     .slice(0, 16);
 
-  const existing = checkpointPath ? await readJsonIfExists(checkpointPath) : null;
+  const loadPath = readCheckpointPath ?? checkpointPath;
+  const existing = loadPath ? await readJsonIfExists(loadPath) : null;
   const completedById = new Map();
   if (existing && existing.signature === sig && Array.isArray(existing.probes)) {
     for (const row of existing.probes) {
@@ -2988,7 +3244,15 @@ export async function runAbstentionFalseNegativeProbe({
 
   const indexById = new Map(abstentionCases.map((c, idx) => [c.id, idx]));
   const remaining = abstentionCases.filter((c) => !completedById.has(c.id));
-  if (remaining.length > 0) {
+  if (remaining.length === 0 && checkpointPath && loadPath && loadPath !== checkpointPath) {
+    await writeJsonAtomic(checkpointPath, {
+      signature: sig,
+      updatedAt: new Date().toISOString(),
+      probes: abstentionCases
+        .filter((c) => completedById.has(c.id))
+        .map((c) => completedById.get(c.id)),
+    });
+  } else if (remaining.length > 0) {
     process.stderr.write(
       `[abstention-fn-probe] Verifying ${remaining.length}/${abstentionCases.length} valid abstention responses...\n`,
     );
@@ -3072,7 +3336,7 @@ export async function runAbstentionFalseNegativeProbe({
         ciHi: round6(bootFn.ciHi),
         resamples: bootFn.resamples,
       },
-      bootstrap95CiPct: [pct2(bootFn.lower), pct2(bootFn.upper)],
+      bootstrap95CiPct: [pct2(bootFn.ciLo), pct2(bootFn.ciHi)],
       judgeUsd: round6(judgeUsd),
     };
   }
@@ -3095,6 +3359,7 @@ async function runJudgeAdversarialFprProbe({
   tap,
   spendLedger,
   checkpointPath,
+  readCheckpointPath = undefined,
 }) {
   const sig = createHash('sha256')
     .update(
@@ -3103,6 +3368,7 @@ async function runJudgeAdversarialFprProbe({
         synthModel: DEFAULT_FPR_SYNTH_MODEL,
         strictJudge: args.strictJudge,
         lenientJudge: args.lenientJudge,
+        rubricVersion: RUBRIC_VERSION,
         datasetSha256: datasetSha256 || '',
         probes: probeCases.map((c) => ({
           id: c.id,
@@ -3115,7 +3381,8 @@ async function runJudgeAdversarialFprProbe({
     .digest('hex')
     .slice(0, 16);
 
-  const existing = await readJsonIfExists(checkpointPath);
+  const loadPath = readCheckpointPath ?? checkpointPath;
+  const existing = loadPath ? await readJsonIfExists(loadPath) : null;
   const completedById = new Map();
   if (existing && existing.signature === sig && Array.isArray(existing.probes)) {
     for (const row of existing.probes) {
@@ -3129,7 +3396,15 @@ async function runJudgeAdversarialFprProbe({
   }
 
   const remaining = probeCases.filter((c) => !completedById.has(c.id));
-  if (remaining.length > 0) {
+  if (remaining.length === 0 && checkpointPath && loadPath && loadPath !== checkpointPath) {
+    await writeJsonAtomic(checkpointPath, {
+      signature: sig,
+      updatedAt: new Date().toISOString(),
+      probes: probeCases
+        .filter((c) => completedById.has(c.id))
+        .map((c) => completedById.get(c.id)),
+    });
+  } else if (remaining.length > 0) {
     process.stderr.write(
       `[fpr-probe] Running ${remaining.length}/${probeCases.length} stratified judge-adversarial probes...\n`,
     );
@@ -3468,8 +3743,13 @@ async function main() {
   const systemsOut = {};
   const additionalSlices = {};
   const caseResultsByVendor = new Map();
+  const effectiveEvidenceConfigs = [];
 
   try {
+    const checkpointReadDir = args.rejudgeFromDir
+      ? path.resolve(args.rejudgeFromDir)
+      : args.runsDir;
+
     // 1. Judge-adversarial FPR probe (50 stratified wrong answers scored by both judges)
     const probeSourcePool =
       selectedCases.length >= args.fprProbes
@@ -3492,6 +3772,7 @@ async function main() {
             openaiClient,
             tap,
             spendLedger,
+            readCheckpointPath: path.join(checkpointReadDir, 'fpr-probe.json'),
             checkpointPath: path.join(args.runsDir, 'fpr-probe.json'),
           })
         : {
@@ -3515,6 +3796,7 @@ async function main() {
             openaiClient,
             tap,
             spendLedger,
+            readCheckpointPath: path.join(checkpointReadDir, 'abstention-fn-probe.json'),
             checkpointPath: path.join(args.runsDir, 'abstention-fn-probe.json'),
           })
         : {
@@ -3525,15 +3807,21 @@ async function main() {
 
     // 2. Run all selected vendors with per-conversation isolated store reuse + split evidence/judge checkpointing
     const judgeSig = computeJudgeSignature(args, selectedCases);
-    const checkpointReadDir = args.rejudgeFromDir
-      ? path.resolve(args.rejudgeFromDir)
-      : args.runsDir;
 
     for (const vendorId of args.vendors) {
       const fastEnabledForVendor =
         vendorId === 'agentos_cognitive_hybrid' &&
         Boolean(args.fastReader) &&
         args.fastReader !== args.reader;
+
+      const currentEvidenceConfig = buildCheckpointEvidenceConfig({
+        vendorId,
+        args,
+        datasetSha256,
+        sdkVersions: sdkVersionsByVendor[vendorId] ?? {},
+        fastReader: fastEnabledForVendor ? args.fastReader : null,
+        agentosRuntime,
+      });
 
       const evidenceSig = computeEvidenceSignature(args, selectedCases, {
         vendorId,
@@ -3548,12 +3836,17 @@ async function main() {
 
       const completedConvs = new Map();
       let vendorHasStaleEvidenceInRejudge = false;
+      let activeEvidenceConfig = currentEvidenceConfig;
+      let activeEvidenceSignature = evidenceSig;
 
       if (existing && Array.isArray(existing.conversations)) {
         const evidenceMatches = existing.evidenceSignature === evidenceSig;
-        const judgeMatches = existing.judgeSignature === judgeSig;
+        const judgeMatches =
+          existing.judgeSignature === judgeSig &&
+          (existing.rubricVersion ?? LEGACY_PRE_V12_RUBRIC_VERSION) === RUBRIC_VERSION;
 
         if (!args.rejudgeOnly && evidenceMatches && judgeMatches) {
+          activeEvidenceConfig = existing.evidenceConfig ?? currentEvidenceConfig;
           for (const convRec of existing.conversations) {
             if (convRec && convRec.status === 'complete' && convRec.conversationId) {
               completedConvs.set(convRec.conversationId, convRec);
@@ -3571,14 +3864,34 @@ async function main() {
             }
           }
         } else if (args.rejudgeOnly || (evidenceMatches && !judgeMatches)) {
-          if (args.rejudgeOnly && !evidenceMatches) {
-            vendorHasStaleEvidenceInRejudge = true;
+          if (args.rejudgeOnly) {
+            activeEvidenceConfig = resolveRejudgeEvidenceConfig({
+              vendorId,
+              existingCheckpoint: existing,
+              args,
+              datasetSha256,
+              currentSdkVersions: sdkVersionsByVendor[vendorId] ?? {},
+              fastEnabledForVendor,
+            });
+            if (!evidenceMatches) {
+              vendorHasStaleEvidenceInRejudge = true;
+            }
+          } else {
+            activeEvidenceConfig = existing.evidenceConfig ?? currentEvidenceConfig;
           }
+
+          const preservedEvidenceSig = evidenceMatches
+            ? evidenceSig
+            : (existing.evidenceSignature ?? existing.signature ?? 'legacy-evidence');
+          activeEvidenceSignature = preservedEvidenceSig;
+
           const savedConvById = new Map(
             existing.conversations
               .filter((c) => c && typeof c.conversationId === 'string')
               .map((c) => [c.conversationId, c]),
           );
+          // Keep un-rejudged conversations intact on disk while writing per-conversation progress.
+          const persistedConvsById = new Map(savedConvById);
 
           let totalRejudgedPrimary = 0;
           let totalRejudgedFast = 0;
@@ -3594,6 +3907,33 @@ async function main() {
               }
               continue;
             }
+
+            const convAlreadyCurrent =
+              savedConv.status === 'complete' &&
+              savedConv.judgeSignature === judgeSig &&
+              (savedConv.rubricVersion ??
+                existing.rubricVersion ??
+                LEGACY_PRE_V12_RUBRIC_VERSION) === RUBRIC_VERSION;
+
+            if (convAlreadyCurrent) {
+              completedConvs.set(conv.conversationId, savedConv);
+              persistedConvsById.set(conv.conversationId, savedConv);
+              spendLedger.add(savedConv.ingestUsd ?? 0);
+              for (const qRec of savedConv.cases ?? []) {
+                spendLedger.add(
+                  (qRec.queryUsd ?? 0) +
+                    (qRec.strict?.usd ?? 0) +
+                    (qRec.lenient?.usd ?? 0) +
+                    (fastEnabledForVendor
+                      ? (qRec.fastSlice?.readerUsd ?? 0) +
+                        (qRec.fastSlice?.strict?.usd ?? 0) +
+                        (qRec.fastSlice?.lenient?.usd ?? 0)
+                      : 0),
+                );
+              }
+              continue;
+            }
+
             const rejudged = await rejudgeConversationRecord({
               convRecord: savedConv,
               convQuestions,
@@ -3603,28 +3943,59 @@ async function main() {
               spendLedger,
               fastEnabledForVendor,
               strictMode: args.rejudgeOnly,
+              checkpointRubricVersion: existing.rubricVersion,
+              targetJudgeSignature: judgeSig,
             });
             if (rejudged) {
               completedConvs.set(conv.conversationId, rejudged.conversationRecord);
+              persistedConvsById.set(conv.conversationId, rejudged.conversationRecord);
               totalRejudgedPrimary += rejudged.rejudgedPrimaryCount;
               totalRejudgedFast += rejudged.rejudgedFastCount;
+
+              const allSelectedRejudged = conversations.every((c) => {
+                const qs = casesByConversation.get(c.conversationId) ?? [];
+                return qs.length === 0 || completedConvs.has(c.conversationId);
+              });
+              const fileJudgeSig = allSelectedRejudged
+                ? judgeSig
+                : (existing.judgeSignature ?? null);
+
+              await writeJsonAtomic(vendorCheckpointPath, {
+                vendorId,
+                signature: `${preservedEvidenceSig}:${fileJudgeSig ?? 'partial'}`,
+                evidenceSignature: preservedEvidenceSig,
+                judgeSignature: fileJudgeSig,
+                rubricVersion: allSelectedRejudged
+                  ? RUBRIC_VERSION
+                  : (existing.rubricVersion ?? null),
+                evidenceConfig: activeEvidenceConfig,
+                updatedAt: new Date().toISOString(),
+                conversations: conversations
+                  .filter((c) => persistedConvsById.has(c.conversationId))
+                  .map((c) => persistedConvsById.get(c.conversationId)),
+              });
             }
           }
 
           if (completedConvs.size > 0) {
-            const preservedEvidenceSig = evidenceMatches
-              ? evidenceSig
-              : (existing.evidenceSignature ?? existing.signature ?? 'legacy-evidence');
-            await writeJsonAtomic(vendorCheckpointPath, {
-              vendorId,
-              signature: `${preservedEvidenceSig}:${judgeSig}`,
-              evidenceSignature: preservedEvidenceSig,
-              judgeSignature: judgeSig,
-              updatedAt: new Date().toISOString(),
-              conversations: conversations
-                .filter((c) => completedConvs.has(c.conversationId))
-                .map((c) => completedConvs.get(c.conversationId)),
+            const allSelectedRejudged = conversations.every((c) => {
+              const qs = casesByConversation.get(c.conversationId) ?? [];
+              return qs.length === 0 || completedConvs.has(c.conversationId);
             });
+            if (allSelectedRejudged) {
+              await writeJsonAtomic(vendorCheckpointPath, {
+                vendorId,
+                signature: `${preservedEvidenceSig}:${judgeSig}`,
+                evidenceSignature: preservedEvidenceSig,
+                judgeSignature: judgeSig,
+                rubricVersion: RUBRIC_VERSION,
+                evidenceConfig: activeEvidenceConfig,
+                updatedAt: new Date().toISOString(),
+                conversations: conversations
+                  .filter((c) => completedConvs.has(c.conversationId))
+                  .map((c) => completedConvs.get(c.conversationId)),
+              });
+            }
             process.stderr.write(
               `[${vendorId}] Rejudged saved checkpoint (${totalRejudgedPrimary} primary + ${totalRejudgedFast} fast-reader cases updated; unchanged prompts reused).\n`,
             );
@@ -3847,6 +4218,8 @@ async function main() {
           const convRecord = {
             conversationId: conv.conversationId,
             status: 'complete',
+            judgeSignature: judgeSig,
+            rubricVersion: RUBRIC_VERSION,
             sessionsCount: conv.sessions.length,
             ingestLatencyMs: store.ingestLatencyMs,
             ingestUsd: store.ingestUsd,
@@ -3864,6 +4237,8 @@ async function main() {
             signature: combinedSig,
             evidenceSignature: evidenceSig,
             judgeSignature: judgeSig,
+            rubricVersion: RUBRIC_VERSION,
+            evidenceConfig: currentEvidenceConfig,
             updatedAt: new Date().toISOString(),
             conversations: conversations
               .filter((c) => completedConvs.has(c.conversationId))
@@ -3899,13 +4274,15 @@ async function main() {
         .filter(Boolean);
       caseResultsByVendor.set(vendorId, orderedCases);
 
+      effectiveEvidenceConfigs.push(activeEvidenceConfig);
+
       const summary = buildSystemSummary({
         vendorId,
         meta: VENDOR_METADATA[vendorId],
-        sdkVersions: sdkVersionsByVendor[vendorId],
-        readerModel: args.reader,
-        embedderModel: args.embedder,
-        topK: args.topK,
+        sdkVersions: activeEvidenceConfig.sdkVersions,
+        readerModel: activeEvidenceConfig.readerModel,
+        embedderModel: activeEvidenceConfig.embedderModel,
+        topK: activeEvidenceConfig.topK,
         strictJudgeModel: args.strictJudge,
         lenientJudgeModel: args.lenientJudge,
         conversationRecords: orderedConvRecords,
@@ -3913,43 +4290,28 @@ async function main() {
         useFastSlice: false,
       });
 
-      if (vendorHasStaleEvidenceInRejudge && vendorId === 'mastra_semantic_recall') {
+      if (args.rejudgeOnly) {
+        summary.evidenceProvenance = {
+          reusedFromCheckpoint: true,
+          sourceEvidenceSignature: activeEvidenceSignature,
+          matchesCurrentHarnessSignature: !vendorHasStaleEvidenceInRejudge,
+          readerPromptVersion: activeEvidenceConfig.readerPromptVersion,
+          readerPromptRev: activeEvidenceConfig.readerPromptRev,
+          caseExecutionOrder: activeEvidenceConfig.caseExecutionOrder,
+        };
+      }
+
+      if (vendorHasStaleEvidenceInRejudge) {
         summary.staleEvidenceWarning =
-          'Rejudged from a historical checkpoint recorded prior to the Mastra messageRange={before:0,after:0} chronological neighbor-truncation fix; re-run Mastra ingestion for valid full-timeline top-K recall.';
+          vendorId === 'mastra_semantic_recall'
+            ? 'Rejudged from a historical checkpoint recorded prior to the Mastra messageRange={before:0,after:0} chronological neighbor-truncation fix; re-run Mastra ingestion for valid full-timeline top-K recall.'
+            : `Rejudged from saved checkpoint evidence (${activeEvidenceSignature}, prompt ${activeEvidenceConfig.readerPromptVersion}) whose evidence signature predates the current harness revision.`;
       }
 
       if (vendorId === 'agentos_cognitive_hybrid') {
-        const baseLocal = agentosRuntime?.DEFAULT_LOCAL_RERANK_SETTING;
-        const rerankDisabled =
-          args.localRerankMode === 'off' || args.maxRerankCandidates <= 0;
-        summary.localReranker = {
-          model: baseLocal?.model ?? 'cross-encoder/ms-marco-MiniLM-L6-v2',
-          revision: baseLocal?.revision ?? null,
-          mode: rerankDisabled ? 'off' : args.localRerankMode,
-          maxCandidates: rerankDisabled ? 0 : args.maxRerankCandidates,
-          workerPoolSize: args.workerPoolSize ?? 1,
-          intraOpThreads: args.intraOpThreads ?? null,
-          timeoutMs: AGENTOS_LOCAL_RERANK_TIMEOUT_MS,
-          rerankBlendBase: 'rrf-normalized',
-          rerankWeight: args.rerankWeight ?? null,
-          overFetchMultiplier: 4,
-          denseWeight: args.denseWeight,
-          sparseWeight: args.sparseWeight,
-          neighborWindow: args.neighborWindow,
-          temporalHeaders: args.temporalHeaders,
-          ...(args.localRerankMode === 'selective' ||
-          args.probeTopN !== null ||
-          args.probeConfidence !== null ||
-          args.minSimDrop !== null
-            ? {
-                selectiveRerank: {
-                  probeTopN: args.probeTopN,
-                  probeConfidence: args.probeConfidence,
-                  minSimDrop: args.minSimDrop,
-                },
-              }
-            : {}),
-        };
+        summary.localReranker =
+          activeEvidenceConfig.localReranker ??
+          buildAgentosLocalRerankerSummary(args, agentosRuntime);
       }
 
       if (vendorId === 'agentos_cognitive_hybrid' && summary.localRerankStatusCounts) {
@@ -3962,17 +4324,19 @@ async function main() {
       }
 
       if (fastEnabledForVendor) {
+        const resolvedFastReader =
+          activeEvidenceConfig.fastReaderModel ?? args.fastReader;
         const fastSummary = buildSystemSummary({
           vendorId: 'agentos_cognitive_hybrid_fast_reader',
           meta: {
-            publicName: `AgentOS Cognitive Memory (Hybrid RRF, ${args.fastReader} reader)`,
+            publicName: `AgentOS Cognitive Memory (Hybrid RRF, ${resolvedFastReader} reader)`,
             vendorSource: VENDOR_METADATA[vendorId].vendorSource,
             mode: 'cognitive-memory-hybrid-rrf-fast-reader',
           },
-          sdkVersions: sdkVersionsByVendor[vendorId],
-          readerModel: args.fastReader,
-          embedderModel: args.embedder,
-          topK: args.topK,
+          sdkVersions: activeEvidenceConfig.sdkVersions,
+          readerModel: resolvedFastReader,
+          embedderModel: activeEvidenceConfig.embedderModel,
+          topK: activeEvidenceConfig.topK,
           strictJudgeModel: args.strictJudge,
           lenientJudgeModel: args.lenientJudge,
           conversationRecords: orderedConvRecords,
@@ -4058,6 +4422,30 @@ async function main() {
       ).length;
     }
 
+    const pickProtocolField = (getter, fallback) => {
+      const distinct = [...new Set(effectiveEvidenceConfigs.map(getter).filter((v) => v !== undefined))];
+      if (distinct.length === 1) return distinct[0];
+      if (distinct.length > 1) return 'mixed-across-checkpoints';
+      return fallback;
+    };
+
+    const protocolReaderModel = pickProtocolField((c) => c.readerModel, args.reader);
+    const protocolFastReaderModel = pickProtocolField(
+      (c) => (c.fastReaderModel !== null ? c.fastReaderModel : undefined),
+      args.fastReader,
+    );
+    const protocolEmbedderModel = pickProtocolField((c) => c.embedderModel, args.embedder);
+    const protocolTopK = pickProtocolField((c) => c.topK, args.topK);
+    const protocolPromptVersion = pickProtocolField(
+      (c) => c.readerPromptVersion,
+      READER_PROMPT_VERSION,
+    );
+    const protocolPromptRev = pickProtocolField((c) => c.readerPromptRev, READER_PROMPT_REV);
+    const protocolExecutionOrder = pickProtocolField(
+      (c) => c.caseExecutionOrder,
+      'shuffled-mulberry32-seed-xor-convIdx',
+    );
+
     const receipt = {
       schemaVersion: RECEIPT_SCHEMA_VERSION,
       benchmark: BENCHMARK_RECEIPT_ID,
@@ -4082,24 +4470,23 @@ async function main() {
       evaluationProtocol: {
         startedAt,
         evaluatedAt: completedAt,
-        readerModel: args.reader,
-        fastReaderModel: args.fastReader,
-        embedderModel: args.embedder,
-        recallTopK: args.topK,
+        readerModel: protocolReaderModel,
+        fastReaderModel: args.fastReader === null ? null : protocolFastReaderModel,
+        embedderModel: protocolEmbedderModel,
+        recallTopK: protocolTopK,
         strictJudgeModel: args.strictJudge,
         lenientJudgeModel: args.lenientJudge,
         judgeRubricVersion: RUBRIC_VERSION,
-        readerPromptVersion: READER_PROMPT_VERSION,
-        readerPromptRev: READER_PROMPT_REV,
+        readerPromptVersion: protocolPromptVersion,
+        readerPromptRev: protocolPromptRev,
         abstentionExplanationFormat: ABSTENTION_EXPLANATION_FORMAT,
-        caseExecutionOrder: 'shuffled-mulberry32-seed-xor-convIdx',
+        caseExecutionOrder: protocolExecutionOrder,
         rejudgeOnly: Boolean(args.rejudgeOnly),
         fprProbes: args.fprProbes,
         concurrency: args.concurrency,
         maxUsdCap: args.maxUsd,
         totalRunUsd: round4(spendLedger.totalUsd),
-        isolationPolicy:
-          'Each conversationId is ingested once per vendor into a fresh, isolated per-(vendor, conversationId) store; all selected QA pairs for that conversation execute strictly read-only against that store without writing QA questions or answers back into memory, and the store is closed and destroyed immediately after that conversation finishes. Every vendor shares the identical v11 reader prompt, reader model, text-embedding-3-small embedder, top-K budget, and dual strict/lenient judge rubrics.',
+        isolationPolicy: `Each conversationId is ingested once per vendor into a fresh, isolated per-(vendor, conversationId) store; all selected QA pairs for that conversation execute strictly read-only against that store without writing QA questions or answers back into memory, and the store is closed and destroyed immediately after that conversation finishes. Every vendor shares the identical ${protocolPromptVersion} reader prompt, reader model, ${protocolEmbedderModel} embedder, top-K budget, and dual strict/lenient judge rubrics.`,
         runnerPath: 'vendors/run-locomo-vendors.mjs',
       },
       penfieldAuditContext: PENFIELD_AUDIT_CONTEXT,

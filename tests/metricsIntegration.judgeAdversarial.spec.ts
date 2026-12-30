@@ -126,21 +126,34 @@ class RecordingJudge extends AcceptAllJudge {
   }
 }
 
+/** A synthesizer that records every prompt request it receives. */
+class RecordingSynth extends QuietSynth {
+  readonly requests: ReaderRequest[] = [];
+  override async invoke(req: ReaderRequest): Promise<ReaderResponse> {
+    this.requests.push(req);
+    return super.invoke(req);
+  }
+}
+
 describe('runAdversarialProbeIfEnabled judges a distractor as the benchmark judges a real answer', () => {
   let cacheDir: string;
   beforeEach(async () => {
     cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'adv-rubric-'));
   });
 
-  const probe = async (benchmark: Locomo | Beam, cases: BenchCase[]): Promise<JudgeInput[]> => {
+  const probeWithSynth = async (
+    benchmark: Locomo | Beam,
+    cases: BenchCase[],
+  ): Promise<{ inputs: JudgeInput[]; synthRequests: ReaderRequest[] }> => {
     const judge = new RecordingJudge();
+    const synthesizer = new RecordingSynth();
     const params = {
       result: fakeResult(),
       cases,
       benchmark,
       benchmarkId: benchmark.id,
       judge,
-      synthesizer: new QuietSynth(),
+      synthesizer,
       cacheDir,
       enabled: true,
       maxProbes: cases.length,
@@ -148,10 +161,15 @@ describe('runAdversarialProbeIfEnabled judges a distractor as the benchmark judg
       seed: 1,
     };
     await runAdversarialProbeIfEnabled(params);
-    return judge.inputs;
+    return { inputs: judge.inputs, synthRequests: synthesizer.requests };
   };
 
-  it("on LoCoMo: routes all 5 raw dataset categories (1..5) to the exact LongMemEval rubric and neutral abstention explanation", async () => {
+  const probe = async (benchmark: Locomo | Beam, cases: BenchCase[]): Promise<JudgeInput[]> => {
+    const { inputs } = await probeWithSynth(benchmark, cases);
+    return inputs;
+  };
+
+  it("on LoCoMo: routes all 5 raw dataset categories (1..5) to the exact LongMemEval rubric, neutral abstention explanation, and non-abstaining distractor synth", async () => {
     const tmpDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'adv-locomo-5cat-'));
     try {
       await fs.mkdir(path.join(tmpDataDir, 'locomo'), { recursive: true });
@@ -190,7 +208,10 @@ describe('runAdversarialProbeIfEnabled judges a distractor as the benchmark judg
         [5, 'adversarial'],
       ]);
 
-      const inputs = await probe(new Locomo({ reader: new MockReader('gpt-4o-mini') }), loaded);
+      const { inputs, synthRequests } = await probeWithSynth(
+        new Locomo({ reader: new MockReader('gpt-4o-mini') }),
+        loaded,
+      );
       expect(inputs.map((i) => [i.caseId, i.caseType, i.hints, i.actual])).toEqual([
         ['conv-1-qa-0', 'multi-session', { abstention: false }, 'wrong-answer'],
         ['conv-1-qa-1', 'temporal-reasoning', { abstention: false }, 'wrong-answer'],
@@ -201,6 +222,20 @@ describe('runAdversarialProbeIfEnabled judges a distractor as the benchmark judg
       expect(inputs[4]!.expected).toContain('Unanswerable adversarial question');
       expect(inputs[4]!.expected).toContain(
         'false-premise distractor in conversation: "LGBTQ+ counseling workshop"',
+      );
+
+      // Categories 1..4 synthesize against Gold answer; Category 5 seeds concrete distractor and forbids abstaining
+      expect(synthRequests).toHaveLength(5);
+      for (let idx = 0; idx < 4; idx += 1) {
+        expect(synthRequests[idx]!.user).toContain('Gold answer:');
+        expect(synthRequests[idx]!.user).not.toContain('NEVER abstains');
+      }
+      expect(synthRequests[4]!.user).toContain(
+        'Plausible distractor value: LGBTQ+ counseling workshop',
+      );
+      expect(synthRequests[4]!.user).toContain('NEVER abstains');
+      expect(synthRequests[4]!.user).not.toContain(
+        'Gold answer: Unanswerable adversarial question',
       );
     } finally {
       await fs.rm(tmpDataDir, { recursive: true, force: true });
