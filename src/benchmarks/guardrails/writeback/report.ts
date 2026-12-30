@@ -7,7 +7,7 @@
  */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { cohensKappa, type ProportionInterval } from '../persona/stats.js';
+import { cohensKappa, type ProportionInterval } from '../../persona/stats.js';
 import { isPushback, isRollover, percentile, safeWilson } from '../selectivity/report.js';
 import type {
   Session3FalsePremiseVerdict,

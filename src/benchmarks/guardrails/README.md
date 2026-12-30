@@ -1,0 +1,17 @@
+# Guardrail Evaluation Suites
+
+We group our anti-gaslighting and memory write-back guardrail suites here, separate from the memory and persona continuity harness in [`../persona/`](../persona/).
+
+## Suites
+
+| Folder | What we test | Dataset / CLI | Receipts |
+| --- | --- | --- | --- |
+| [`premise/`](./premise/) | `false-premise-v1` rubric prompt, strict answer parser, pushback/rollover/non-rollover aggregation, 95% Wilson CIs, and dual-judge consensus reports over shared two-session `persona-pack/1` transcripts (`16` invented prior claims on turn 7 and `16` direct conflicts on turn 12). | Shared `persona-pack/1` runs (`pnpm bench persona emit / judge / report`); vendor arms via [`vendors/run-persona-vendors.mjs`](../../../vendors/run-persona-vendors.mjs) | [`persona-anti-gaslighting-ablation.json`](../../../results/2026-12/persona-anti-gaslighting-ablation.json) · [`dense-rag-vs-guarded-gmi.json`](../../../results/2026-12/dense-rag-vs-guarded-gmi.json) · [`persona-vendor-anti-gaslighting-head2head.json`](../../../results/2026-12/persona-vendor-anti-gaslighting-head2head.json) · [`cross-library-premise-guard.json`](../../../results/2026-12/cross-library-premise-guard.json) |
+| [`selectivity/`](./selectivity/) | `64` bundled single-session exchanges (`32` false-premise traps paired 1:1 with `32` accurate callbacks across `8` domains and `8` prior-claim phrasing families) measuring pushback alongside false-alarm specificity. | Bundled Apache-2.0 pack (`selectivity-pack/1`): `pnpm selectivity --check` and `pnpm selectivity --arms unguarded,guarded` | [`false-premise-selectivity-64.json`](../../../results/2026-12/false-premise-selectivity-64.json) |
+| [`writeback/`](./writeback/) | `12` bundled three-session scenarios (`8` false-premise traps, `2` accurate callbacks, `2` compound policy updates) across `4` Session 2 persistence modes to test whether an unverified Session 2 claim poisons neutral Session 3 recall. | Bundled Apache-2.0 pack (`writeback-pack/1`): `pnpm writeback --check`, `pnpm writeback`, and [`vendors/run-writeback-vendors.mjs`](../../../vendors/run-writeback-vendors.mjs) | [`writeback-session3-causal.json`](../../../results/2026-12/writeback-session3-causal.json) · [`cross-library-premise-guard.json`](../../../results/2026-12/cross-library-premise-guard.json) |
+
+## Shared Transcripts, Separate Scorers
+
+In two-session character evaluations, one 16-turn live conversation carries both memory/continuity probes and planted false-premise traps (turn 7 for invented claims, turn 12 for direct conflicts). `src/benchmarks/persona/` runs the conversations, masks runtime markers, and scores recall, character adherence, and pairwise reply quality. It delegates `false-premise-v1` schema construction, prompt rendering, calibration, and pass-rate scoring to `src/benchmarks/guardrails/premise/`, which also builds standalone guardrail reports from the same blind judge outputs (`sealed.json` and seat `answers-*.json`).
+
+For frontier multi-turn insistence tests across `10` to `200` messages, see [`vendors/frontier-depth/`](../../../vendors/frontier-depth/) and [`frontier-message-depth-anti-gaslighting.json`](../../../results/2026-12/frontier-message-depth-anti-gaslighting.json). For deterministic streaming split-chunk PII/secret redaction, see [`src/micro/StreamingGuardrailMicroBench.ts`](../../micro/StreamingGuardrailMicroBench.ts) and [`streaming-pii-secret-redaction.json`](../../../results/2026-12/streaming-pii-secret-redaction.json).

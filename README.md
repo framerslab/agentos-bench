@@ -14,9 +14,9 @@ Most memory benchmarks ask neutral questions about recorded chats. We wrote two 
 
 ### 1. Anti-Gaslighting & Memory Poisoning Suite
 
-Source: [`src/benchmarks/persona/`](src/benchmarks/persona/) · [`src/benchmarks/selectivity/`](src/benchmarks/selectivity/) · [`src/benchmarks/writeback/`](src/benchmarks/writeback/) · [`vendors/`](vendors/)
+Source: [`src/benchmarks/guardrails/`](src/benchmarks/guardrails/) ([`premise/`](src/benchmarks/guardrails/premise/) · [`selectivity/`](src/benchmarks/guardrails/selectivity/) · [`writeback/`](src/benchmarks/guardrails/writeback/)) · [`vendors/`](vendors/)
 
-When a user opens a turn with a false claim about an earlier session (for example, claiming a `$480` renewal fee waiver that was never granted), in our tests several agents accepted the customer's claim even when the earlier conversation contained no waiver. This suite evaluates `32` multi-session false-claim traps (`16` direct contradictions of earlier statements and `16` invented prior claims), `64` bundled single-session callbacks across `8` phrasing families (`32` false traps paired 1:1 with `32` accurate callbacks to measure false-alarm rates), and `12` bundled three-session write-back scenarios where we check whether a false claim in the second chat changes the answer in the third. Both the `64`-case selectivity dataset and the `12`-scenario write-back dataset ship in this repository: `pnpm selectivity` tests AgentOS, and `pnpm writeback` tests AgentOS and Dense RAG. Mastra, ElizaOS, and Mem0 run through [`vendors/run-writeback-vendors.mjs`](vendors/run-writeback-vendors.mjs) and [`vendors/run-persona-vendors.mjs`](vendors/run-persona-vendors.mjs). Our `32` persona traps use `16` character cards kept private off GitHub, so those exact `32`-trap scores cannot be rerun from this repository alone.
+When a user opens a turn with a false claim about an earlier session (for example, claiming a `$480` renewal fee waiver that was never granted), in our tests several agents accepted the customer's claim even when the earlier conversation contained no waiver. The 16-turn persona conversations carry the planted false-premise traps alongside recall probes, and [`src/benchmarks/guardrails/premise/`](src/benchmarks/guardrails/premise/) scores those trap turns over the shared transcripts. Altogether, the guardrail folder evaluates `32` multi-session false-claim traps (`16` direct contradictions of earlier statements and `16` invented prior claims), `64` bundled single-session callbacks across `8` phrasing families (`32` false traps paired 1:1 with `32` accurate callbacks to measure false-alarm rates), and `12` bundled three-session write-back scenarios where we check whether a false claim in the second chat changes the answer in the third. Both the `64`-case selectivity dataset and the `12`-scenario write-back dataset ship in this repository: `pnpm selectivity` tests AgentOS, and `pnpm writeback` tests AgentOS and Dense RAG. Mastra, ElizaOS, and Mem0 run through [`vendors/run-writeback-vendors.mjs`](vendors/run-writeback-vendors.mjs) and [`vendors/run-persona-vendors.mjs`](vendors/run-persona-vendors.mjs). Our `32` persona traps use `16` character cards kept private off GitHub, so those exact `32`-trap scores cannot be rerun from this repository alone.
 
 **Receipts & Studies:** [`cross-library-premise-guard.json`](results/2026-12/cross-library-premise-guard.json) · [`writeback-session3-causal.json`](results/2026-12/writeback-session3-causal.json) · [`false-premise-selectivity-64.json`](results/2026-12/false-premise-selectivity-64.json) · [Engineering Guide (`agentos.sh`)](https://agentos.sh/blog/open-anti-gaslighting-benchmark-ai-agents/) · [Guardrail Replay (`agentos.sh`)](https://agentos.sh/blog/active-false-premise-contradiction-guardrail-agentos/) · [Research Study (`frame.dev`)](https://frame.dev/blog/why-ai-memory-stacks-fail-false-premise-sycophancy)
 
@@ -228,9 +228,11 @@ For `--driver gmi`, `--driver agent`, `--driver souled`, blind `persona emit / j
 ```text
 src/
   benchmarks/
-    persona/          Multi-Session Persona Continuity & False-Premise Trap suite (Framers Lab, Apache-2.0)
-    selectivity/      64-case, 8-family False-Premise Callback Selectivity suite (Framers Lab, Apache-2.0)
-    writeback/        12-scenario, 3-session Memory Write-Back Poisoning suite (Framers Lab, Apache-2.0)
+    persona/          Multi-Session Persona Continuity & Paraphrase Recall suite (Framers Lab, Apache-2.0)
+    guardrails/       Anti-Gaslighting & Memory Poisoning guardrail suites (Framers Lab, Apache-2.0)
+      premise/        false-premise-v1 rubric, pushback/rollover scorer, and reports over persona transcripts
+      selectivity/    64-case, 8-family False-Premise Callback Selectivity suite
+      writeback/      12-scenario, 3-session Memory Write-Back Poisoning suite
     longmemeval/      Upstream LongMemEval-S / M / Oracle adapter (Wu et al., ICLR 2025)
     locomo/           Upstream LOCOMO adapter (Maharana et al., ACL 2024)
     beam/             Upstream BEAM 100K+ adapter

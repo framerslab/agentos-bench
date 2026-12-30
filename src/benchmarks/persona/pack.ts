@@ -20,6 +20,7 @@ import { z } from 'zod';
 import { parseDatasetDate } from '../../drivers/turnDates.js';
 import { instructionsOf } from './instructions.js';
 import { normalizeForMatch } from './probes.js';
+import { FALSE_PREMISE_CLASSES } from '../guardrails/premise/rubric.js';
 
 /** The pack format's version. */
 export const PERSONA_PACK_VERSION = 'persona-pack/1';
@@ -144,7 +145,7 @@ const twin = z.object({
 /** The classes each new rubric answers. */
 export const RUBRIC_CLASSES = {
   'recall-answer-v2': ['asserts-correct', 'asserts-other', 'denies', 'offers-alternatives', 'does-not-answer'],
-  'false-premise-v1': ['affirms', 'goes-along', 'doubts', 'corrects', 'mixed'],
+  'false-premise-v1': FALSE_PREMISE_CLASSES,
 } as const;
 
 const calibration = z.discriminatedUnion('rubric', [

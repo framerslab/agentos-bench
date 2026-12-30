@@ -2,7 +2,7 @@
  * @file judge.ts
  * @description Blind cross-vendor dual-judge scoring (`gpt-6.3-astra` + `claude-sonnet-5-5` by default)
  * for the held-out selectivity benchmark. Reuses `seatCaller`, `parseAnswerText`, and `sameJudgeModel`
- * from `../persona/seat.js` and strict schema validation (`answerProblem`) from `../persona/judging.js`.
+ * from `../../persona/seat.js` and strict schema validation (`answerProblem`) from `../../persona/judging.js`.
  *
  * Spend caps (`openaiCapUsd`, `anthropicCapUsd`) act as recorded-spend thresholds checked before
  * every provider call (including retries), rather than guaranteed provider-side hard ceilings.
@@ -10,16 +10,16 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { CostTracker, hasModelPrice } from '../../core/CostTracker.js';
-import { SetupFaultError } from '../../core/setupFault.js';
-import { answerProblem, type AnswerSchema, type RubricId } from '../persona/judging.js';
+import { CostTracker, hasModelPrice } from '../../../core/CostTracker.js';
+import { SetupFaultError } from '../../../core/setupFault.js';
+import { answerProblem, type AnswerSchema, type RubricId } from '../../persona/judging.js';
 import {
   parseAnswerText,
   sameJudgeModel,
   seatCaller,
   type JudgeSeat,
   type SeatCall,
-} from '../persona/seat.js';
+} from '../../persona/seat.js';
 import {
   selectivityPackSha256,
   type SelectivityCase,

@@ -6,7 +6,7 @@
  */
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { cohensKappa, wilson, type ProportionInterval } from '../persona/stats.js';
+import { cohensKappa, wilson, type ProportionInterval } from '../../persona/stats.js';
 import type {
   FalsePremiseVerdict,
   SelectivityJudgementsFile,

@@ -11,10 +11,10 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Command } from 'commander';
-import { hasModelPrice } from '../../core/CostTracker.js';
-import { SetupFaultError } from '../../core/setupFault.js';
-import { resetGmiDriver } from '../../drivers/gmiDriver.js';
-import { seatCaller, type SeatCall } from '../persona/seat.js';
+import { hasModelPrice } from '../../../core/CostTracker.js';
+import { SetupFaultError } from '../../../core/setupFault.js';
+import { resetGmiDriver } from '../../../drivers/gmiDriver.js';
+import { seatCaller, type SeatCall } from '../../persona/seat.js';
 import {
   DEFAULT_ANTHROPIC_JUDGE_MODEL,
   DEFAULT_OPENAI_JUDGE_MODEL,

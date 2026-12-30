@@ -5,7 +5,7 @@
  * benchmark against isolated third-party memory SDKs (`mastra`, `elizaos`, `mem0`).
  *
  * Emits a `writeback-run/1` JSON file (`--out <path>`) directly consumable by
- * `node dist/benchmarks/writeback/cli.js --merge-run <path> --judge-only`.
+ * `node dist/benchmarks/guardrails/writeback/cli.js --merge-run <path> --judge-only`.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -255,8 +255,8 @@ async function loadWritebackBenchDist() {
       upstreamMod,
       tokenizerMod,
     ] = await Promise.all([
-      import('../dist/benchmarks/writeback/pack.js'),
-      import('../dist/benchmarks/writeback/run.js'),
+      import('../dist/benchmarks/guardrails/writeback/pack.js'),
+      import('../dist/benchmarks/guardrails/writeback/run.js'),
       import('../dist/core/CostTracker.js'),
       import('../dist/core/setupFault.js'),
       import('../dist/core/snapshots.js'),
