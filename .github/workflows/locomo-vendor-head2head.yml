@@ -88,19 +88,26 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
-      - name: Cache vendor sub-package dependencies
-        id: vendor-cache
+      - name: Validate agentos_version input
+        env:
+          INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
+        run: |
+          set -euo pipefail
+          SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$'
+          if [ -n "${INPUT_AGENTOS_VERSION}" ] && [[ ! "${INPUT_AGENTOS_VERSION}" =~ ${SEMVER_RE} ]]; then
+            echo "agentos_version must be an exact immutable SemVer 2.0.0 version (for example 0.27.1): ${INPUT_AGENTOS_VERSION}"
+            exit 1
+          fi
+
+      - name: Cache AgentOS vendor sub-package dependencies
+        id: agentos-vendor-cache
         uses: actions/cache@v4
         with:
-          path: |
-            vendors/agentos/node_modules
-            vendors/mastra/node_modules
-            vendors/elizaos/node_modules
-            vendors/mem0/node_modules
-          key: locomo-vendors-${{ runner.os }}-node22-${{ inputs.agentos_version }}-${{ hashFiles('vendors/agentos/package.json', 'vendors/mastra/package.json', 'vendors/elizaos/package.json', 'vendors/mem0/package.json') }}
+          path: vendors/agentos/node_modules
+          key: locomo-agentos-${{ runner.os }}-node22-${{ inputs.agentos_version }}-${{ hashFiles('vendors/agentos/package.json') }}
 
-      - name: Install vendor sub-packages
-        if: steps.vendor-cache.outputs.cache-hit != 'true'
+      - name: Install AgentOS vendor sub-package
+        if: steps.agentos-vendor-cache.outputs.cache-hit != 'true'
         env:
           INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
         run: |
@@ -108,12 +115,23 @@ jobs:
           (cd vendors/agentos && npm install --no-audit --no-fund)
           PINNED_AGENTOS_VERSION="$(node -p "require('./vendors/agentos/package.json').dependencies['@framers/agentos']")"
           if [ -n "${INPUT_AGENTOS_VERSION}" ] && [ "${INPUT_AGENTOS_VERSION}" != "${PINNED_AGENTOS_VERSION}" ]; then
-            if [[ ! "${INPUT_AGENTOS_VERSION}" =~ ^[0-9A-Za-z._-]+$ ]]; then
-              echo "Invalid agentos_version: ${INPUT_AGENTOS_VERSION}"
-              exit 1
-            fi
-            (cd vendors/agentos && npm install --no-save --no-audit --no-fund "@framers/agentos@${INPUT_AGENTOS_VERSION}")
+            (cd vendors/agentos && npm install --no-save --no-package-lock --no-audit --no-fund "@framers/agentos@${INPUT_AGENTOS_VERSION}")
           fi
+
+      - name: Cache competitor vendor sub-package dependencies
+        id: vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            vendors/mastra/node_modules
+            vendors/elizaos/node_modules
+            vendors/mem0/node_modules
+          key: locomo-vendors-${{ runner.os }}-node22-${{ hashFiles('vendors/mastra/package.json', 'vendors/elizaos/package.json', 'vendors/mem0/package.json') }}
+
+      - name: Install competitor vendor sub-packages
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
           (cd vendors/mastra && npm install --no-audit --no-fund)
           (cd vendors/elizaos && npm install --no-audit --no-fund)
           (cd vendors/mem0 && npm install --no-audit --no-fund)

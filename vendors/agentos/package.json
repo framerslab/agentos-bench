@@ -6,8 +6,9 @@
   "type": "module",
   "dependencies": {
     "@framers/agentos": "0.27.1",
-    "better-sqlite3": "^12.9.0",
-    "openai": "^4.77.0"
+    "@huggingface/transformers": "4.4.0",
+    "better-sqlite3": "12.11.1",
+    "openai": "4.77.0"
   },
   "engines": {
     "node": ">=22"

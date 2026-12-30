@@ -400,7 +400,88 @@ describe('vendors/_shared/locomo.mjs', () => {
     expect(vendorPkg.private).toBe(true);
     expect(vendorPkg.type).toBe('module');
     expect(vendorPkg.dependencies?.['@framers/agentos']).toBe('0.27.1');
+    expect(vendorPkg.dependencies?.['@huggingface/transformers']).toBe('4.4.0');
+    expect(vendorPkg.dependencies?.['better-sqlite3']).toBe('12.11.1');
+    expect(vendorPkg.dependencies?.openai).toBe('4.77.0');
     expect(rootPkg.devDependencies?.['@framers/agentos']).toBe('0.21.9');
+
+    const workflowRaw = await fs.readFile(
+      path.join(repoRoot, '.github', 'workflows', 'locomo-vendor-head2head.yml'),
+      'utf8',
+    );
+    const validateIdx = workflowRaw.indexOf('Validate agentos_version input');
+    const cacheIdx = workflowRaw.indexOf('Cache AgentOS vendor sub-package dependencies');
+    expect(validateIdx).toBeGreaterThan(-1);
+    expect(cacheIdx).toBeGreaterThan(validateIdx);
+    const validateSection = workflowRaw.slice(validateIdx, cacheIdx);
+    expect(validateSection).toContain(
+      'if [ -n "${INPUT_AGENTOS_VERSION}" ] && [[ ! "${INPUT_AGENTOS_VERSION}" =~ ${SEMVER_RE} ]]; then',
+    );
+    expect(validateSection).toContain('exit 1');
+
+    const semverMatch = validateSection.match(/SEMVER_RE='([^']+)'/);
+    expect(semverMatch?.[1]).toBeTruthy();
+    const semverRe = new RegExp(semverMatch![1]!);
+    for (const valid of ['0.27.1', '0.27.1-rc.1', '1.2.3+build.1', '1.2.3-alpha.1+001']) {
+      expect(semverRe.test(valid)).toBe(true);
+    }
+    for (const invalid of ['0.27.1.2', 'latest', '^0.27.1', '~0.27.1', '01.2.3', 'v0.27.1']) {
+      expect(semverRe.test(invalid)).toBe(false);
+    }
+  });
+
+  it('safeCloseResource tolerates null resources, throwing getters, non-Promise returns, sync throws, and rejections while reporting errors', async () => {
+    await expect(locomoRunner.safeCloseResource(null, 'close')).resolves.toBeUndefined();
+    await expect(locomoRunner.safeCloseResource({}, 'close')).resolves.toBeUndefined();
+    const reported: unknown[] = [];
+    const throwingGetterResource = Object.defineProperty({}, 'close', {
+      get() {
+        throw new Error('getter fault');
+      },
+    });
+    await expect(
+      locomoRunner.safeCloseResource(throwingGetterResource, 'close', {
+        onError: (err: unknown) => reported.push(err),
+      }),
+    ).resolves.toBeUndefined();
+    expect(reported).toHaveLength(1);
+
+    let syncCalled = false;
+    await expect(
+      locomoRunner.safeCloseResource(
+        {
+          dispose() {
+            syncCalled = true;
+            return undefined;
+          },
+        },
+        'dispose',
+      ),
+    ).resolves.toBeUndefined();
+    expect(syncCalled).toBe(true);
+    await expect(
+      locomoRunner.safeCloseResource(
+        {
+          shutdown() {
+            throw new Error('sync cleanup fault');
+          },
+        },
+        'shutdown',
+        { onError: (err: unknown) => reported.push(err) },
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      locomoRunner.safeCloseResource(
+        {
+          async close() {
+            throw new Error('async cleanup fault');
+          },
+        },
+        'close',
+        { onError: (err: unknown) => reported.push(err) },
+      ),
+    ).resolves.toBeUndefined();
+    expect(reported).toHaveLength(3);
   });
 
   it('extracts distinct non-canonical conversation speakers and builds anchored encodeBatch items', () => {
@@ -453,8 +534,8 @@ describe('vendors/_shared/locomo.mjs', () => {
 
     expect(chunkCalls).toHaveLength(2);
     expect(chunkCalls[0]?.opts).toEqual({
-      windowSize: 3,
-      overlapTurns: 1,
+      windowSize: 2,
+      overlapTurns: 0,
       header: '[1:56 pm on 8 May, 2023]',
       knownSpeakers: ['Caroline', 'Melanie', 'Dr. Patel'],
     });
@@ -587,6 +668,34 @@ describe('vendors/_shared/locomo.mjs', () => {
           if (specifier === '@framers/agentos/cognition/rag') {
             return { InMemoryVectorStore: class FakeVec {} };
           }
+          if (specifier === '@framers/agentos/memory/retrieval/hybrid/HybridRetriever') {
+            return {
+              DEFAULT_LOCAL_RERANK_SETTING: {
+                kind: 'local',
+                model: 'cross-encoder/ms-marco-MiniLM-L6-v2',
+                revision: '233902d25c440f23af6f7d6e94d2946bac0bee0a',
+                timeoutMs: 1500,
+                maxCandidates: 20,
+                maxSequenceLength: 256,
+              },
+            };
+          }
+          if (specifier === '@framers/agentos/memory/retrieval/recall/rerank') {
+            return {
+              RecallReranker: class FakeRecallReranker {
+                setting: Record<string, unknown>;
+                started = false;
+                constructor(setting: Record<string, unknown>) {
+                  this.setting = setting;
+                }
+                start() {
+                  this.started = true;
+                }
+                async ready() {}
+                async dispose() {}
+              },
+            };
+          }
           throw new Error(`Unexpected specifier: ${specifier}`);
         },
       };
@@ -597,14 +706,33 @@ describe('vendors/_shared/locomo.mjs', () => {
         source: string;
         FACTUAL_SCORING_WEIGHTS?: { similarity: number };
         chunkConversationExchanges?: unknown;
+        DEFAULT_LOCAL_RERANK_SETTING?: { model: string };
+        RecallReranker?: unknown;
       };
       expect(vendorRuntime.source).toBe('vendor');
       expect(requestedSpecifiers).toEqual([
         '@framers/agentos/memory',
         '@framers/agentos/cognition/rag',
+        '@framers/agentos/memory/retrieval/hybrid/HybridRetriever',
+        '@framers/agentos/memory/retrieval/recall/rerank',
       ]);
       expect(vendorRuntime.FACTUAL_SCORING_WEIGHTS?.similarity).toBe(0.78);
       expect(typeof vendorRuntime.chunkConversationExchanges).toBe('function');
+      expect(vendorRuntime.DEFAULT_LOCAL_RERANK_SETTING?.model).toBe(
+        'cross-encoder/ms-marco-MiniLM-L6-v2',
+      );
+      expect(typeof vendorRuntime.RecallReranker).toBe('function');
+
+      const sharedReranker = locomoRunner.createSharedAgentosLocalReranker(vendorRuntime, {
+        concurrency: 5,
+      }) as {
+        started: boolean;
+        setting: { maxCandidates: number; timeoutMs: number; maxQueuedPasses: number };
+      };
+      expect(sharedReranker.started).toBe(true);
+      expect(sharedReranker.setting.maxCandidates).toBe(48);
+      expect(sharedReranker.setting.timeoutMs).toBe(15_000);
+      expect(sharedReranker.setting.maxQueuedPasses).toBe(10);
 
       await fs.rm(path.join(tmpRoot, 'vendors'), { recursive: true, force: true });
       const fallbackVersions = locomoRunner.readAgentosSdkVersions(null, tmpRoot) as Record<
@@ -652,7 +780,13 @@ describe('vendors/_shared/locomo.mjs', () => {
       topK: 20,
       strictJudgeModel: 'gpt-4o-2024-08-06',
       lenientJudgeModel: 'gpt-4o-mini-2024-07-18',
-      conversationRecords: [{ ingestLatencyMs: 5000, ingestUsd: 0.01 }],
+      conversationRecords: [
+        {
+          ingestLatencyMs: 5000,
+          ingestUsd: 0.01,
+          localRerankStatusCounts: { applied: 2, timeout: 0 },
+        },
+      ],
       caseRecords: [
         {
           type: 'single-hop',
@@ -671,9 +805,16 @@ describe('vendors/_shared/locomo.mjs', () => {
           lenient: { passed: true, usd: 0.0001 },
         },
       ],
-    }) as { meanDeliveredTokens: number; strictPassed: number };
+    }) as {
+      meanDeliveredTokens: number;
+      strictPassed: number;
+      localRerankAppliedCount?: number;
+      localRerankStatusCounts?: Record<string, number>;
+    };
 
     expect(summary.meanDeliveredTokens).toBe(500);
     expect(summary.strictPassed).toBe(1);
+    expect(summary.localRerankAppliedCount).toBe(2);
+    expect(summary.localRerankStatusCounts).toEqual({ applied: 2 });
   });
 });
