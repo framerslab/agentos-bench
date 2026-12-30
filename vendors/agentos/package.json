@@ -1,0 +1,15 @@
+{
+  "name": "agentos-bench-vendor-agentos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Isolated @framers/agentos runtime sub-package for the matched 4-vendor LoCoMo head-to-head benchmark.",
+  "type": "module",
+  "dependencies": {
+    "@framers/agentos": "0.27.1",
+    "better-sqlite3": "^12.9.0",
+    "openai": "^4.77.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

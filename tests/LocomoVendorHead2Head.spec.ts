@@ -8,6 +8,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { loadLocomoDataset } from '../src/benchmarks/locomo/dataset.js';
 import { exactMcNemarPValue } from '../src/core/metrics/computePairedMcNemar.js';
@@ -379,5 +380,300 @@ describe('vendors/_shared/locomo.mjs', () => {
       ),
     ).toBe(true);
     expect(bestPublished('locomo')?.accuracy).toBe(0.751);
+  });
+
+  it('pins @framers/agentos@0.27.1 in isolated vendors/agentos/package.json without altering root 0.21.9', async () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const [vendorPkgRaw, rootPkgRaw] = await Promise.all([
+      fs.readFile(path.join(repoRoot, 'vendors', 'agentos', 'package.json'), 'utf8'),
+      fs.readFile(path.join(repoRoot, 'package.json'), 'utf8'),
+    ]);
+    const vendorPkg = JSON.parse(vendorPkgRaw) as {
+      private?: boolean;
+      type?: string;
+      dependencies?: Record<string, string>;
+    };
+    const rootPkg = JSON.parse(rootPkgRaw) as {
+      devDependencies?: Record<string, string>;
+    };
+
+    expect(vendorPkg.private).toBe(true);
+    expect(vendorPkg.type).toBe('module');
+    expect(vendorPkg.dependencies?.['@framers/agentos']).toBe('0.27.1');
+    expect(rootPkg.devDependencies?.['@framers/agentos']).toBe('0.21.9');
+  });
+
+  it('extracts distinct non-canonical conversation speakers and builds anchored encodeBatch items', () => {
+    const sessions = [
+      {
+        sessionId: 'session_1',
+        date: '1:56 pm on 8 May, 2023',
+        turns: [
+          { role: 'user', content: 'Caroline: I painted a sunrise mural yesterday.' },
+          { role: 'user', content: 'Melanie: That sounds wonderful! Where is it hung?' },
+          { role: 'user', content: 'caroline: Right in the hallway by the studio.' },
+          { role: 'user', content: 'user: synthetic canonical prefix should be ignored' },
+        ],
+      },
+      {
+        sessionId: 'session_2',
+        date: '3:15 pm on 12 May, 2023',
+        turns: [
+          { role: 'user', content: 'Dr. Patel: How did the gallery opening go?' },
+          { role: 'user', content: 'Melanie: Sold two pieces on opening night.' },
+        ],
+      },
+    ];
+
+    const knownSpeakers = locomoRunner.collectConversationSpeakers(sessions) as string[];
+    expect(knownSpeakers).toEqual(['Caroline', 'Melanie', 'Dr. Patel']);
+
+    const chunkCalls: Array<{ turns: unknown[]; opts: Record<string, unknown> }> = [];
+    const fakeChunker = (turns: Array<{ content: string }>, opts: Record<string, unknown>) => {
+      chunkCalls.push({ turns, opts });
+      const header = typeof opts.header === 'string' ? `${opts.header}\n` : '';
+      return [
+        { text: `${header}${turns.map((t) => t.content).join('\n')}` },
+      ];
+    };
+
+    const built = locomoRunner.buildAgentosLocomoBatchItems(sessions, {
+      chunkConversationExchanges: fakeChunker,
+      knownSpeakers,
+      nowMs: Date.UTC(2026, 11, 30, 0, 0, 0),
+    }) as {
+      items: Array<{
+        input: string;
+        options: { at: number; type: string; scope: string; scopeId: string; tags: string[] };
+      }>;
+      tags: string[];
+      maxSessionTimestampMs: number;
+      retrievalAnchorMs: number;
+    };
+
+    expect(chunkCalls).toHaveLength(2);
+    expect(chunkCalls[0]?.opts).toEqual({
+      windowSize: 3,
+      overlapTurns: 1,
+      header: '[1:56 pm on 8 May, 2023]',
+      knownSpeakers: ['Caroline', 'Melanie', 'Dr. Patel'],
+    });
+    expect(built.items).toHaveLength(2);
+    expect(built.tags).toEqual(['bench-session:session_1', 'bench-session:session_2']);
+    expect(built.items[0]?.options).toMatchObject({
+      at: Date.UTC(2023, 4, 8, 13, 56, 0),
+      type: 'episodic',
+      scope: 'user',
+      scopeId: 'bench',
+      tags: ['bench-session:session_1'],
+    });
+    expect(built.maxSessionTimestampMs).toBe(Date.UTC(2023, 4, 12, 15, 15, 0));
+    expect(built.retrievalAnchorMs).toBe(Date.UTC(2023, 4, 12, 16, 15, 0));
+  });
+
+  it('preserves sparse-only BM25 hits below 0.2 in RRF order with zero score floor', () => {
+    const formatted = locomoRunner.formatAgentosRetrievedExcerpts(
+      [
+        { content: 'Dense hit', retrievalScore: 0.78, rrfScore: 1.0 },
+        { content: 'Sparse-only exact keyword hit', retrievalScore: 0.04, rrfScore: 0.62 },
+        { content: 'Third hit', retrievalScore: 0.12 },
+        { content: 'Overflow hit past topK', retrievalScore: 0.9, rrfScore: 0.4 },
+      ],
+      3,
+    ) as Array<{ content: string; score: number }>;
+
+    expect(formatted).toEqual([
+      { content: 'Dense hit', score: 1.0 },
+      { content: 'Sparse-only exact keyword hit', score: 0.62 },
+      { content: 'Third hit', score: 0.12 },
+    ]);
+  });
+
+  it('batches request.texts arrays through openaiClient.embeddings.create and preserves index order', async () => {
+    const calls: Array<{ model: string; input: string[] }> = [];
+    const fakeClient = {
+      embeddings: {
+        async create(params: { model: string; input: string[] }) {
+          calls.push(params);
+          // Return embeddings in reverse index order to prove index re-alignment
+          const data = params.input
+            .map((text, idx) => ({ index: idx, embedding: [idx, text.length] }))
+            .reverse();
+          return {
+            model: params.model,
+            data,
+            usage: { prompt_tokens: params.input.length * 10, total_tokens: params.input.length * 10 },
+          };
+        },
+      },
+    };
+
+    const manager = locomoRunner.createBatchedOpenAIEmbeddingManager(
+      fakeClient,
+      'openai:text-embedding-3-small',
+    );
+    expect(await manager.getEmbeddingDimension()).toBe(1536);
+
+    const texts = Array.from({ length: 70 }, (_, i) => `chunk-${i}`);
+    const res = (await manager.generateEmbeddings({ texts })) as {
+      embeddings: number[][];
+      modelId: string;
+      usage: { inputTokens: number; totalTokens: number };
+    };
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.model).toBe('text-embedding-3-small');
+    expect(calls[0]?.input).toHaveLength(64);
+    expect(calls[1]?.input).toHaveLength(6);
+    expect(res.embeddings).toHaveLength(70);
+    expect(res.embeddings[0]).toEqual([0, 'chunk-0'.length]);
+    expect(res.embeddings[69]).toEqual([5, 'chunk-69'.length]);
+    expect(res.usage).toEqual({ inputTokens: 700, totalTokens: 700 });
+
+    const empty = await manager.generateEmbeddings({ texts: [] });
+    expect(empty.embeddings).toEqual([]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('prefers vendors/agentos SDK version over root and cleanly falls back to root in offline tests', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'locomo-agentos-loader-'));
+    try {
+      await fs.mkdir(
+        path.join(tmpRoot, 'vendors', 'agentos', 'node_modules', '@framers', 'agentos'),
+        { recursive: true },
+      );
+      await fs.mkdir(path.join(tmpRoot, 'node_modules', '@framers', 'agentos'), {
+        recursive: true,
+      });
+      await fs.writeFile(
+        path.join(
+          tmpRoot,
+          'vendors',
+          'agentos',
+          'node_modules',
+          '@framers',
+          'agentos',
+          'package.json',
+        ),
+        JSON.stringify({ name: '@framers/agentos', version: '0.27.1' }),
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(tmpRoot, 'node_modules', '@framers', 'agentos', 'package.json'),
+        JSON.stringify({ name: '@framers/agentos', version: '0.21.9' }),
+        'utf8',
+      );
+
+      const vendorVersions = locomoRunner.readAgentosSdkVersions(null, tmpRoot) as Record<
+        string,
+        string
+      >;
+      expect(vendorVersions['@framers/agentos']).toBe('0.27.1');
+
+      const requestedSpecifiers: string[] = [];
+      const fakeVendorLoader = {
+        async importModule(specifier: string) {
+          requestedSpecifiers.push(specifier);
+          if (specifier === '@framers/agentos/memory') {
+            return {
+              Brain: class FakeBrain {},
+              SqlKnowledgeGraph: class FakeKg {},
+              CognitiveMemoryManager: class FakeManager {},
+              HybridRetriever: class FakeHybrid {},
+              FACTUAL_SCORING_WEIGHTS: { similarity: 0.78 },
+              chunkConversationExchanges: () => [],
+            };
+          }
+          if (specifier === '@framers/agentos/cognition/rag') {
+            return { InMemoryVectorStore: class FakeVec {} };
+          }
+          throw new Error(`Unexpected specifier: ${specifier}`);
+        },
+      };
+      const vendorRuntime = (await locomoRunner.loadAgentosVendorRuntime(
+        fakeVendorLoader,
+        tmpRoot,
+      )) as {
+        source: string;
+        FACTUAL_SCORING_WEIGHTS?: { similarity: number };
+        chunkConversationExchanges?: unknown;
+      };
+      expect(vendorRuntime.source).toBe('vendor');
+      expect(requestedSpecifiers).toEqual([
+        '@framers/agentos/memory',
+        '@framers/agentos/cognition/rag',
+      ]);
+      expect(vendorRuntime.FACTUAL_SCORING_WEIGHTS?.similarity).toBe(0.78);
+      expect(typeof vendorRuntime.chunkConversationExchanges).toBe('function');
+
+      await fs.rm(path.join(tmpRoot, 'vendors'), { recursive: true, force: true });
+      const fallbackVersions = locomoRunner.readAgentosSdkVersions(null, tmpRoot) as Record<
+        string,
+        string
+      >;
+      expect(fallbackVersions['@framers/agentos']).toBe('0.21.9');
+
+      const runtime = (await locomoRunner.loadAgentosVendorRuntime(null, tmpRoot)) as {
+        source: string;
+        Brain: unknown;
+        SqlKnowledgeGraph: unknown;
+        InMemoryVectorStore: unknown;
+        CognitiveMemoryManager: unknown;
+        HybridRetriever: unknown;
+      };
+      expect(runtime.source).toBe('root-fallback');
+      expect(typeof runtime.Brain).toBe('function');
+      expect(typeof runtime.SqlKnowledgeGraph).toBe('function');
+      expect(typeof runtime.InMemoryVectorStore).toBe('function');
+      expect(typeof runtime.CognitiveMemoryManager).toBe('function');
+      expect(typeof runtime.HybridRetriever).toBe('function');
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('counts delivered excerpt tokens safely and reports meanDeliveredTokens in system summaries', () => {
+    const tokens = locomoRunner.countDeliveredExcerptTokens([
+      { content: '[8 May, 2023]\nCaroline: Hello world <|endoftext|>' },
+      { content: 'Melanie: See you Friday!' },
+    ]) as number;
+    expect(tokens).toBeGreaterThan(5);
+
+    const summary = locomoRunner.buildSystemSummary({
+      vendorId: 'agentos_cognitive_hybrid',
+      meta: {
+        publicName: 'AgentOS Cognitive Memory',
+        vendorSource: 'https://github.com/framerslab/agentos',
+        mode: 'cognitive-memory-hybrid-rrf',
+      },
+      sdkVersions: { '@framers/agentos': '0.27.1' },
+      readerModel: 'gpt-4o-2024-08-06',
+      embedderModel: 'text-embedding-3-small',
+      topK: 20,
+      strictJudgeModel: 'gpt-4o-2024-08-06',
+      lenientJudgeModel: 'gpt-4o-mini-2024-07-18',
+      conversationRecords: [{ ingestLatencyMs: 5000, ingestUsd: 0.01 }],
+      caseRecords: [
+        {
+          type: 'single-hop',
+          deliveredTokens: 400,
+          queryLatencyMs: 500,
+          queryUsd: 0.002,
+          strict: { passed: true, usd: 0.001 },
+          lenient: { passed: true, usd: 0.0001 },
+        },
+        {
+          type: 'multi-hop',
+          deliveredTokens: 600,
+          queryLatencyMs: 700,
+          queryUsd: 0.003,
+          strict: { passed: false, usd: 0.001 },
+          lenient: { passed: true, usd: 0.0001 },
+        },
+      ],
+    }) as { meanDeliveredTokens: number; strictPassed: number };
+
+    expect(summary.meanDeliveredTokens).toBe(500);
+    expect(summary.strictPassed).toBe(1);
   });
 });

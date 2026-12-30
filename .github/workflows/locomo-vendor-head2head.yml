@@ -23,6 +23,11 @@ on:
         required: false
         default: 'text-embedding-3-small'
         type: string
+      agentos_version:
+        description: 'Optional @framers/agentos version installed inside vendors/agentos/'
+        required: false
+        default: '0.27.1'
+        type: string
       top_k:
         description: 'Top-K retrieved memory excerpts per question'
         required: false
@@ -88,14 +93,27 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
+            vendors/agentos/node_modules
             vendors/mastra/node_modules
             vendors/elizaos/node_modules
             vendors/mem0/node_modules
-          key: locomo-vendors-${{ runner.os }}-node22-${{ hashFiles('vendors/mastra/package.json', 'vendors/elizaos/package.json', 'vendors/mem0/package.json') }}
+          key: locomo-vendors-${{ runner.os }}-node22-${{ inputs.agentos_version }}-${{ hashFiles('vendors/agentos/package.json', 'vendors/mastra/package.json', 'vendors/elizaos/package.json', 'vendors/mem0/package.json') }}
 
       - name: Install vendor sub-packages
         if: steps.vendor-cache.outputs.cache-hit != 'true'
+        env:
+          INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
         run: |
+          set -euo pipefail
+          (cd vendors/agentos && npm install --no-audit --no-fund)
+          PINNED_AGENTOS_VERSION="$(node -p "require('./vendors/agentos/package.json').dependencies['@framers/agentos']")"
+          if [ -n "${INPUT_AGENTOS_VERSION}" ] && [ "${INPUT_AGENTOS_VERSION}" != "${PINNED_AGENTOS_VERSION}" ]; then
+            if [[ ! "${INPUT_AGENTOS_VERSION}" =~ ^[0-9A-Za-z._-]+$ ]]; then
+              echo "Invalid agentos_version: ${INPUT_AGENTOS_VERSION}"
+              exit 1
+            fi
+            (cd vendors/agentos && npm install --no-save --no-audit --no-fund "@framers/agentos@${INPUT_AGENTOS_VERSION}")
+          fi
           (cd vendors/mastra && npm install --no-audit --no-fund)
           (cd vendors/elizaos && npm install --no-audit --no-fund)
           (cd vendors/mem0 && npm install --no-audit --no-fund)

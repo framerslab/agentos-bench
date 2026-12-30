@@ -123,7 +123,7 @@ To evaluate `AgentOS Cognitive Memory` (`HybridRetriever` BM25 + Dense RRF), `Ma
 pnpm install && pnpm build
 mkdir -p data/locomo
 curl -fsSL "https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json" -o data/locomo/locomo10.json
-for v in mastra elizaos mem0; do (cd "vendors/$v" && npm install); done
+for v in agentos mastra elizaos mem0; do (cd "vendors/$v" && npm install); done
 node vendors/run-locomo-vendors.mjs \
   --dataset ./data/locomo/locomo10.json \
   --output ./results/2026-12/locomo-vendor-head2head.json \
