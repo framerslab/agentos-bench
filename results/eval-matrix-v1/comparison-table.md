@@ -74,7 +74,7 @@ Methodology, judge FPR per benchmark, two negative architecture findings, BEAM c
 
 [^stagel]: Stage L Phase A: Anthropic Contextual Retrieval `summarized` executor (per-session summary prepended to every chunk before embedding). Paired baseline at OpenAI semantic embedder: 74.1% → 70.4%. Temporal-reasoning collapsed −33.3 pp. Findings: [STAGE_L_PHASE_A_FINDINGS_2026-04-25.md](../../docs/STAGE_L_PHASE_A_FINDINGS_2026-04-25.md). Architecture shipped as `SummarizedIngestExecutor` in agentos 0.2.12 for consumers building document-mode pipelines.
 
-[^stagei]: Stage I Phase A: Mem0-v3-style entity-linking re-rank (`--entity-linking 0.5`). Multi-hop collapsed −20 pp. Findings: [STAGE_I_PHASE_A_FINDINGS_2026-04-25.md](../../docs/STAGE_I_PHASE_A_FINDINGS_2026-04-25.md). Architecture shipped as `EntityExtractor` + `EntityLinkingIngestExecutor` + `EntityRetrievalRanker` in agentos 0.2.13 for consumers building Mem0-v3-style pipelines.
+[^stagei]: Stage I Phase A: Mem0-v3-style entity-linking re-rank (`--entity-linking 0.5`). Category 2 / temporal (recorded under the pre-2026-12-30 rotated multi-hop label) collapsed −20 pp. Findings: [STAGE_I_PHASE_A_FINDINGS_2026-04-25.md](../../docs/STAGE_I_PHASE_A_FINDINGS_2026-04-25.md). Architecture shipped as `EntityExtractor` + `EntityLinkingIngestExecutor` + `EntityRetrievalRanker` in agentos 0.2.13 for consumers building Mem0-v3-style pipelines.
 
 [^stageh]: Stage H Phase A (2026-04-26): Hierarchical 2-stage retrieval (`--session-retrieval --session-retrieval-top-sessions 10 --session-retrieval-chunks-per-session 10` + summaries + Cohere rerank ×5 + reader-top-k 50 + HyDE) on LongMemEval-M N=54 stratified. **42.6%** (23/54) at $0.196/correct, avg latency 11.1 min/case. **−14.8 pp** vs M-tuned combined (57.4%); multi-session collapsed −44.5 pp (22.2% vs combined 66.7%); single-session-preference 0.0% (vs combined 14.3%). Stage 1 summary-similarity drops the gold session for hard queries before Stage 2 can recover. Third negative finding for retrieval-architecture alternatives — pattern: widening the rerank candidate pool beats architectural pre-pruning at conversational-memory scale. Findings: [STAGE_H_PHASE_A_HIERARCHICAL_FINDINGS_2026-04-26.md](../../docs/STAGE_H_PHASE_A_HIERARCHICAL_FINDINGS_2026-04-26.md). Run JSON: `results/runs/2026-04-26T04-57-45-526--longmemeval-m--gpt-4o--full-cognitive--ingest.json`. The agentos primitives (`SessionSummarizer`, `SessionSummaryStore`, `SessionRetriever`) remain shipping for consumers building document-mode hierarchical RAG pipelines where summary similarity is more reliable than at 500-session conversational haystacks.
 
@@ -178,18 +178,18 @@ The S→M scale gap concentrates in the two largest categories (multi-session 26
 
 ## Per-category breakdown — LOCOMO (Tier 1 canonical-hybrid + K=20 tuning)
 
-LOCOMO's five-category taxonomy. K=20 is the only tuning we found that lifted on top of the OOD baseline.
+LOCOMO's five-category taxonomy mapped to upstream `snap-research/locomo` category IDs (`1: multi-hop`, `2: temporal`, `3: open-domain`, `4: single-hop`, `5: adversarial`; note that the April 2026 run artifacts recorded IDs `1..4` under rotated labels prior to the `2026-12-30` loader fix). K=20 is the only tuning we found that lifted on top of the OOD baseline.
 
-| Category | OOD baseline | K=20 tuned | Δ |
+| Category (upstream ID) | OOD baseline | K=20 tuned | Δ |
 |---|---:|---:|---:|
-| single-hop | 20.6% | 23.4% | +2.8 pp |
-| multi-hop | 39.6% | 37.7% | −1.9 pp |
-| open-domain | 48.5% | 51.7% | +3.2 pp |
-| temporal | 27.1% | 28.1% | +1.0 pp |
-| adversarial | 83.4% | 83.6% | +0.2 pp |
+| multi-hop (`1`) | 20.6% | 23.4% | +2.8 pp |
+| temporal (`2`) | 39.6% | 37.7% | −1.9 pp |
+| open-domain (`3`) | 27.1% | 28.1% | +1.0 pp |
+| single-hop (`4`) | 48.5% | 51.7% | +3.2 pp |
+| adversarial (`5`) | 83.4% | 83.6% | +0.2 pp |
 | **Aggregate** | **49.9%** | **51.5%** | **+1.6 pp** |
 
-LOCOMO's adversarial category (22.5% by case count) is the only category where AgentOS's abstention discipline materially outperforms the field. The single-hop and temporal categories are weak at OOD because our abstention prompt and `recallTopK` are tuned for LongMemEval-S's distribution, not LOCOMO's.
+LOCOMO's adversarial category (22.5% by case count) is the strongest category under AgentOS's abstention discipline, while multi-hop and open-domain are weakest at OOD defaults because our abstention prompt and `recallTopK=10` are calibrated for LongMemEval-S's distribution rather than LOCOMO's multi-session conversational transcripts.
 
 ## Judge false-positive rate per benchmark
 

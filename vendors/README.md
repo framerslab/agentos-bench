@@ -117,7 +117,7 @@ node vendors/run-writeback-vendors.mjs \
 
 ### Matched 4-Vendor `LoCoMo` Head-to-Head & Judge-FPR Audit (`vendors/run-locomo-vendors.mjs`)
 
-To evaluate `AgentOS Cognitive Memory` (`HybridRetriever` BM25 + Dense RRF), `Mastra` (`semanticRecall` over `LibSQLVector`), `ElizaOS` (`AgentRuntime` memory), and `Mem0 OSS` (`mem0ai/oss`) head-to-head on `LoCoMo` (`locomo10.json`) with isolated per-`(vendor, conversationId)` ingestion, read-only top-K retrieval, dual strict/lenient judging, and a stratified 50-probe judge-adversarial wrong-answer FPR audit:
+To evaluate `AgentOS Cognitive Memory` (`HybridRetriever` BM25 + Dense RRF + local ONNX rerank), `Mastra` (`semanticRecall` over `LibSQLVector` with `messageRange: { before: 0, after: 0 }` for full-timeline `topK` turn retrieval), `ElizaOS` (`AgentRuntime` memory), and `Mem0 OSS` (`mem0ai/oss`) head-to-head on `LoCoMo` (`locomo10.json`) under the upstream `snap-research/locomo` category mapping (`1: multi-hop`, `2: temporal`, `3: open-domain`, `4: single-hop`, `5: adversarial`), isolated per-`(vendor, conversationId)` ingestion, deterministically shuffled read-only top-K retrieval, dual strict/lenient judging, and a stratified 50-probe wrong-answer false-positive + valid-abstention false-negative audit:
 
 ```bash
 pnpm install && pnpm build
@@ -137,7 +137,7 @@ node vendors/run-locomo-vendors.mjs \
   --max-usd 8.0
 ```
 
-Pass `--full` to run all `1,986` QA pairs across the `10` conversations. Completed conversation and FPR checkpoints in `--runs-dir` resume automatically when signatures match.
+Pass `--full` to run all `1,986` QA pairs across the `10` conversations. Vendor checkpoints in `--runs-dir` split `evidenceSignature` (ingestion, retrieval, and reader) from `judgeSignature` (`caseTaxonomy`, abstention rubric formatting, and judge models): when only judge routing or judge models change, or when `--rejudge-only` / `--rejudge-from-dir <dir>` is passed, saved `actualOutput` answers and latencies are reused and only cases whose effective judge prompt changed are re-graded.
 
 ## Invitation to Upstream Maintainers
 

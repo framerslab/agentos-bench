@@ -53,6 +53,21 @@ on:
         required: false
         default: ''
         type: string
+      rejudge_run_id:
+        description: 'Optional prior workflow run ID whose checkpoint artifact should be downloaded and rejudged (--rejudge-only)'
+        required: false
+        default: ''
+        type: string
+      output_path:
+        description: 'Output receipt JSON path under results/ (default: results/2026-12/locomo-vendor-head2head.json)'
+        required: false
+        default: 'results/2026-12/locomo-vendor-head2head.json'
+        type: string
+      extra_cli_args:
+        description: 'Optional whitespace-separated CLI flags for run-locomo-vendors.mjs (validated token array, no shell eval)'
+        required: false
+        default: ''
+        type: string
 
 concurrency:
   group: locomo-vendor-head2head-${{ github.ref_name }}
@@ -91,6 +106,10 @@ jobs:
       - name: Validate agentos_version input
         env:
           INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
+          INPUT_OUTPUT_PATH: ${{ inputs.output_path }}
+          INPUT_RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+          INPUT_REJUDGE_RUN_ID: ${{ inputs.rejudge_run_id }}
+          INPUT_EXTRA_CLI_ARGS: ${{ inputs.extra_cli_args }}
         run: |
           set -euo pipefail
           SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$'
@@ -98,6 +117,30 @@ jobs:
             echo "agentos_version must be an exact immutable SemVer 2.0.0 version (for example 0.27.1): ${INPUT_AGENTOS_VERSION}"
             exit 1
           fi
+          OUTPUT_PATH="${INPUT_OUTPUT_PATH:-results/2026-12/locomo-vendor-head2head.json}"
+          if [[ ! "${OUTPUT_PATH}" =~ ^results/[A-Za-z0-9._/-]+\.json$ ]] || [[ "${OUTPUT_PATH}" == *".."* ]]; then
+            echo "output_path must be a relative .json path inside results/ without '..': ${OUTPUT_PATH}"
+            exit 1
+          fi
+          if [ -n "${INPUT_RESUME_RUN_ID}" ] && [[ ! "${INPUT_RESUME_RUN_ID}" =~ ^[0-9]+$ ]]; then
+            echo "Invalid resume_run_id: ${INPUT_RESUME_RUN_ID}"
+            exit 1
+          fi
+          if [ -n "${INPUT_REJUDGE_RUN_ID}" ] && [[ ! "${INPUT_REJUDGE_RUN_ID}" =~ ^[0-9]+$ ]]; then
+            echo "Invalid rejudge_run_id: ${INPUT_REJUDGE_RUN_ID}"
+            exit 1
+          fi
+          if [ -n "${INPUT_RESUME_RUN_ID}" ] && [ -n "${INPUT_REJUDGE_RUN_ID}" ]; then
+            echo "Specify either resume_run_id or rejudge_run_id, not both."
+            exit 1
+          fi
+          node --input-type=module -e "
+            import { tokenizeValidatedExtraCliArgs } from './vendors/run-locomo-vendors.mjs';
+            const parsed = tokenizeValidatedExtraCliArgs(process.env.INPUT_EXTRA_CLI_ARGS ?? '', { forbidPathFlags: true });
+            if (parsed.length > 0) {
+              console.log('Validated extra_cli_args tokens:', JSON.stringify(parsed));
+            }
+          "
 
       - name: Cache AgentOS vendor sub-package dependencies
         id: agentos-vendor-cache
@@ -177,15 +220,50 @@ jobs:
             --name "locomo-vendor-head2head-${RESUME_RUN_ID}" \
             --dir "${TMP_RESTORE}"
           mkdir -p results/runs/locomo-head2head
-          find "${TMP_RESTORE}" -maxdepth 4 -type f -name "*.json" ! -name "locomo-vendor-head2head.json" \
+          find "${TMP_RESTORE}" -maxdepth 4 -type f \
+            \( -name "agentos_cognitive_hybrid.json" \
+               -o -name "mastra_semantic_recall.json" \
+               -o -name "elizaos_memory_runtime.json" \
+               -o -name "mem0_oss_memory.json" \
+               -o -name "fpr-probe.json" \
+               -o -name "abstention-fn-probe.json" \) \
             -exec cp -v {} results/runs/locomo-head2head/ \;
           ls -lh results/runs/locomo-head2head/
           rm -rf "${TMP_RESTORE}"
+
+      - name: Download checkpoints for rejudge_run_id
+        if: ${{ inputs.rejudge_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REJUDGE_RUN_ID: ${{ inputs.rejudge_run_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${REJUDGE_RUN_ID}" =~ ^[0-9]+$ ]]; then
+            echo "Invalid rejudge_run_id: ${REJUDGE_RUN_ID}"
+            exit 1
+          fi
+          TMP_REJUDGE="$(mktemp -d)"
+          gh run download "${REJUDGE_RUN_ID}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --name "locomo-vendor-head2head-${REJUDGE_RUN_ID}" \
+            --dir "${TMP_REJUDGE}"
+          mkdir -p results/runs/locomo-rejudge-source
+          find "${TMP_REJUDGE}" -maxdepth 4 -type f \
+            \( -name "agentos_cognitive_hybrid.json" \
+               -o -name "mastra_semantic_recall.json" \
+               -o -name "elizaos_memory_runtime.json" \
+               -o -name "mem0_oss_memory.json" \
+               -o -name "fpr-probe.json" \
+               -o -name "abstention-fn-probe.json" \) \
+            -exec cp -v {} results/runs/locomo-rejudge-source/ \;
+          ls -lh results/runs/locomo-rejudge-source/
+          rm -rf "${TMP_REJUDGE}"
 
       - name: Execute 4-vendor LoCoMo head-to-head + dual-judge + FPR probe
         timeout-minutes: 170
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          INPUT_OUTPUT_PATH: ${{ inputs.output_path }}
           INPUT_PER_CATEGORY: ${{ inputs.per_category }}
           INPUT_FULL: ${{ inputs.full }}
           INPUT_READER: ${{ inputs.reader }}
@@ -193,23 +271,67 @@ jobs:
           INPUT_TOP_K: ${{ inputs.top_k }}
           INPUT_FPR_PROBES: ${{ inputs.fpr_probes }}
           INPUT_MAX_USD: ${{ inputs.max_usd }}
+          INPUT_REJUDGE_RUN_ID: ${{ inputs.rejudge_run_id }}
+          INPUT_EXTRA_CLI_ARGS: ${{ inputs.extra_cli_args }}
         run: |
           set -euo pipefail
-          EXTRA_FLAGS=()
-          if [ "${INPUT_FULL}" = "true" ]; then
-            EXTRA_FLAGS+=("--full")
-          fi
-          node vendors/run-locomo-vendors.mjs \
-            --dataset data/locomo/locomo10.json \
-            --output results/2026-12/locomo-vendor-head2head.json \
-            --runs-dir results/runs/locomo-head2head \
-            --per-category "${INPUT_PER_CATEGORY}" \
-            --reader "${INPUT_READER}" \
-            --embedder "${INPUT_EMBEDDER}" \
-            --top-k "${INPUT_TOP_K}" \
-            --fpr-probes "${INPUT_FPR_PROBES}" \
-            --max-usd "${INPUT_MAX_USD}" \
-            ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
+          node --input-type=module <<'EOF'
+          import { spawnSync } from 'node:child_process';
+          import { tokenizeValidatedExtraCliArgs } from './vendors/run-locomo-vendors.mjs';
+
+          const outputPath =
+            (process.env.INPUT_OUTPUT_PATH || '').trim() ||
+            'results/2026-12/locomo-vendor-head2head.json';
+          if (!/^results\/[A-Za-z0-9._/-]+\.json$/.test(outputPath) || outputPath.includes('..')) {
+            throw new Error(`Invalid output_path: ${outputPath}`);
+          }
+
+          const extraArgs = tokenizeValidatedExtraCliArgs(
+            process.env.INPUT_EXTRA_CLI_ARGS || '',
+            { forbidPathFlags: true },
+          );
+
+          const cliArgs = [
+            'vendors/run-locomo-vendors.mjs',
+            '--dataset',
+            'data/locomo/locomo10.json',
+            '--output',
+            outputPath,
+            '--runs-dir',
+            'results/runs/locomo-head2head',
+            '--per-category',
+            process.env.INPUT_PER_CATEGORY || '20',
+            '--reader',
+            process.env.INPUT_READER || 'gpt-4o-2024-08-06',
+            '--embedder',
+            process.env.INPUT_EMBEDDER || 'text-embedding-3-small',
+            '--top-k',
+            process.env.INPUT_TOP_K || '20',
+            '--fpr-probes',
+            process.env.INPUT_FPR_PROBES || '50',
+            '--max-usd',
+            process.env.INPUT_MAX_USD || '8.0',
+          ];
+
+          if (process.env.INPUT_FULL === 'true') {
+            cliArgs.push('--full');
+          }
+          if ((process.env.INPUT_REJUDGE_RUN_ID || '').trim() !== '') {
+            cliArgs.push(
+              '--rejudge-from-dir',
+              'results/runs/locomo-rejudge-source',
+              '--rejudge-only',
+            );
+          }
+          cliArgs.push(...extraArgs);
+
+          const res = spawnSync(process.execPath, cliArgs, {
+            stdio: 'inherit',
+            shell: false,
+          });
+          if (res.error) throw res.error;
+          process.exit(res.status ?? 1);
+          EOF
 
       - name: Upload LoCoMo receipt and checkpoints
         if: always()
@@ -217,7 +339,7 @@ jobs:
         with:
           name: locomo-vendor-head2head-${{ github.run_id }}
           path: |
-            results/2026-12/locomo-vendor-head2head.json
+            ${{ inputs.output_path || 'results/2026-12/locomo-vendor-head2head.json' }}
             results/runs/locomo-head2head/
           if-no-files-found: warn
 
@@ -226,10 +348,16 @@ jobs:
         env:
           TARGET_BRANCH: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
+          INPUT_OUTPUT_PATH: ${{ inputs.output_path }}
         run: |
           set -euo pipefail
-          if [ ! -s results/2026-12/locomo-vendor-head2head.json ]; then
-            echo "Receipt file missing or empty; skipping commit."
+          OUTPUT_PATH="${INPUT_OUTPUT_PATH:-results/2026-12/locomo-vendor-head2head.json}"
+          if [[ ! "${OUTPUT_PATH}" =~ ^results/[A-Za-z0-9._/-]+\.json$ ]] || [[ "${OUTPUT_PATH}" == *".."* ]]; then
+            echo "Invalid output_path: ${OUTPUT_PATH}"
+            exit 1
+          fi
+          if [ ! -s "${OUTPUT_PATH}" ]; then
+            echo "Receipt file missing or empty (${OUTPUT_PATH}); skipping commit."
             exit 1
           fi
           PUSH_BRANCH="${TARGET_BRANCH}"
@@ -238,9 +366,9 @@ jobs:
           fi
           git config user.name "${GITHUB_ACTOR}"
           git config user.email "${GITHUB_ACTOR_ID}+${GITHUB_ACTOR}@users.noreply.github.com"
-          git add results/2026-12/locomo-vendor-head2head.json
+          git add -- "${OUTPUT_PATH}"
           if git diff --cached --quiet; then
-            echo "No changes to results/2026-12/locomo-vendor-head2head.json."
+            echo "No changes to ${OUTPUT_PATH}."
             exit 0
           fi
           git commit -m "bench(locomo): record 4-vendor head-to-head receipt"

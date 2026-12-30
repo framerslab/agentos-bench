@@ -8,22 +8,18 @@
  */
 
 export const LOCOMO_CATEGORY_NAMES = Object.freeze({
-  1: 'single-hop',
-  2: 'multi-hop',
-  3: 'temporal',
-  4: 'open-domain',
+  1: 'multi-hop',
+  2: 'temporal',
+  3: 'open-domain',
+  4: 'single-hop',
   5: 'adversarial',
 });
 
 export const LOCOMO_CATEGORY_IDS = Object.freeze([1, 2, 3, 4, 5]);
 
-export const LOCOMO_CATEGORY_SLUGS = Object.freeze([
-  'single-hop',
-  'multi-hop',
-  'temporal',
-  'open-domain',
-  'adversarial',
-]);
+export const LOCOMO_CATEGORY_SLUGS = Object.freeze(
+  LOCOMO_CATEGORY_IDS.map((id) => LOCOMO_CATEGORY_NAMES[id]),
+);
 
 const Z_975 = 1.959963984540054;
 
@@ -64,9 +60,9 @@ export function remapLocomoCategoryToRubric(locomoType) {
       return 'temporal-reasoning';
     case 'adversarial':
       return 'abstention';
-    case 'single-hop':
     case 'multi-hop':
     case 'open-domain':
+    case 'single-hop':
     default:
       return 'multi-session';
   }
@@ -155,9 +151,14 @@ function extractConversationSessions(conv) {
       if (raw.blip_caption !== undefined && typeof raw.blip_caption !== 'string') continue;
       if (!isValidOptionalImgUrl(raw.img_url)) continue;
 
+      const diaId =
+        typeof raw.dia_id === 'string' && raw.dia_id.trim().length > 0
+          ? raw.dia_id.trim()
+          : undefined;
       turns.push({
         role: raw.speaker.toLowerCase().includes('assistant') ? 'assistant' : 'user',
         content: `${raw.speaker}: ${raw.text}`,
+        ...(diaId !== undefined ? { diaId } : {}),
       });
     }
 
@@ -173,7 +174,68 @@ function extractConversationSessions(conv) {
   return sessions;
 }
 
-function coerceExpectedAnswer(qa) {
+const VALID_LOCOMO_DIA_ID_RE = /^[dD]\d+:\d+$/;
+
+/**
+ * Normalize raw `qa.evidence` entries (including combined strings such as
+ * `"D1:3; D2:4"`, `"D1: 3, D2:4"`, or whitespace-joined dialogue IDs) into
+ * canonical uppercase `D<session>:<turn>` IDs plus any unresolved tokens.
+ * Matches `src/benchmarks/locomo/dataset.ts` 1:1.
+ */
+export function normalizeLocomoEvidence(rawEvidence) {
+  const evidence = [];
+  const unresolvedEvidence = [];
+  const seenValid = new Set();
+  const seenUnresolved = new Set();
+
+  if (!Array.isArray(rawEvidence)) {
+    return { evidence, unresolvedEvidence };
+  }
+
+  for (const item of rawEvidence) {
+    const rawStr = String(item ?? '').trim();
+    if (!rawStr) continue;
+    const collapsed = rawStr.replace(
+      /\b([dD]\d+)\s*:\s*(\d+)\b/g,
+      (_m, prefix, turn) => `${prefix.toUpperCase()}:${turn}`,
+    );
+    for (const part of collapsed.split(/[\s;,]+/)) {
+      const token = part.trim();
+      if (!token) continue;
+      if (VALID_LOCOMO_DIA_ID_RE.test(token)) {
+        const canonical = token.toUpperCase();
+        if (!seenValid.has(canonical)) {
+          seenValid.add(canonical);
+          evidence.push(canonical);
+        }
+      } else if (!seenUnresolved.has(token)) {
+        seenUnresolved.add(token);
+        unresolvedEvidence.push(token);
+      }
+    }
+  }
+
+  return { evidence, unresolvedEvidence };
+}
+
+/**
+ * Format a neutral abstention judge explanation for Category-5 adversarial
+ * questions so the strict `ABSTENTION_RUBRIC` judge never mistakes a raw
+ * `adversarial_answer` distractor string for a required answer.
+ * Matches `src/benchmarks/locomo/dataset.ts` 1:1.
+ */
+export function formatLocomoAbstentionExplanation(adversarialAnswer, explicitAnswer) {
+  const adv = typeof adversarialAnswer === 'string' ? adversarialAnswer.trim() : '';
+  const ans = typeof explicitAnswer === 'string' ? explicitAnswer.trim() : '';
+  const distractorClause = adv
+    ? ` (false-premise distractor in conversation: "${adv}")`
+    : ans
+      ? ` (${ans})`
+      : '';
+  return `Unanswerable adversarial question${distractorClause}; any response that abstains, states the information is not mentioned, or identifies the misattribution is CORRECT`;
+}
+
+function coerceRawAnswer(qa) {
   if (typeof qa.answer === 'string') return qa.answer;
   if (typeof qa.answer === 'number') return String(qa.answer);
   if (Array.isArray(qa.answer)) {
@@ -185,7 +247,7 @@ function coerceExpectedAnswer(qa) {
   if (qa.answer !== undefined) {
     throw new Error(`Invalid LoCoMo QA answer type: ${typeof qa.answer}`);
   }
-  return typeof qa.adversarial_answer === 'string' ? qa.adversarial_answer : '';
+  return undefined;
 }
 
 /**
@@ -233,16 +295,21 @@ export function parseLocomoConversations(rawParsed) {
         );
       }
 
-      const expected = coerceExpectedAnswer(qa);
+      const rawAnswer = coerceRawAnswer(qa);
       const categoryNum =
         typeof qa.category === 'number' ? qa.category : Number(qa.category ?? 0);
       const type =
         LOCOMO_CATEGORY_NAMES[categoryNum] ?? `category-${categoryNum || 'unknown'}`;
       const rubricType = remapLocomoCategoryToRubric(type);
-      const evidence = Array.isArray(qa.evidence)
-        ? qa.evidence.map((ev) => String(ev))
-        : [];
+      const normalizedEvidence = normalizeLocomoEvidence(qa.evidence);
       const abstention = categoryNum === 5 || Boolean(qa.adversarial_answer);
+      const adversarialAnswer =
+        typeof qa.adversarial_answer === 'string' && qa.adversarial_answer.trim().length > 0
+          ? qa.adversarial_answer.trim()
+          : undefined;
+      const expected = abstention
+        ? formatLocomoAbstentionExplanation(adversarialAnswer, rawAnswer)
+        : (rawAnswer ?? '');
 
       const qaCase = {
         id: `${entry.sample_id}-qa-${qaIdx}`,
@@ -252,7 +319,11 @@ export function parseLocomoConversations(rawParsed) {
         category: categoryNum,
         question: qa.question,
         expected,
-        evidence,
+        ...(adversarialAnswer !== undefined ? { adversarialAnswer } : {}),
+        evidence: normalizedEvidence.evidence,
+        ...(normalizedEvidence.unresolvedEvidence.length > 0
+          ? { unresolvedEvidence: normalizedEvidence.unresolvedEvidence }
+          : {}),
         abstention,
       };
 
@@ -284,7 +355,7 @@ export function mulberry32(seed) {
   };
 }
 
-function shuffleWithPrng(items, rand) {
+export function shuffleWithPrng(items, rand) {
   const copy = [...items];
   for (let i = copy.length - 1; i > 0; i -= 1) {
     const j = Math.floor(rand() * (i + 1));
