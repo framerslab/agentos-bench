@@ -99,19 +99,15 @@ jobs:
             exit 1
           fi
 
-      - name: Cache vendor sub-package dependencies
-        id: vendor-cache
+      - name: Cache AgentOS vendor sub-package dependencies
+        id: agentos-vendor-cache
         uses: actions/cache@v4
         with:
-          path: |
-            vendors/agentos/node_modules
-            vendors/mastra/node_modules
-            vendors/elizaos/node_modules
-            vendors/mem0/node_modules
-          key: locomo-vendors-${{ runner.os }}-node22-${{ inputs.agentos_version }}-${{ hashFiles('vendors/agentos/package.json', 'vendors/mastra/package.json', 'vendors/elizaos/package.json', 'vendors/mem0/package.json') }}
+          path: vendors/agentos/node_modules
+          key: locomo-agentos-${{ runner.os }}-node22-${{ inputs.agentos_version }}-${{ hashFiles('vendors/agentos/package.json') }}
 
-      - name: Install vendor sub-packages
-        if: steps.vendor-cache.outputs.cache-hit != 'true'
+      - name: Install AgentOS vendor sub-package
+        if: steps.agentos-vendor-cache.outputs.cache-hit != 'true'
         env:
           INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
         run: |
@@ -121,6 +117,21 @@ jobs:
           if [ -n "${INPUT_AGENTOS_VERSION}" ] && [ "${INPUT_AGENTOS_VERSION}" != "${PINNED_AGENTOS_VERSION}" ]; then
             (cd vendors/agentos && npm install --no-save --no-package-lock --no-audit --no-fund "@framers/agentos@${INPUT_AGENTOS_VERSION}")
           fi
+
+      - name: Cache competitor vendor sub-package dependencies
+        id: vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            vendors/mastra/node_modules
+            vendors/elizaos/node_modules
+            vendors/mem0/node_modules
+          key: locomo-vendors-${{ runner.os }}-node22-${{ hashFiles('vendors/mastra/package.json', 'vendors/elizaos/package.json', 'vendors/mem0/package.json') }}
+
+      - name: Install competitor vendor sub-packages
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
           (cd vendors/mastra && npm install --no-audit --no-fund)
           (cd vendors/elizaos && npm install --no-audit --no-fund)
           (cd vendors/mem0 && npm install --no-audit --no-fund)

@@ -400,6 +400,7 @@ describe('vendors/_shared/locomo.mjs', () => {
     expect(vendorPkg.private).toBe(true);
     expect(vendorPkg.type).toBe('module');
     expect(vendorPkg.dependencies?.['@framers/agentos']).toBe('0.27.1');
+    expect(vendorPkg.dependencies?.['@huggingface/transformers']).toBe('4.4.0');
     expect(vendorPkg.dependencies?.['better-sqlite3']).toMatch(/^\d+\.\d+\.\d+$/);
     expect(vendorPkg.dependencies?.openai).toMatch(/^\d+\.\d+\.\d+$/);
     expect(rootPkg.devDependencies?.['@framers/agentos']).toBe('0.21.9');
@@ -507,8 +508,8 @@ describe('vendors/_shared/locomo.mjs', () => {
 
     expect(chunkCalls).toHaveLength(2);
     expect(chunkCalls[0]?.opts).toEqual({
-      windowSize: 3,
-      overlapTurns: 1,
+      windowSize: 2,
+      overlapTurns: 0,
       header: '[1:56 pm on 8 May, 2023]',
       knownSpeakers: ['Caroline', 'Melanie', 'Dr. Patel'],
     });
@@ -641,6 +642,34 @@ describe('vendors/_shared/locomo.mjs', () => {
           if (specifier === '@framers/agentos/cognition/rag') {
             return { InMemoryVectorStore: class FakeVec {} };
           }
+          if (specifier === '@framers/agentos/memory/retrieval/hybrid/HybridRetriever') {
+            return {
+              DEFAULT_LOCAL_RERANK_SETTING: {
+                kind: 'local',
+                model: 'cross-encoder/ms-marco-MiniLM-L6-v2',
+                revision: '233902d25c440f23af6f7d6e94d2946bac0bee0a',
+                timeoutMs: 1500,
+                maxCandidates: 20,
+                maxSequenceLength: 256,
+              },
+            };
+          }
+          if (specifier === '@framers/agentos/memory/retrieval/recall/rerank') {
+            return {
+              RecallReranker: class FakeRecallReranker {
+                setting: Record<string, unknown>;
+                started = false;
+                constructor(setting: Record<string, unknown>) {
+                  this.setting = setting;
+                }
+                start() {
+                  this.started = true;
+                }
+                async ready() {}
+                async dispose() {}
+              },
+            };
+          }
           throw new Error(`Unexpected specifier: ${specifier}`);
         },
       };
@@ -651,14 +680,33 @@ describe('vendors/_shared/locomo.mjs', () => {
         source: string;
         FACTUAL_SCORING_WEIGHTS?: { similarity: number };
         chunkConversationExchanges?: unknown;
+        DEFAULT_LOCAL_RERANK_SETTING?: { model: string };
+        RecallReranker?: unknown;
       };
       expect(vendorRuntime.source).toBe('vendor');
       expect(requestedSpecifiers).toEqual([
         '@framers/agentos/memory',
         '@framers/agentos/cognition/rag',
+        '@framers/agentos/memory/retrieval/hybrid/HybridRetriever',
+        '@framers/agentos/memory/retrieval/recall/rerank',
       ]);
       expect(vendorRuntime.FACTUAL_SCORING_WEIGHTS?.similarity).toBe(0.78);
       expect(typeof vendorRuntime.chunkConversationExchanges).toBe('function');
+      expect(vendorRuntime.DEFAULT_LOCAL_RERANK_SETTING?.model).toBe(
+        'cross-encoder/ms-marco-MiniLM-L6-v2',
+      );
+      expect(typeof vendorRuntime.RecallReranker).toBe('function');
+
+      const sharedReranker = locomoRunner.createSharedAgentosLocalReranker(vendorRuntime, {
+        concurrency: 5,
+      }) as {
+        started: boolean;
+        setting: { maxCandidates: number; timeoutMs: number; maxQueuedPasses: number };
+      };
+      expect(sharedReranker.started).toBe(true);
+      expect(sharedReranker.setting.maxCandidates).toBe(48);
+      expect(sharedReranker.setting.timeoutMs).toBe(15_000);
+      expect(sharedReranker.setting.maxQueuedPasses).toBe(10);
 
       await fs.rm(path.join(tmpRoot, 'vendors'), { recursive: true, force: true });
       const fallbackVersions = locomoRunner.readAgentosSdkVersions(null, tmpRoot) as Record<
@@ -706,7 +754,13 @@ describe('vendors/_shared/locomo.mjs', () => {
       topK: 20,
       strictJudgeModel: 'gpt-4o-2024-08-06',
       lenientJudgeModel: 'gpt-4o-mini-2024-07-18',
-      conversationRecords: [{ ingestLatencyMs: 5000, ingestUsd: 0.01 }],
+      conversationRecords: [
+        {
+          ingestLatencyMs: 5000,
+          ingestUsd: 0.01,
+          localRerankStatusCounts: { applied: 2, timeout: 0 },
+        },
+      ],
       caseRecords: [
         {
           type: 'single-hop',
@@ -725,9 +779,16 @@ describe('vendors/_shared/locomo.mjs', () => {
           lenient: { passed: true, usd: 0.0001 },
         },
       ],
-    }) as { meanDeliveredTokens: number; strictPassed: number };
+    }) as {
+      meanDeliveredTokens: number;
+      strictPassed: number;
+      localRerankAppliedCount?: number;
+      localRerankStatusCounts?: Record<string, number>;
+    };
 
     expect(summary.meanDeliveredTokens).toBe(500);
     expect(summary.strictPassed).toBe(1);
+    expect(summary.localRerankAppliedCount).toBe(2);
+    expect(summary.localRerankStatusCounts).toEqual({ applied: 2 });
   });
 });

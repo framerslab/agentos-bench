@@ -91,6 +91,8 @@ const BRACKET_DATE_PREFIX_RE = /^\[[^\]]+\]\s/;
 const SAFE_TURN_EMBED_CHARS = 6000;
 const ELIZA_EMBED_BATCH_SIZE = 64;
 const AGENTOS_EMBED_BATCH_SIZE = 64;
+export const AGENTOS_LOCAL_RERANK_MAX_CANDIDATES = 48;
+export const AGENTOS_LOCAL_RERANK_TIMEOUT_MS = 15_000;
 const BENCH_SESSION_TAG_PREFIX = 'bench-session:';
 const CANONICAL_ROLE_LABELS = new Set(['user', 'assistant', 'system']);
 
@@ -792,8 +794,8 @@ export function buildAgentosLocomoBatchItems(
     }
 
     const chunks = chunkConversationExchanges(validTurns, {
-      windowSize: 3,
-      overlapTurns: 1,
+      windowSize: 2,
+      overlapTurns: 0,
       header: session.date ? `[${session.date}]` : undefined,
       knownSpeakers,
     });
@@ -991,8 +993,25 @@ export function createBatchedOpenAIEmbeddingManager(openaiClient, modelId) {
   };
 }
 
+export function createSharedAgentosLocalReranker(agentosRuntime, { concurrency = 5 } = {}) {
+  const RecallRerankerCtor = agentosRuntime?.RecallReranker;
+  const baseSetting = agentosRuntime?.DEFAULT_LOCAL_RERANK_SETTING;
+  if (typeof RecallRerankerCtor !== 'function' || !baseSetting) {
+    return null;
+  }
+  const setting = {
+    ...baseSetting,
+    maxCandidates: AGENTOS_LOCAL_RERANK_MAX_CANDIDATES,
+    timeoutMs: AGENTOS_LOCAL_RERANK_TIMEOUT_MS,
+    maxQueuedPasses: Math.max(8, Math.trunc(Number(concurrency) || 5) * 2),
+  };
+  const reranker = new RecallRerankerCtor(setting);
+  reranker.start();
+  return reranker;
+}
+
 export function readAgentosSdkVersions(agentosLoader, repoRoot = REPO_ROOT) {
-  const packages = ['@framers/agentos', 'better-sqlite3'];
+  const packages = ['@framers/agentos', 'better-sqlite3', '@huggingface/transformers'];
   const versions = {};
 
   for (const pkg of packages) {
@@ -1197,6 +1216,7 @@ async function createAndIngestConversationStore({
   tap,
   loaders,
   agentosRuntime,
+  sharedLocalReranker,
 }) {
   const cleanEmbedder = args.embedder.replace(/^openai[:/]/i, '');
   const convSlug = sanitizeId(`${runNonce}_${convIdx}_${conv.conversationId}`);
@@ -1281,10 +1301,39 @@ async function createAndIngestConversationStore({
         enableGraphActivation: false,
       });
 
-      hybridRetriever = new HybridRetriever({
-        memoryStore: manager.getStore(),
-        hydrateSparseOnly: true,
-      });
+      const useTieredLocalRerank =
+        typeof HybridRetriever.createTiered === 'function' &&
+        Boolean(sharedLocalReranker || agentosRuntime?.DEFAULT_LOCAL_RERANK_SETTING);
+      const localRerankOption =
+        sharedLocalReranker ??
+        (agentosRuntime?.DEFAULT_LOCAL_RERANK_SETTING
+          ? {
+              ...agentosRuntime.DEFAULT_LOCAL_RERANK_SETTING,
+              maxCandidates: AGENTOS_LOCAL_RERANK_MAX_CANDIDATES,
+              timeoutMs: AGENTOS_LOCAL_RERANK_TIMEOUT_MS,
+              maxQueuedPasses: Math.max(8, (args.concurrency ?? 5) * 2),
+            }
+          : false);
+
+      hybridRetriever = useTieredLocalRerank
+        ? HybridRetriever.createTiered({
+            memoryStore: manager.getStore(),
+            hydrateSparseOnly: true,
+            localRerank: localRerankOption,
+            escalation: {
+              mode: 'never',
+              maxRerankCandidates: AGENTOS_LOCAL_RERANK_MAX_CANDIDATES,
+              localRerankTimeoutMs: AGENTOS_LOCAL_RERANK_TIMEOUT_MS,
+            },
+            rerankBlendBase: 'rrf-normalized',
+          })
+        : new HybridRetriever({
+            memoryStore: manager.getStore(),
+            hydrateSparseOnly: true,
+          });
+      if (!sharedLocalReranker && typeof hybridRetriever.ready === 'function') {
+        await hybridRetriever.ready();
+      }
 
       const knownSpeakers = collectConversationSpeakers(conv.sessions);
       const { items, tags, retrievalAnchorMs } = buildAgentosLocomoBatchItems(conv.sessions, {
@@ -1309,6 +1358,7 @@ async function createAndIngestConversationStore({
         }
       });
       const ingestLatencyMs = performance.now() - t0;
+      const localRerankStatusCounts = {};
 
       return {
         ingestLatencyMs,
@@ -1318,6 +1368,7 @@ async function createAndIngestConversationStore({
           chatIn: ingestBucket.chatTokensIn,
           chatOut: ingestBucket.chatTokensOut,
         },
+        localRerankStatusCounts,
         async retrieve(question) {
           const retrieval = await hybridRetriever.retrieve(
             question,
@@ -1325,14 +1376,16 @@ async function createAndIngestConversationStore({
             { scope: 'user', scopeId: 'bench' },
             {
               recallTopK: args.topK,
-              overFetchMultiplier: 3,
-              denseWeight: 0.65,
-              sparseWeight: 0.35,
+              overFetchMultiplier: 4,
+              denseWeight: 0.72,
+              sparseWeight: 0.28,
               scoringWeights: FACTUAL_SCORING_WEIGHTS,
               neutralMood: true,
               at: retrievalAnchorMs,
             },
           );
+          const rerankStatus = retrieval?.diagnostics?.escalation?.localRerankStatus ?? 'none';
+          localRerankStatusCounts[rerankStatus] = (localRerankStatusCounts[rerankStatus] ?? 0) + 1;
           const rawList = Array.isArray(retrieval?.retrieved) ? retrieval.retrieved : [];
           return formatAgentosRetrievedExcerpts(rawList, args.topK);
         },
@@ -1877,6 +1930,20 @@ export function buildSystemSummary({
   const meanDeliveredTokens =
     deliveredTokenCounts.length > 0 ? Number(mean(deliveredTokenCounts).toFixed(1)) : 0;
 
+  const localRerankStatusCounts = {};
+  let hasLocalRerankCounts = false;
+  for (const convRec of conversationRecords) {
+    const counts = convRec?.localRerankStatusCounts;
+    if (!counts || typeof counts !== 'object') continue;
+    for (const [status, count] of Object.entries(counts)) {
+      const n = Number(count) || 0;
+      if (n > 0) {
+        hasLocalRerankCounts = true;
+        localRerankStatusCounts[status] = (localRerankStatusCounts[status] ?? 0) + n;
+      }
+    }
+  }
+
   return {
     vendorId,
     publicName: meta.publicName,
@@ -1892,6 +1959,12 @@ export function buildSystemSummary({
     totalQuestions,
     errorCases: caseRecords.filter((r) => Boolean(r.error)).length,
     meanDeliveredTokens,
+    ...(hasLocalRerankCounts
+      ? {
+          localRerankAppliedCount: localRerankStatusCounts.applied ?? 0,
+          localRerankStatusCounts,
+        }
+      : {}),
     strictPassed: strictSummary.passed,
     strictAccuracy: strictSummary.accuracy,
     strictAccuracyPct: strictSummary.accuracyPct,
@@ -2201,16 +2274,25 @@ export async function loadAgentosVendorRuntime(agentosLoader, repoRoot = REPO_RO
   const hasVendorInstall = existsSync(vendorPkgJsonPath);
 
   if (hasVendorInstall && agentosLoader) {
-    const [memMod, ragMod] = await Promise.all([
+    const [memMod, ragMod, hybridMod, rerankMod] = await Promise.all([
       agentosLoader.importModule('@framers/agentos/memory'),
       agentosLoader.importModule('@framers/agentos/cognition/rag'),
+      agentosLoader
+        .importModule('@framers/agentos/memory/retrieval/hybrid/HybridRetriever')
+        .catch(() => ({})),
+      agentosLoader
+        .importModule('@framers/agentos/memory/retrieval/recall/rerank')
+        .catch(() => ({})),
     ]);
     return {
       source: 'vendor',
       Brain: memMod.Brain,
       SqlKnowledgeGraph: memMod.SqlKnowledgeGraph,
       CognitiveMemoryManager: memMod.CognitiveMemoryManager,
-      HybridRetriever: memMod.HybridRetriever,
+      HybridRetriever: memMod.HybridRetriever ?? hybridMod.HybridRetriever,
+      DEFAULT_LOCAL_RERANK_SETTING:
+        memMod.DEFAULT_LOCAL_RERANK_SETTING ?? hybridMod.DEFAULT_LOCAL_RERANK_SETTING,
+      RecallReranker: memMod.RecallReranker ?? rerankMod.RecallReranker,
       FACTUAL_SCORING_WEIGHTS: memMod.FACTUAL_SCORING_WEIGHTS,
       chunkConversationExchanges: memMod.chunkConversationExchanges,
       InMemoryVectorStore: ragMod.InMemoryVectorStore,
@@ -2361,7 +2443,7 @@ async function main() {
         fastReader: fastEnabledForVendor ? args.fastReader : null,
         deliveredTokensMetric: 1,
         ...(vendorId === 'agentos_cognitive_hybrid'
-          ? { agentosPipeline: '0.27.1-batch-factual-hybrid' }
+          ? { agentosPipeline: '0.27.1-batch-factual-hybrid-local-rerank-v2' }
           : {}),
       });
       const vendorCheckpointPath = path.join(args.runsDir, `${vendorId}.json`);
@@ -2391,183 +2473,212 @@ async function main() {
         }
       }
 
-      for (let convIdx = 0; convIdx < conversations.length; convIdx += 1) {
-        const conv = conversations[convIdx];
-        const convQuestions = casesByConversation.get(conv.conversationId) ?? [];
-        if (convQuestions.length === 0) continue;
+      const hasUncachedConvs = conversations.some((c) => {
+        const qs = casesByConversation.get(c.conversationId) ?? [];
+        return qs.length > 0 && !completedConvs.has(c.conversationId);
+      });
 
-        if (completedConvs.has(conv.conversationId)) {
-          process.stderr.write(
-            `[${vendorId}] Resumed checkpoint for ${conv.conversationId} (${convQuestions.length} QA cases)\n`,
-          );
-          continue;
-        }
-
-        spendLedger.assertWithinCap();
-        process.stderr.write(
-          `[${vendorId} ${convIdx + 1}/${conversations.length}] Ingesting ${conv.conversationId} (${conv.sessions.length} sessions)...\n`,
-        );
-
-        const store = await createAndIngestConversationStore({
-          vendorId,
-          conv,
-          convIdx,
-          args,
-          openaiKey,
-          openaiClient,
-          runNonce,
-          tap,
-          loaders,
-          agentosRuntime,
+      let sharedLocalReranker = null;
+      if (vendorId === 'agentos_cognitive_hybrid' && hasUncachedConvs) {
+        sharedLocalReranker = createSharedAgentosLocalReranker(agentosRuntime, {
+          concurrency: args.concurrency,
         });
+        if (sharedLocalReranker) {
+          process.stderr.write(
+            `[${vendorId}] Warming up shared local cross-encoder (${agentosRuntime?.DEFAULT_LOCAL_RERANK_SETTING?.model ?? 'local'})...\n`,
+          );
+          await sharedLocalReranker.ready();
+          process.stderr.write(
+            `[${vendorId}] Local cross-encoder ready=${String(sharedLocalReranker.canAttemptRerank?.() ?? true)}\n`,
+          );
+        }
+      }
 
-        let convCasesOut;
-        try {
-          convCasesOut = await mapConcurrent(
-            convQuestions,
-            args.concurrency,
-            async (qaCase) => {
-              spendLedger.assertWithinCap();
+      try {
+        for (let convIdx = 0; convIdx < conversations.length; convIdx += 1) {
+          const conv = conversations[convIdx];
+          const convQuestions = casesByConversation.get(conv.conversationId) ?? [];
+          if (convQuestions.length === 0) continue;
 
-              const queryBucket = tap.newBucket();
-              const tRetrieveStart = performance.now();
-              const excerpts = await tap.runInBucket(queryBucket, () =>
-                store.retrieve(qaCase.question),
-              );
-              const retrieveLatencyMs = performance.now() - tRetrieveStart;
-              const deliveredTokens = countDeliveredExcerptTokens(excerpts);
+          if (completedConvs.has(conv.conversationId)) {
+            process.stderr.write(
+              `[${vendorId}] Resumed checkpoint for ${conv.conversationId} (${convQuestions.length} QA cases)\n`,
+            );
+            continue;
+          }
 
-              const systemPrompt = buildV11ReaderPrompt({
-                questionDate: '',
-                excerpts,
-              });
+          spendLedger.assertWithinCap();
+          process.stderr.write(
+            `[${vendorId} ${convIdx + 1}/${conversations.length}] Ingesting ${conv.conversationId} (${conv.sessions.length} sessions)...\n`,
+          );
 
-              spendLedger.assertWithinCap();
-              const tReaderStart = performance.now();
-              const readerRes = await tap.runUntapped(() =>
-                invokeOpenAI(openaiClient, {
-                  model: args.reader,
-                  system: systemPrompt,
-                  user: qaCase.question,
-                  maxTokens: 512,
-                  temperature: 0,
-                }),
-              );
-              const readerLatencyMs = performance.now() - tReaderStart;
-              spendLedger.add(readerRes.usd);
+          const store = await createAndIngestConversationStore({
+            vendorId,
+            conv,
+            convIdx,
+            args,
+            openaiKey,
+            openaiClient,
+            runNonce,
+            tap,
+            loaders,
+            agentosRuntime,
+            sharedLocalReranker,
+          });
 
-              const queryLatencyMs = retrieveLatencyMs + readerLatencyMs;
-              const retrieveEmbedUsd = queryBucket.usd;
-              const queryUsd = retrieveEmbedUsd + readerRes.usd;
-
-              const grades = await gradeAnswerDualJudge({
-                openaiClient,
-                tap,
-                spendLedger,
-                qaCase,
-                answerText: readerRes.text,
-                strictJudgeModel: args.strictJudge,
-                lenientJudgeModel: args.lenientJudge,
-              });
-
-              let fastSlice = null;
-              if (fastEnabledForVendor) {
+          let convCasesOut;
+          try {
+            convCasesOut = await mapConcurrent(
+              convQuestions,
+              args.concurrency,
+              async (qaCase) => {
                 spendLedger.assertWithinCap();
-                const tFastStart = performance.now();
-                const fastReaderRes = await tap.runUntapped(() =>
+
+                const queryBucket = tap.newBucket();
+                const tRetrieveStart = performance.now();
+                const excerpts = await tap.runInBucket(queryBucket, () =>
+                  store.retrieve(qaCase.question),
+                );
+                const retrieveLatencyMs = performance.now() - tRetrieveStart;
+                const deliveredTokens = countDeliveredExcerptTokens(excerpts);
+
+                const systemPrompt = buildV11ReaderPrompt({
+                  questionDate: '',
+                  excerpts,
+                });
+
+                spendLedger.assertWithinCap();
+                const tReaderStart = performance.now();
+                const readerRes = await tap.runUntapped(() =>
                   invokeOpenAI(openaiClient, {
-                    model: args.fastReader,
+                    model: args.reader,
                     system: systemPrompt,
                     user: qaCase.question,
                     maxTokens: 512,
                     temperature: 0,
                   }),
                 );
-                const fastReaderLatencyMs = performance.now() - tFastStart;
-                spendLedger.add(fastReaderRes.usd);
+                const readerLatencyMs = performance.now() - tReaderStart;
+                spendLedger.add(readerRes.usd);
 
-                const fastGrades = await gradeAnswerDualJudge({
+                const queryLatencyMs = retrieveLatencyMs + readerLatencyMs;
+                const retrieveEmbedUsd = queryBucket.usd;
+                const queryUsd = retrieveEmbedUsd + readerRes.usd;
+
+                const grades = await gradeAnswerDualJudge({
                   openaiClient,
                   tap,
                   spendLedger,
                   qaCase,
-                  answerText: fastReaderRes.text,
+                  answerText: readerRes.text,
                   strictJudgeModel: args.strictJudge,
                   lenientJudgeModel: args.lenientJudge,
                 });
 
-                fastSlice = {
-                  readerModel: fastReaderRes.model,
-                  actualOutput: fastReaderRes.text,
-                  readerLatencyMs: fastReaderLatencyMs,
-                  tokensIn: fastReaderRes.tokensIn,
-                  tokensOut: fastReaderRes.tokensOut,
-                  readerUsd: fastReaderRes.usd,
-                  strict: fastGrades.strict,
-                  lenient: fastGrades.lenient,
+                let fastSlice = null;
+                if (fastEnabledForVendor) {
+                  spendLedger.assertWithinCap();
+                  const tFastStart = performance.now();
+                  const fastReaderRes = await tap.runUntapped(() =>
+                    invokeOpenAI(openaiClient, {
+                      model: args.fastReader,
+                      system: systemPrompt,
+                      user: qaCase.question,
+                      maxTokens: 512,
+                      temperature: 0,
+                    }),
+                  );
+                  const fastReaderLatencyMs = performance.now() - tFastStart;
+                  spendLedger.add(fastReaderRes.usd);
+
+                  const fastGrades = await gradeAnswerDualJudge({
+                    openaiClient,
+                    tap,
+                    spendLedger,
+                    qaCase,
+                    answerText: fastReaderRes.text,
+                    strictJudgeModel: args.strictJudge,
+                    lenientJudgeModel: args.lenientJudge,
+                  });
+
+                  fastSlice = {
+                    readerModel: fastReaderRes.model,
+                    actualOutput: fastReaderRes.text,
+                    readerLatencyMs: fastReaderLatencyMs,
+                    tokensIn: fastReaderRes.tokensIn,
+                    tokensOut: fastReaderRes.tokensOut,
+                    readerUsd: fastReaderRes.usd,
+                    strict: fastGrades.strict,
+                    lenient: fastGrades.lenient,
+                  };
+                }
+
+                return {
+                  caseId: qaCase.id,
+                  conversationId: qaCase.conversationId,
+                  category: qaCase.category,
+                  type: qaCase.type,
+                  rubricType: qaCase.rubricType,
+                  abstention: qaCase.abstention,
+                  question: qaCase.question,
+                  expected: qaCase.expected,
+                  actualOutput: readerRes.text,
+                  retrievedCount: excerpts.length,
+                  deliveredTokens,
+                  retrieveLatencyMs,
+                  readerLatencyMs,
+                  queryLatencyMs,
+                  retrieveEmbedUsd,
+                  readerUsd: readerRes.usd,
+                  queryUsd,
+                  tokens: {
+                    readerIn: readerRes.tokensIn,
+                    readerOut: readerRes.tokensOut,
+                    retrieveEmbeddingIn: queryBucket.embeddingTokensIn,
+                  },
+                  strict: grades.strict,
+                  lenient: grades.lenient,
+                  ...(fastSlice ? { fastSlice } : {}),
                 };
-              }
+              },
+            );
+          } finally {
+            await store.close();
+          }
 
-              return {
-                caseId: qaCase.id,
-                conversationId: qaCase.conversationId,
-                category: qaCase.category,
-                type: qaCase.type,
-                rubricType: qaCase.rubricType,
-                abstention: qaCase.abstention,
-                question: qaCase.question,
-                expected: qaCase.expected,
-                actualOutput: readerRes.text,
-                retrievedCount: excerpts.length,
-                deliveredTokens,
-                retrieveLatencyMs,
-                readerLatencyMs,
-                queryLatencyMs,
-                retrieveEmbedUsd,
-                readerUsd: readerRes.usd,
-                queryUsd,
-                tokens: {
-                  readerIn: readerRes.tokensIn,
-                  readerOut: readerRes.tokensOut,
-                  retrieveEmbeddingIn: queryBucket.embeddingTokensIn,
-                },
-                strict: grades.strict,
-                lenient: grades.lenient,
-                ...(fastSlice ? { fastSlice } : {}),
-              };
-            },
+          const convRecord = {
+            conversationId: conv.conversationId,
+            status: 'complete',
+            sessionsCount: conv.sessions.length,
+            ingestLatencyMs: store.ingestLatencyMs,
+            ingestUsd: store.ingestUsd,
+            ingestTokens: store.ingestTokens,
+            ...(store.localRerankStatusCounts
+              ? { localRerankStatusCounts: store.localRerankStatusCounts }
+              : {}),
+            cases: convCasesOut,
+          };
+          completedConvs.set(conv.conversationId, convRecord);
+
+          await writeJsonAtomic(vendorCheckpointPath, {
+            vendorId,
+            signature: sig,
+            updatedAt: new Date().toISOString(),
+            conversations: conversations
+              .filter((c) => completedConvs.has(c.conversationId))
+              .map((c) => completedConvs.get(c.conversationId)),
+          });
+
+          const strictPassCount = convCasesOut.filter((c) => c.strict.passed).length;
+          const lenientPassCount = convCasesOut.filter((c) => c.lenient.passed).length;
+          process.stderr.write(
+            `[${vendorId}] ${conv.conversationId} complete: strict=${strictPassCount}/${convCasesOut.length} ` +
+              `lenient=${lenientPassCount}/${convCasesOut.length} ingest=${store.ingestLatencyMs.toFixed(0)}ms ` +
+              `totalSpend=$${spendLedger.totalUsd.toFixed(4)}\n`,
           );
-        } finally {
-          await store.close();
         }
-
-        const convRecord = {
-          conversationId: conv.conversationId,
-          status: 'complete',
-          sessionsCount: conv.sessions.length,
-          ingestLatencyMs: store.ingestLatencyMs,
-          ingestUsd: store.ingestUsd,
-          ingestTokens: store.ingestTokens,
-          cases: convCasesOut,
-        };
-        completedConvs.set(conv.conversationId, convRecord);
-
-        await writeJsonAtomic(vendorCheckpointPath, {
-          vendorId,
-          signature: sig,
-          updatedAt: new Date().toISOString(),
-          conversations: conversations
-            .filter((c) => completedConvs.has(c.conversationId))
-            .map((c) => completedConvs.get(c.conversationId)),
-        });
-
-        const strictPassCount = convCasesOut.filter((c) => c.strict.passed).length;
-        const lenientPassCount = convCasesOut.filter((c) => c.lenient.passed).length;
-        process.stderr.write(
-          `[${vendorId}] ${conv.conversationId} complete: strict=${strictPassCount}/${convCasesOut.length} ` +
-            `lenient=${lenientPassCount}/${convCasesOut.length} ingest=${store.ingestLatencyMs.toFixed(0)}ms ` +
-            `totalSpend=$${spendLedger.totalUsd.toFixed(4)}\n`,
-        );
+      } finally {
+        await safeCloseResource(sharedLocalReranker, 'dispose');
       }
 
       const orderedConvRecords = conversations
@@ -2598,6 +2709,15 @@ async function main() {
         caseRecords: orderedCases,
         useFastSlice: false,
       });
+
+      if (vendorId === 'agentos_cognitive_hybrid' && summary.localRerankStatusCounts) {
+        const c = summary.localRerankStatusCounts;
+        process.stderr.write(
+          `[${vendorId}] localRerankStatus: applied=${c.applied ?? 0} ` +
+            `timeout=${c.timeout ?? 0} unavailable=${c.unavailable ?? 0} ` +
+            `loading=${c.loading ?? 0} error=${c.error ?? 0} backoff=${c.backoff ?? 0} none=${c.none ?? 0}\n`,
+        );
+      }
 
       if (fastEnabledForVendor) {
         const fastSummary = buildSystemSummary({
