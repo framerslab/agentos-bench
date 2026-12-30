@@ -859,12 +859,19 @@ export function formatAgentosRetrievedExcerpts(rawList, topK) {
     .filter((e) => e.content.length > 0);
 }
 
-export async function safeCloseResource(resource, methodName) {
-  if (!resource || typeof resource[methodName] !== 'function') return;
+export async function safeCloseResource(resource, methodName, { label, onError } = {}) {
   try {
-    await resource[methodName]();
-  } catch {
-    // Preserve original setup/caller errors and guarantee remaining cleanup runs.
+    if (!resource) return;
+    const fn = resource[methodName];
+    if (typeof fn !== 'function') return;
+    await fn.call(resource);
+  } catch (err) {
+    if (typeof onError === 'function') {
+      onError(err);
+    } else if (label) {
+      const msg = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`[cleanup-warning] ${label}.${methodName} failed: ${msg}\n`);
+    }
   }
 }
 
@@ -1257,11 +1264,28 @@ async function createAndIngestConversationStore({
     let brain = null;
     let manager = null;
     let hybridRetriever = null;
-    const cleanupAgentosResources = async () => {
-      await safeCloseResource(hybridRetriever, 'dispose');
-      await safeCloseResource(manager, 'shutdown');
-      await safeCloseResource(brain, 'close');
-      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    const cleanupAgentosResources = async (logWarnings = false) => {
+      await safeCloseResource(
+        hybridRetriever,
+        'dispose',
+        logWarnings ? { label: `${convSlug}:hybridRetriever` } : undefined,
+      );
+      await safeCloseResource(
+        manager,
+        'shutdown',
+        logWarnings ? { label: `${convSlug}:manager` } : undefined,
+      );
+      await safeCloseResource(
+        brain,
+        'close',
+        logWarnings ? { label: `${convSlug}:brain` } : undefined,
+      );
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch((rmErr) => {
+        if (logWarnings) {
+          const msg = rmErr instanceof Error ? rmErr.message : String(rmErr);
+          process.stderr.write(`[cleanup-warning] ${convSlug}:tmpDir removal failed: ${msg}\n`);
+        }
+      });
     };
     try {
       brain = await Brain.openSqlite(brainPath);
@@ -1301,36 +1325,34 @@ async function createAndIngestConversationStore({
         enableGraphActivation: false,
       });
 
-      const useTieredLocalRerank =
-        typeof HybridRetriever.createTiered === 'function' &&
-        Boolean(sharedLocalReranker || agentosRuntime?.DEFAULT_LOCAL_RERANK_SETTING);
-      const localRerankOption =
-        sharedLocalReranker ??
-        (agentosRuntime?.DEFAULT_LOCAL_RERANK_SETTING
-          ? {
-              ...agentosRuntime.DEFAULT_LOCAL_RERANK_SETTING,
-              maxCandidates: AGENTOS_LOCAL_RERANK_MAX_CANDIDATES,
-              timeoutMs: AGENTOS_LOCAL_RERANK_TIMEOUT_MS,
-              maxQueuedPasses: Math.max(8, (args.concurrency ?? 5) * 2),
-            }
-          : false);
+      if (
+        typeof HybridRetriever.createTiered !== 'function' ||
+        (!sharedLocalReranker && !agentosRuntime?.DEFAULT_LOCAL_RERANK_SETTING)
+      ) {
+        throw new Error(
+          'AgentOS LoCoMo arm requires HybridRetriever.createTiered and DEFAULT_LOCAL_RERANK_SETTING from @framers/agentos >= 0.27.1. ' +
+            'Install the isolated vendor sub-package first: (cd vendors/agentos && npm install)',
+        );
+      }
 
-      hybridRetriever = useTieredLocalRerank
-        ? HybridRetriever.createTiered({
-            memoryStore: manager.getStore(),
-            hydrateSparseOnly: true,
-            localRerank: localRerankOption,
-            escalation: {
-              mode: 'never',
-              maxRerankCandidates: AGENTOS_LOCAL_RERANK_MAX_CANDIDATES,
-              localRerankTimeoutMs: AGENTOS_LOCAL_RERANK_TIMEOUT_MS,
-            },
-            rerankBlendBase: 'rrf-normalized',
-          })
-        : new HybridRetriever({
-            memoryStore: manager.getStore(),
-            hydrateSparseOnly: true,
-          });
+      const localRerankOption = sharedLocalReranker ?? {
+        ...agentosRuntime.DEFAULT_LOCAL_RERANK_SETTING,
+        maxCandidates: AGENTOS_LOCAL_RERANK_MAX_CANDIDATES,
+        timeoutMs: AGENTOS_LOCAL_RERANK_TIMEOUT_MS,
+        maxQueuedPasses: Math.max(8, (args.concurrency ?? 5) * 2),
+      };
+
+      hybridRetriever = HybridRetriever.createTiered({
+        memoryStore: manager.getStore(),
+        hydrateSparseOnly: true,
+        localRerank: localRerankOption,
+        escalation: {
+          mode: 'never',
+          maxRerankCandidates: AGENTOS_LOCAL_RERANK_MAX_CANDIDATES,
+          localRerankTimeoutMs: AGENTOS_LOCAL_RERANK_TIMEOUT_MS,
+        },
+        rerankBlendBase: 'rrf-normalized',
+      });
       if (!sharedLocalReranker && typeof hybridRetriever.ready === 'function') {
         await hybridRetriever.ready();
       }
@@ -1390,11 +1412,11 @@ async function createAndIngestConversationStore({
           return formatAgentosRetrievedExcerpts(rawList, args.topK);
         },
         async close() {
-          await cleanupAgentosResources();
+          await cleanupAgentosResources(true);
         },
       };
     } catch (err) {
-      await cleanupAgentosResources();
+      await cleanupAgentosResources(false);
       throw err;
     }
   }
@@ -2240,9 +2262,9 @@ async function runJudgeAdversarialFprProbe({
 
 const VENDOR_METADATA = Object.freeze({
   agentos_cognitive_hybrid: {
-    publicName: 'AgentOS Cognitive Memory (Hybrid BM25 + Dense RRF)',
+    publicName: 'AgentOS Cognitive Memory (Hybrid BM25 + Dense RRF + Local MiniLM-L6 Rerank)',
     vendorSource: 'https://github.com/framerslab/agentos',
-    mode: 'cognitive-memory-hybrid-rrf',
+    mode: 'cognitive-memory-hybrid-rrf-local-rerank',
   },
   mastra_semantic_recall: {
     publicName: 'Mastra Memory (semanticRecall over LibSQLVector)',
@@ -2479,22 +2501,22 @@ async function main() {
       });
 
       let sharedLocalReranker = null;
-      if (vendorId === 'agentos_cognitive_hybrid' && hasUncachedConvs) {
-        sharedLocalReranker = createSharedAgentosLocalReranker(agentosRuntime, {
-          concurrency: args.concurrency,
-        });
-        if (sharedLocalReranker) {
-          process.stderr.write(
-            `[${vendorId}] Warming up shared local cross-encoder (${agentosRuntime?.DEFAULT_LOCAL_RERANK_SETTING?.model ?? 'local'})...\n`,
-          );
-          await sharedLocalReranker.ready();
-          process.stderr.write(
-            `[${vendorId}] Local cross-encoder ready=${String(sharedLocalReranker.canAttemptRerank?.() ?? true)}\n`,
-          );
-        }
-      }
-
       try {
+        if (vendorId === 'agentos_cognitive_hybrid' && hasUncachedConvs) {
+          sharedLocalReranker = createSharedAgentosLocalReranker(agentosRuntime, {
+            concurrency: args.concurrency,
+          });
+          if (sharedLocalReranker) {
+            process.stderr.write(
+              `[${vendorId}] Warming up shared local cross-encoder (${agentosRuntime?.DEFAULT_LOCAL_RERANK_SETTING?.model ?? 'local'})...\n`,
+            );
+            await sharedLocalReranker.ready();
+            process.stderr.write(
+              `[${vendorId}] Local cross-encoder ready=${String(sharedLocalReranker.canAttemptRerank?.() ?? true)}\n`,
+            );
+          }
+        }
+
         for (let convIdx = 0; convIdx < conversations.length; convIdx += 1) {
           const conv = conversations[convIdx];
           const convQuestions = casesByConversation.get(conv.conversationId) ?? [];
@@ -2678,7 +2700,9 @@ async function main() {
           );
         }
       } finally {
-        await safeCloseResource(sharedLocalReranker, 'dispose');
+        await safeCloseResource(sharedLocalReranker, 'dispose', {
+          label: `${vendorId}:sharedLocalReranker`,
+        });
       }
 
       const orderedConvRecords = conversations
@@ -2709,6 +2733,20 @@ async function main() {
         caseRecords: orderedCases,
         useFastSlice: false,
       });
+
+      if (vendorId === 'agentos_cognitive_hybrid' && agentosRuntime?.DEFAULT_LOCAL_RERANK_SETTING) {
+        const baseLocal = agentosRuntime.DEFAULT_LOCAL_RERANK_SETTING;
+        summary.localReranker = {
+          model: baseLocal.model,
+          revision: baseLocal.revision,
+          maxCandidates: AGENTOS_LOCAL_RERANK_MAX_CANDIDATES,
+          timeoutMs: AGENTOS_LOCAL_RERANK_TIMEOUT_MS,
+          rerankBlendBase: 'rrf-normalized',
+          overFetchMultiplier: 4,
+          denseWeight: 0.72,
+          sparseWeight: 0.28,
+        };
+      }
 
       if (vendorId === 'agentos_cognitive_hybrid' && summary.localRerankStatusCounts) {
         const c = summary.localRerankStatusCounts;

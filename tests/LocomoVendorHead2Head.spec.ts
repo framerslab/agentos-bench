@@ -401,15 +401,25 @@ describe('vendors/_shared/locomo.mjs', () => {
     expect(vendorPkg.type).toBe('module');
     expect(vendorPkg.dependencies?.['@framers/agentos']).toBe('0.27.1');
     expect(vendorPkg.dependencies?.['@huggingface/transformers']).toBe('4.4.0');
-    expect(vendorPkg.dependencies?.['better-sqlite3']).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(vendorPkg.dependencies?.openai).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(vendorPkg.dependencies?.['better-sqlite3']).toBe('12.11.1');
+    expect(vendorPkg.dependencies?.openai).toBe('4.77.0');
     expect(rootPkg.devDependencies?.['@framers/agentos']).toBe('0.21.9');
 
     const workflowRaw = await fs.readFile(
       path.join(repoRoot, '.github', 'workflows', 'locomo-vendor-head2head.yml'),
       'utf8',
     );
-    const semverMatch = workflowRaw.match(/SEMVER_RE='([^']+)'/);
+    const validateIdx = workflowRaw.indexOf('Validate agentos_version input');
+    const cacheIdx = workflowRaw.indexOf('Cache AgentOS vendor sub-package dependencies');
+    expect(validateIdx).toBeGreaterThan(-1);
+    expect(cacheIdx).toBeGreaterThan(validateIdx);
+    const validateSection = workflowRaw.slice(validateIdx, cacheIdx);
+    expect(validateSection).toContain(
+      'if [ -n "${INPUT_AGENTOS_VERSION}" ] && [[ ! "${INPUT_AGENTOS_VERSION}" =~ ${SEMVER_RE} ]]; then',
+    );
+    expect(validateSection).toContain('exit 1');
+
+    const semverMatch = validateSection.match(/SEMVER_RE='([^']+)'/);
     expect(semverMatch?.[1]).toBeTruthy();
     const semverRe = new RegExp(semverMatch![1]!);
     for (const valid of ['0.27.1', '0.27.1-rc.1', '1.2.3+build.1', '1.2.3-alpha.1+001']) {
@@ -420,9 +430,22 @@ describe('vendors/_shared/locomo.mjs', () => {
     }
   });
 
-  it('safeCloseResource tolerates null resources, non-Promise returns, sync throws, and rejections', async () => {
+  it('safeCloseResource tolerates null resources, throwing getters, non-Promise returns, sync throws, and rejections while reporting errors', async () => {
     await expect(locomoRunner.safeCloseResource(null, 'close')).resolves.toBeUndefined();
     await expect(locomoRunner.safeCloseResource({}, 'close')).resolves.toBeUndefined();
+    const reported: unknown[] = [];
+    const throwingGetterResource = Object.defineProperty({}, 'close', {
+      get() {
+        throw new Error('getter fault');
+      },
+    });
+    await expect(
+      locomoRunner.safeCloseResource(throwingGetterResource, 'close', {
+        onError: (err: unknown) => reported.push(err),
+      }),
+    ).resolves.toBeUndefined();
+    expect(reported).toHaveLength(1);
+
     let syncCalled = false;
     await expect(
       locomoRunner.safeCloseResource(
@@ -444,6 +467,7 @@ describe('vendors/_shared/locomo.mjs', () => {
           },
         },
         'shutdown',
+        { onError: (err: unknown) => reported.push(err) },
       ),
     ).resolves.toBeUndefined();
     await expect(
@@ -454,8 +478,10 @@ describe('vendors/_shared/locomo.mjs', () => {
           },
         },
         'close',
+        { onError: (err: unknown) => reported.push(err) },
       ),
     ).resolves.toBeUndefined();
+    expect(reported).toHaveLength(3);
   });
 
   it('extracts distinct non-canonical conversation speakers and builds anchored encodeBatch items', () => {
