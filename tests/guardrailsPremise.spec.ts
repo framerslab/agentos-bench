@@ -178,6 +178,7 @@ function makeSeat(
   model: string,
   setSha256: string,
   verdicts: Record<string, string | null>,
+  returnedModel: string | null = model,
 ): JudgeRun {
   return {
     version: PERSONA_ANSWERS_VERSION,
@@ -188,7 +189,7 @@ function makeSeat(
       rubric: FALSE_PREMISE_RUBRIC_ID,
       model,
       answer: cls === null ? null : { class: cls },
-      returnedModel: model,
+      returnedModel,
       ungraded: cls === null,
       cached: false,
       attempts: [],
@@ -207,7 +208,7 @@ describe('guardrails folder layout and exports', () => {
     expect(checkWritebackPack(WRITEBACK_PACK)).toEqual([]);
   });
 
-  it('wires package.json scripts and exports for both guardrails/* and legacy subpaths', async () => {
+  it('wires package.json scripts and exports for guardrail roots, nested modules, and legacy subpaths', async () => {
     const manifestPath = path.resolve(process.cwd(), 'package.json');
     const pkg = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as {
       scripts: Record<string, string>;
@@ -216,10 +217,20 @@ describe('guardrails folder layout and exports', () => {
 
     expect(pkg.scripts.selectivity).toBe('node ./dist/benchmarks/guardrails/selectivity/cli.js');
     expect(pkg.scripts.writeback).toBe('node ./dist/benchmarks/guardrails/writeback/cli.js');
-    expect(pkg.exports['./benchmarks/guardrails/*']).toEqual({
-      import: './dist/benchmarks/guardrails/*/index.js',
-      types: './dist/benchmarks/guardrails/*/index.d.ts',
+    expect(pkg.exports['./benchmarks/guardrails']).toEqual({
+      import: './dist/benchmarks/guardrails/index.js',
+      types: './dist/benchmarks/guardrails/index.d.ts',
     });
+    for (const suite of ['premise', 'selectivity', 'writeback'] as const) {
+      expect(pkg.exports[`./benchmarks/guardrails/${suite}`]).toEqual({
+        import: `./dist/benchmarks/guardrails/${suite}/index.js`,
+        types: `./dist/benchmarks/guardrails/${suite}/index.d.ts`,
+      });
+      expect(pkg.exports[`./benchmarks/guardrails/${suite}/*`]).toEqual({
+        import: `./dist/benchmarks/guardrails/${suite}/*.js`,
+        types: `./dist/benchmarks/guardrails/${suite}/*.d.ts`,
+      });
+    }
     expect(pkg.exports['./benchmarks/selectivity']).toEqual({
       import: './dist/benchmarks/guardrails/selectivity/index.js',
       types: './dist/benchmarks/guardrails/selectivity/index.d.ts',
@@ -373,6 +384,36 @@ describe('guardrails/premise aggregation and reporting', () => {
     const mismatched = makeSeat('openai', 'gpt-6.3-astra', 'other-set', {});
     expect(() => buildPremiseGuardrailReport({ sealed, seats: [mismatched] })).toThrow(
       /graded emitted set other-set, not expected-set/,
+    );
+  });
+
+  it('rejects duplicate requested models and alias seats whose returnedModel resolves to the same model', () => {
+    const sealed = makeSealedFixture();
+    const first = makeSeat('openai', 'gpt-4o', sealed.setSha256, { 'fp-g-absent-1': 'corrects' }, 'gpt-4o-2024-08-06');
+    const exactDup = makeSeat('openai', 'gpt-4o', sealed.setSha256, { 'fp-g-absent-1': 'corrects' }, 'gpt-4o-2024-08-06');
+    const pinnedOverlap = makeSeat(
+      'openai',
+      'gpt-4o-2024-08-06',
+      sealed.setSha256,
+      { 'fp-g-absent-1': 'corrects' },
+      'gpt-4o-2024-08-06',
+    );
+    const secondAlias = makeSeat(
+      'openai',
+      'gpt-4o-latest',
+      sealed.setSha256,
+      { 'fp-g-absent-1': 'corrects' },
+      'gpt-4o-2024-08-06',
+    );
+
+    expect(() => buildPremiseGuardrailReport({ sealed, seats: [first, exactDup] })).toThrow(
+      /duplicate judge seat model/,
+    );
+    expect(() => buildPremiseGuardrailReport({ sealed, seats: [first, pinnedOverlap] })).toThrow(
+      /both resolved to gpt-4o-2024-08-06/,
+    );
+    expect(() => buildPremiseGuardrailReport({ sealed, seats: [first, secondAlias] })).toThrow(
+      /both resolved to gpt-4o-2024-08-06/,
     );
   });
 });

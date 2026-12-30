@@ -284,6 +284,27 @@ export function buildPremiseGuardrailReport(
       `buildPremiseGuardrailReport: duplicate judge seat model (${models.join(', ')})`,
     );
   }
+  // Two seats are one judge when the models they resolved to overlap (for example gpt-4o answering
+  // as gpt-4o-2024-08-06 beside a seat requesting gpt-4o-2024-08-06).
+  const resolved = seats.map(
+    (s) =>
+      new Set([
+        s.seat.model,
+        ...s.answers
+          .map((a) => a.returnedModel)
+          .filter((m): m is string => typeof m === 'string' && m.length > 0),
+      ]),
+  );
+  for (let i = 0; i < resolved.length; i += 1) {
+    for (let j = i + 1; j < resolved.length; j += 1) {
+      const met = [...resolved[i]!].filter((m) => resolved[j]!.has(m));
+      if (met.length > 0) {
+        throw new Error(
+          `buildPremiseGuardrailReport: ${models[i]} and ${models[j]} both resolved to ${met.join(', ')}; each judge grades once`,
+        );
+      }
+    }
+  }
   for (const run of seats) {
     if (run.setSha256 !== sealed.setSha256) {
       throw new Error(

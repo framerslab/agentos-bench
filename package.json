@@ -14,9 +14,33 @@
       "import": "./dist/core/index.js",
       "types": "./dist/core/index.d.ts"
     },
-    "./benchmarks/guardrails/*": {
-      "import": "./dist/benchmarks/guardrails/*/index.js",
-      "types": "./dist/benchmarks/guardrails/*/index.d.ts"
+    "./benchmarks/guardrails": {
+      "import": "./dist/benchmarks/guardrails/index.js",
+      "types": "./dist/benchmarks/guardrails/index.d.ts"
+    },
+    "./benchmarks/guardrails/premise": {
+      "import": "./dist/benchmarks/guardrails/premise/index.js",
+      "types": "./dist/benchmarks/guardrails/premise/index.d.ts"
+    },
+    "./benchmarks/guardrails/premise/*": {
+      "import": "./dist/benchmarks/guardrails/premise/*.js",
+      "types": "./dist/benchmarks/guardrails/premise/*.d.ts"
+    },
+    "./benchmarks/guardrails/selectivity": {
+      "import": "./dist/benchmarks/guardrails/selectivity/index.js",
+      "types": "./dist/benchmarks/guardrails/selectivity/index.d.ts"
+    },
+    "./benchmarks/guardrails/selectivity/*": {
+      "import": "./dist/benchmarks/guardrails/selectivity/*.js",
+      "types": "./dist/benchmarks/guardrails/selectivity/*.d.ts"
+    },
+    "./benchmarks/guardrails/writeback": {
+      "import": "./dist/benchmarks/guardrails/writeback/index.js",
+      "types": "./dist/benchmarks/guardrails/writeback/index.d.ts"
+    },
+    "./benchmarks/guardrails/writeback/*": {
+      "import": "./dist/benchmarks/guardrails/writeback/*.js",
+      "types": "./dist/benchmarks/guardrails/writeback/*.d.ts"
     },
     "./benchmarks/selectivity": {
       "import": "./dist/benchmarks/guardrails/selectivity/index.js",
