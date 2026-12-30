@@ -403,6 +403,20 @@ describe('vendors/_shared/locomo.mjs', () => {
     expect(vendorPkg.dependencies?.['better-sqlite3']).toMatch(/^\d+\.\d+\.\d+$/);
     expect(vendorPkg.dependencies?.openai).toMatch(/^\d+\.\d+\.\d+$/);
     expect(rootPkg.devDependencies?.['@framers/agentos']).toBe('0.21.9');
+
+    const workflowRaw = await fs.readFile(
+      path.join(repoRoot, '.github', 'workflows', 'locomo-vendor-head2head.yml'),
+      'utf8',
+    );
+    const semverMatch = workflowRaw.match(/SEMVER_RE='([^']+)'/);
+    expect(semverMatch?.[1]).toBeTruthy();
+    const semverRe = new RegExp(semverMatch![1]!);
+    for (const valid of ['0.27.1', '0.27.1-rc.1', '1.2.3+build.1', '1.2.3-alpha.1+001']) {
+      expect(semverRe.test(valid)).toBe(true);
+    }
+    for (const invalid of ['0.27.1.2', 'latest', '^0.27.1', '~0.27.1', '01.2.3', 'v0.27.1']) {
+      expect(semverRe.test(invalid)).toBe(false);
+    }
   });
 
   it('safeCloseResource tolerates null resources, non-Promise returns, sync throws, and rejections', async () => {

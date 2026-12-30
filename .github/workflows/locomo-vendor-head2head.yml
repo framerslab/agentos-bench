@@ -93,8 +93,9 @@ jobs:
           INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
         run: |
           set -euo pipefail
-          if [ -n "${INPUT_AGENTOS_VERSION}" ] && [[ ! "${INPUT_AGENTOS_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
-            echo "agentos_version must be an exact immutable semver (for example 0.27.1): ${INPUT_AGENTOS_VERSION}"
+          SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$'
+          if [ -n "${INPUT_AGENTOS_VERSION}" ] && [[ ! "${INPUT_AGENTOS_VERSION}" =~ ${SEMVER_RE} ]]; then
+            echo "agentos_version must be an exact immutable SemVer 2.0.0 version (for example 0.27.1): ${INPUT_AGENTOS_VERSION}"
             exit 1
           fi
 
