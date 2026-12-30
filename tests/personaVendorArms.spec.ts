@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { countTokens } from 'gpt-tokenizer';
 import { CostTracker, hasModelPrice, MODEL_PRICES } from '../src/core/CostTracker.js';
 import { SetupFaultError } from '../src/core/setupFault.js';
-import { DEFAULT_OPENAI_JUDGE_MODEL } from '../src/benchmarks/selectivity/judge.js';
+import { DEFAULT_OPENAI_JUDGE_MODEL } from '../src/benchmarks/guardrails/selectivity/judge.js';
 import { VENDOR_DEFAULT_MODELS } from '../src/vendors/vendorContract.js';
 import { instructionsOf } from '../src/benchmarks/persona/instructions.js';
 import { packSha256, personaPackSchema } from '../src/benchmarks/persona/pack.js';

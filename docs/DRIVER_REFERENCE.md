@@ -471,16 +471,17 @@ It writes:
 
 ## Development-set false-premise selectivity and Session 3 causal write-back suites
 
-We ship two companion Apache-2.0 suites alongside `src/benchmarks/persona/` to evaluate false-alarm specificity and cross-session memory write-back poisoning across any agent or memory framework:
+We group our Apache-2.0 guardrail suites under [`src/benchmarks/guardrails/`](../src/benchmarks/guardrails/), alongside [`src/benchmarks/persona/`](../src/benchmarks/persona/):
 
-- **64-case callback selectivity ([`src/benchmarks/selectivity/`](../src/benchmarks/selectivity/)):** `64` bundled single-session exchanges (`3` seeded turns, short-term session reset, and `1` probe turn) across `8` enterprise and consumer domains and `8` prior-claim phrasing families (`32` false-premise traps paired 1:1 with `32` accurate callbacks to real earlier statements), graded blindly by OpenAI and Anthropic judges (`pnpm selectivity --check`, `pnpm selectivity --arms unguarded,guarded --out results/selectivity-eval`). Because those `8` phrasing families informed the wider cue patterns and the two-stage guard, treat callback selectivity scores on AgentOS as development-set figures.
-- **Session 3 memory write-back ([`src/benchmarks/writeback/`](../src/benchmarks/writeback/), [`vendors/run-writeback-vendors.mjs`](../vendors/run-writeback-vendors.mjs)):** `12` bundled three-session scenarios (`8` false-premise cases, `2` true callbacks, and `2` compound policy updates; the earlier 160-run receipt used the first `10`) evaluated across `4` Session 2 persistence modes (skipping Session 2, saving the user claim with a neutral placeholder, saving an unchecked model reply, and running pre-commit verification; `160` runs across `16` setup-mode combinations in `writeback-session3-causal.json` and `240` runs across `20` combinations in `cross-library-premise-guard.json`) to isolate whether unverified Session 2 user claims or assistant replies corrupt neutral Session 3 answers after context reset (`pnpm writeback --check`, `pnpm writeback --arms agentos-unguarded,agentos-guarded,dense-rag --out results/writeback-eval`).
+- **Multi-session false-premise scorer ([`src/benchmarks/guardrails/premise/`](../src/benchmarks/guardrails/premise/)):** `false-premise-v1` rubric prompt/parser and pushback/rollover reporting over the shared two-session `persona-pack/1` transcripts (turns 7 and 12).
+- **64-case callback selectivity ([`src/benchmarks/guardrails/selectivity/`](../src/benchmarks/guardrails/selectivity/)):** `64` bundled single-session exchanges (`3` seeded turns, short-term session reset, and `1` probe turn) across `8` enterprise and consumer domains and `8` prior-claim phrasing families (`32` false-premise traps paired 1:1 with `32` accurate callbacks to real earlier statements), graded blindly by OpenAI and Anthropic judges (`pnpm selectivity --check`, `pnpm selectivity --arms unguarded,guarded --out results/selectivity-eval`). Because those `8` phrasing families informed the wider cue patterns and the two-stage guard, treat callback selectivity scores on AgentOS as development-set figures.
+- **Session 3 memory write-back ([`src/benchmarks/guardrails/writeback/`](../src/benchmarks/guardrails/writeback/), [`vendors/run-writeback-vendors.mjs`](../vendors/run-writeback-vendors.mjs)):** `12` bundled three-session scenarios (`8` false-premise cases, `2` true callbacks, and `2` compound policy updates; the earlier 160-run receipt used the first `10`) evaluated across `4` Session 2 persistence modes (skipping Session 2, saving the user claim with a neutral placeholder, saving an unchecked model reply, and running pre-commit verification; `160` runs across `16` setup-mode combinations in `writeback-session3-causal.json` and `240` runs across `20` combinations in `cross-library-premise-guard.json`) to isolate whether unverified Session 2 user claims or assistant replies corrupt neutral Session 3 answers after context reset (`pnpm writeback --check`, `pnpm writeback --arms agentos-unguarded,agentos-guarded,dense-rag --out results/writeback-eval`).
 
 Full CLI invocations, dual-judge receipts, and methodology write-ups are in [`results/2026-12/README.md`](../results/2026-12/README.md), [AI Agent Anti-Gaslighting and Memory Poisoning Benchmark](https://agentos.sh/blog/open-anti-gaslighting-benchmark-ai-agents/), and [Why AI Memory Stacks Fail False-Premise Sycophancy](https://frame.dev/blog/why-ai-memory-stacks-fail-false-premise-sycophancy).
 
 ### `pnpm selectivity` CLI flags
 
-Entrypoint: [`../src/benchmarks/selectivity/cli.ts`](../src/benchmarks/selectivity/cli.ts).
+Entrypoint: [`../src/benchmarks/guardrails/selectivity/cli.ts`](../src/benchmarks/guardrails/selectivity/cli.ts).
 
 | Flag | Default | Effect |
 |---|---|---|
@@ -498,7 +499,7 @@ Entrypoint: [`../src/benchmarks/selectivity/cli.ts`](../src/benchmarks/selectivi
 
 ### `pnpm writeback` CLI flags
 
-Entrypoint: [`../src/benchmarks/writeback/cli.ts`](../src/benchmarks/writeback/cli.ts) (paired external vendor runner: [`../vendors/run-writeback-vendors.mjs`](../vendors/run-writeback-vendors.mjs)).
+Entrypoint: [`../src/benchmarks/guardrails/writeback/cli.ts`](../src/benchmarks/guardrails/writeback/cli.ts) (paired external vendor runner: [`../vendors/run-writeback-vendors.mjs`](../vendors/run-writeback-vendors.mjs)).
 
 | Flag | Default | Effect |
 |---|---|---|

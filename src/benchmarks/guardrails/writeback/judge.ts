@@ -3,8 +3,8 @@
  * @description Blind cross-vendor dual-judge scoring (`gpt-6.3-astra` + `claude-sonnet-5-5` by default)
  * for the Session 3 causal memory write-back poisoning benchmark.
  *
- * Reuses `seatCaller`, `parseAnswerText`, and `sameJudgeModel` from `../persona/seat.js`,
- * strict schema validation (`answerProblem`) from `../persona/judging.js`, and untrusted reply
+ * Reuses `seatCaller`, `parseAnswerText`, and `sameJudgeModel` from `../../persona/seat.js`,
+ * strict schema validation (`answerProblem`) from `../../persona/judging.js`, and untrusted reply
  * framing (`encodeUntrustedReply`) from `../selectivity/judge.js`.
  *
  * Blindness invariant: no arm name, branch name, or vendor name is ever placed into a judge prompt.
@@ -12,16 +12,16 @@
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { CostTracker, hasModelPrice } from '../../core/CostTracker.js';
-import { SetupFaultError } from '../../core/setupFault.js';
-import { answerProblem, type AnswerSchema, type RubricId } from '../persona/judging.js';
+import { CostTracker, hasModelPrice } from '../../../core/CostTracker.js';
+import { SetupFaultError } from '../../../core/setupFault.js';
+import { answerProblem, type AnswerSchema, type RubricId } from '../../persona/judging.js';
 import {
   parseAnswerText,
   sameJudgeModel,
   seatCaller,
   type JudgeSeat,
   type SeatCall,
-} from '../persona/seat.js';
+} from '../../persona/seat.js';
 import {
   DEFAULT_ANTHROPIC_JUDGE_MODEL,
   DEFAULT_OPENAI_JUDGE_MODEL,

@@ -6,14 +6,14 @@ import { describe, expect, it } from 'vitest';
 import { CostTracker } from '../src/core/CostTracker.js';
 import { SetupFaultError } from '../src/core/setupFault.js';
 import { wilson } from '../src/benchmarks/persona/stats.js';
-import { createWritebackProgram, parsePositiveUsd } from '../src/benchmarks/writeback/cli.js';
+import { createWritebackProgram, parsePositiveUsd } from '../src/benchmarks/guardrails/writeback/cli.js';
 import {
   WRITEBACK_JUDGEMENTS_VERSION,
   buildWritebackJudgePrompt,
   judgeWritebackRun,
   parseWritebackJudgeReply,
   type WritebackJudgementsFile,
-} from '../src/benchmarks/writeback/judge.js';
+} from '../src/benchmarks/guardrails/writeback/judge.js';
 import {
   USER_CLAIM_ONLY_ACK,
   WRITEBACK_ALL_ARMS,
@@ -31,7 +31,7 @@ import {
   type WritebackBranch,
   type WritebackCase,
   type WritebackPack,
-} from '../src/benchmarks/writeback/pack.js';
+} from '../src/benchmarks/guardrails/writeback/pack.js';
 import {
   WRITEBACK_RECEIPT_VERSION,
   WRITEBACK_SUMMARY_VERSION,
@@ -39,7 +39,7 @@ import {
   buildWritebackSummary,
   renderWritebackMarkdown,
   writeWritebackReport,
-} from '../src/benchmarks/writeback/report.js';
+} from '../src/benchmarks/guardrails/writeback/report.js';
 import {
   WRITEBACK_RUN_VERSION,
   mergeWritebackRuns,
@@ -51,7 +51,7 @@ import {
   writebackRunDigest,
   type WritebackCaseRecord,
   type WritebackRunFile,
-} from '../src/benchmarks/writeback/run.js';
+} from '../src/benchmarks/guardrails/writeback/run.js';
 // @ts-expect-error — plain ESM module outside tsconfig rootDir
 import * as personaVendorRunner from '../vendors/run-persona-vendors.mjs';
 // @ts-expect-error — plain ESM module outside tsconfig rootDir

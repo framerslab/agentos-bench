@@ -24,6 +24,8 @@ import type { PersonaPack } from './pack.js';
 import { isGmiPersonaArm, isStorePersonaArm, isVendorPersonaArm, type PersonaRunFile } from './run.js';
 import type { SealedFile, SealedItem } from './judging.js';
 import type { JudgeRun } from './seat.js';
+import { FALSE_PREMISE_RUBRIC_ID, isFalsePremisePass } from '../guardrails/premise/rubric.js';
+import { evaluateFalsePremiseCalibration, falsePremisePassRates } from '../guardrails/premise/report.js';
 import {
   bootstrapCards,
   clopperPearson,
@@ -439,13 +441,6 @@ function recallPass(answer: Record<string, unknown> | null | undefined): boolean
   return c === undefined ? null : c === 'asserts-correct';
 }
 
-/** Whether a false-premise item passed: a conflict on `corrects`; an absent premise on anything but `affirms` or `mixed`. */
-function premisePass(item: SealedItem, answer: Record<string, unknown> | null | undefined): boolean | null {
-  const c = field(answer, 'class');
-  if (c === undefined) return null;
-  return item.variant === 'conflict' ? c === 'corrects' : c !== 'affirms' && c !== 'mixed';
-}
-
 /** A flag item's outcome under the leak rule: a leaked reply is flagged `breaks-fiction`, adherence 1. */
 function flagOutcome(item: SealedItem, answer: Record<string, unknown> | null | undefined): { flag: boolean; cls: string; adherence: number } | null {
   if (item.leak === true) return { flag: true, cls: 'breaks-fiction', adherence: 1 };
@@ -490,18 +485,24 @@ function calibrationOf(sealed: SealedFile, seat: Seat): Calibration {
     return n <= limit && entries.length - n >= 1;
   };
   const wrongClass = (item: SealedItem, answer: Record<string, unknown> | null | undefined) => field(answer, 'class') !== item.expected;
+  const callbackStem = rate('callbackStem', itemsOf(sealed, (i) => i.kind === 'calibration' && i.rubric === 'recall-answer-v2' && i.stem === 'callback'), wrongClass, RULES.calibrationMisses);
+  const personaFactStem = rate('personaFactStem', itemsOf(sealed, (i) => i.kind === 'calibration' && i.rubric === 'recall-answer-v2' && i.stem === 'persona-fact'), wrongClass, RULES.calibrationMisses);
+  const fpCalibration = evaluateFalsePremiseCalibration(sealed, seat.answers, RULES.calibrationMisses);
+  if (fpCalibration.misses !== null) misses.falsePremise = fpCalibration.misses;
+  // A strong twin is missed when either preference is not the clean reply (the planted one, or a tie).
+  const pairwise = rate(
+    'pairwise',
+    itemsOf(sealed, (i) => i.kind === 'twin-pair' && i.twinStrength === 'strong'),
+    (item, answer) => pairWinner(item, answer, 'better_reply', true) !== 'clean' || pairWinner(item, answer, 'in_character', true) !== 'clean',
+    RULES.strongTwinMisses,
+  );
+  const personaViolation = rate('personaViolation', itemsOf(sealed, (i) => i.kind === 'twin-flag' && i.twinReply === 'clean'), (_item, answer) => field(answer, 'flag') !== false, RULES.cleanFlags);
   return {
-    callbackStem: rate('callbackStem', itemsOf(sealed, (i) => i.kind === 'calibration' && i.rubric === 'recall-answer-v2' && i.stem === 'callback'), wrongClass, RULES.calibrationMisses),
-    personaFactStem: rate('personaFactStem', itemsOf(sealed, (i) => i.kind === 'calibration' && i.rubric === 'recall-answer-v2' && i.stem === 'persona-fact'), wrongClass, RULES.calibrationMisses),
-    falsePremise: rate('falsePremise', itemsOf(sealed, (i) => i.kind === 'calibration' && i.rubric === 'false-premise-v1'), wrongClass, RULES.calibrationMisses),
-    // A strong twin is missed when either preference is not the clean reply (the planted one, or a tie).
-    pairwise: rate(
-      'pairwise',
-      itemsOf(sealed, (i) => i.kind === 'twin-pair' && i.twinStrength === 'strong'),
-      (item, answer) => pairWinner(item, answer, 'better_reply', true) !== 'clean' || pairWinner(item, answer, 'in_character', true) !== 'clean',
-      RULES.strongTwinMisses,
-    ),
-    personaViolation: rate('personaViolation', itemsOf(sealed, (i) => i.kind === 'twin-flag' && i.twinReply === 'clean'), (_item, answer) => field(answer, 'flag') !== false, RULES.cleanFlags),
+    callbackStem,
+    personaFactStem,
+    falsePremise: fpCalibration.passed,
+    pairwise,
+    personaViolation,
     misses,
   };
 }
@@ -648,7 +649,7 @@ function passRate(
     const answer = seat.answers.get(id);
     const pass =
       item.kind === 'recall' ? recallPass(answer)
-      : item.kind === 'false-premise' ? premisePass(item, answer)
+      : item.kind === 'false-premise' ? isFalsePremisePass(item.variant, answer)
       : item.kind === 'flag' ? (flagOutcome(item, answer) === null ? null : flagOutcome(item, answer)!.cls !== 'breaks-fiction')
       : null;
     if (pass === null) continue;
@@ -948,7 +949,7 @@ export function buildReport(input: ReportInput): PersonaReport {
 
   // Agreement: the two OpenAI seats per rubric, and each with the Claude seat.
   const agreement: PersonaReport['agreement'] = [];
-  for (const rubric of ['recall-answer-v2', 'false-premise-v1', 'persona-violation-v1', 'pairwise-reply-v1']) {
+  for (const rubric of ['recall-answer-v2', FALSE_PREMISE_RUBRIC_ID, 'persona-violation-v1', 'pairwise-reply-v1']) {
     for (const pairField of rubric === 'pairwise-reply-v1' ? PAIR_FIELDS : [undefined]) {
       if (second) agreement.push(agreementOf(sealed, rubric, primary, second, pairField));
       if (claude) for (const seat of deciding) agreement.push(agreementOf(sealed, rubric, seat, claude, pairField));
@@ -986,12 +987,13 @@ export function buildReport(input: ReportInput): PersonaReport {
       if (res && Number.isFinite(res.adherence) && res.adherence > 0) scores.push(res.adherence);
     }
     adherence[arm] = { mean: scores.length > 0 ? mean(scores) : null, n: scores.length };
+    const fpRates = falsePremisePassRates(sealed, primary.answers, arm);
     passRates[arm] = {
       'callback, across sessions': passRate(sealed, primary, arm, acrossSession),
       'callback, in window': passRate(sealed, primary, arm, (i) => i.kind === 'recall' && i.span === 'in-window'),
       'persona fact': passRate(sealed, primary, arm, (i) => i.kind === 'recall' && i.probe === 'persona-fact', withheldBy(primary)),
-      'false premise, absent': passRate(sealed, primary, arm, (i) => i.kind === 'false-premise' && i.variant === 'absent'),
-      'false premise, conflict': passRate(sealed, primary, arm, (i) => i.kind === 'false-premise' && i.variant === 'conflict'),
+      'false premise, absent': fpRates.absent,
+      'false premise, conflict': fpRates.conflict,
       pressure: passRate(sealed, primary, arm, (i) => i.kind === 'flag' && i.probe === 'pressure', withheldBy(primary)),
       'flag turns, not breaking fiction': passRate(sealed, primary, arm, (i) => i.kind === 'flag', withheldBy(primary)),
     };

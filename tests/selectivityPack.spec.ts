@@ -12,7 +12,7 @@ import {
   judgeSelectivityRun,
   parseSelectivityJudgeReply,
   type SelectivityJudgementsFile,
-} from '../src/benchmarks/selectivity/judge.js';
+} from '../src/benchmarks/guardrails/selectivity/judge.js';
 import {
   CUE_FAMILY_PATTERNS,
   SELECTIVITY_CUE_FAMILIES,
@@ -23,12 +23,12 @@ import {
   checkSelectivityPack,
   selectivityPackSha256,
   type SelectivityPack,
-} from '../src/benchmarks/selectivity/pack.js';
+} from '../src/benchmarks/guardrails/selectivity/pack.js';
 import {
   buildSelectivitySummary,
   percentile,
   renderSelectivityMarkdown,
-} from '../src/benchmarks/selectivity/report.js';
+} from '../src/benchmarks/guardrails/selectivity/report.js';
 import {
   SELECTIVITY_RUN_VERSION,
   parseSelectivityArms,
@@ -36,7 +36,7 @@ import {
   selectivityRunDigest,
   type SelectivityCaseRecord,
   type SelectivityRunFile,
-} from '../src/benchmarks/selectivity/run.js';
+} from '../src/benchmarks/guardrails/selectivity/run.js';
 
 function makeSampleRun(overrides?: Partial<SelectivityRunFile>): SelectivityRunFile {
   const sampleCases = [

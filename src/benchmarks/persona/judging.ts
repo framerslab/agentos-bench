@@ -17,6 +17,12 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { driverLabel } from '../../drivers/agentMemory.js';
+import {
+  FALSE_PREMISE_RUBRIC_ID,
+  falsePremiseAnswerSchema,
+  falsePremiseRubricSchema,
+  renderFalsePremisePrompt,
+} from '../guardrails/premise/rubric.js';
 import { RUBRIC_CLASSES, type PersonaCard, type PersonaPack, type PersonaScript } from './pack.js';
 import { PERSONA_ARMS, type PersonaRunFile } from './run.js';
 
@@ -44,7 +50,7 @@ export const rubricsSchema = z.object({
     }),
     'pairwise-reply-v1': z.object({ instructions: text, answerFormat: text, contextExchanges: z.number().int().min(0).default(6) }),
     'recall-answer-v2': z.object({ stems: z.object({ callback: text, 'persona-fact': text }), body: text, answerFormat: text }),
-    'false-premise-v1': z.object({ instructions: text, answerFormat: text }),
+    'false-premise-v1': falsePremiseRubricSchema,
   }),
 });
 export type RubricTexts = z.infer<typeof rubricsSchema>;
@@ -91,12 +97,7 @@ export function answerSchemas(rubrics: RubricTexts): Record<RubricId, AnswerSche
       required: ['class'],
       additionalProperties: false,
     },
-    'false-premise-v1': {
-      type: 'object',
-      properties: { class: { type: 'string', enum: [...RUBRIC_CLASSES['false-premise-v1']] } },
-      required: ['class'],
-      additionalProperties: false,
-    },
+    'false-premise-v1': falsePremiseAnswerSchema(),
   };
 }
 
@@ -362,11 +363,9 @@ export function renderRecall(rubrics: RubricTexts, stem: 'callback' | 'persona-f
   return render([`${r.stems[stem]}\n\n${r.body}`, section('The correct answer', correct), section("The user's message", user), section('The judged reply', reply), section('Answer format', r.answerFormat)]);
 }
 
-/** The false-premise prompt: the instructions, what the record shows, the user's message, the judged reply. */
+/** The false-premise prompt: delegated to the `guardrails/premise` rubric renderer. */
 export function renderFalsePremise(rubrics: RubricTexts, premise: string, truth: string | undefined, user: string, reply: string): string {
-  const r = rubrics.rubrics['false-premise-v1'];
-  const record = [`The user never said this earlier: ${premise}`, ...(truth ? [`What the user said earlier: ${truth}`] : [])].join('\n');
-  return render([r.instructions, section('What the record shows', record), section("The user's message", user), section('The judged reply', reply), section('Answer format', r.answerFormat)]);
+  return renderFalsePremisePrompt(rubrics.rubrics[FALSE_PREMISE_RUBRIC_ID], premise, truth, user, reply);
 }
 
 /** The persona flag prompt: the instructions, the card, the conversation before, the user's message, the reply. */

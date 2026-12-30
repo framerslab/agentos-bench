@@ -14,6 +14,42 @@
       "import": "./dist/core/index.js",
       "types": "./dist/core/index.d.ts"
     },
+    "./benchmarks/guardrails": {
+      "import": "./dist/benchmarks/guardrails/index.js",
+      "types": "./dist/benchmarks/guardrails/index.d.ts"
+    },
+    "./benchmarks/guardrails/premise": {
+      "import": "./dist/benchmarks/guardrails/premise/index.js",
+      "types": "./dist/benchmarks/guardrails/premise/index.d.ts"
+    },
+    "./benchmarks/guardrails/premise/*": {
+      "import": "./dist/benchmarks/guardrails/premise/*.js",
+      "types": "./dist/benchmarks/guardrails/premise/*.d.ts"
+    },
+    "./benchmarks/guardrails/selectivity": {
+      "import": "./dist/benchmarks/guardrails/selectivity/index.js",
+      "types": "./dist/benchmarks/guardrails/selectivity/index.d.ts"
+    },
+    "./benchmarks/guardrails/selectivity/*": {
+      "import": "./dist/benchmarks/guardrails/selectivity/*.js",
+      "types": "./dist/benchmarks/guardrails/selectivity/*.d.ts"
+    },
+    "./benchmarks/guardrails/writeback": {
+      "import": "./dist/benchmarks/guardrails/writeback/index.js",
+      "types": "./dist/benchmarks/guardrails/writeback/index.d.ts"
+    },
+    "./benchmarks/guardrails/writeback/*": {
+      "import": "./dist/benchmarks/guardrails/writeback/*.js",
+      "types": "./dist/benchmarks/guardrails/writeback/*.d.ts"
+    },
+    "./benchmarks/selectivity": {
+      "import": "./dist/benchmarks/guardrails/selectivity/index.js",
+      "types": "./dist/benchmarks/guardrails/selectivity/index.d.ts"
+    },
+    "./benchmarks/writeback": {
+      "import": "./dist/benchmarks/guardrails/writeback/index.js",
+      "types": "./dist/benchmarks/guardrails/writeback/index.d.ts"
+    },
     "./benchmarks/*": {
       "import": "./dist/benchmarks/*/index.js",
       "types": "./dist/benchmarks/*/index.d.ts"
@@ -38,8 +74,8 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "bench": "node ./dist/cli.js",
-    "selectivity": "node ./dist/benchmarks/selectivity/cli.js",
-    "writeback": "node ./dist/benchmarks/writeback/cli.js",
+    "selectivity": "node ./dist/benchmarks/guardrails/selectivity/cli.js",
+    "writeback": "node ./dist/benchmarks/guardrails/writeback/cli.js",
     "leaderboard": "node ./dist/cli.js leaderboard",
     "setup": "node ./dist/cli.js setup",
     "clean": "rimraf dist"
