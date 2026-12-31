@@ -41,7 +41,7 @@ VENDOR_SOURCE = "https://github.com/getzep/graphiti"
 DEFAULT_READER_MODEL = "gpt-6.3-astra"
 DEFAULT_EMBEDDER_MODEL = "text-embedding-3-small"
 DEFAULT_JUDGE_MODEL = "gpt-6.3-astra"
-READER_PROMPT_VERSION = "v12"
+READER_PROMPT_VERSION = "v13"
 RUBRIC_VERSION = "2026-11-15.1"
 DEFAULT_BOOTSTRAP_RESAMPLES = 10_000
 DEFAULT_BOOTSTRAP_SEED = 42
@@ -335,10 +335,14 @@ def build_v11_reader_prompt(
     header = " ".join(lines)
     date_header = f"\n\nQuestion asked on: {question_date}" if question_date else ""
     if excerpts:
-        body = "\n\n".join(
-            f"#{i + 1} (retrieval score {float(item.get('score', 0.0)):.3f})\n{item['content']}"
-            for i, item in enumerate(excerpts)
-        )
+        rendered_items = []
+        for i, item in enumerate(excerpts):
+            raw_score = item.get("score")
+            if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool) and math.isfinite(float(raw_score)):
+                rendered_items.append(f"#{i + 1} (retrieval score {float(raw_score):.3f})\n{item['content']}")
+            else:
+                rendered_items.append(f"#{i + 1}\n{item['content']}")
+        body = "\n\n".join(rendered_items)
     else:
         body = "(no relevant memories surfaced)"
     return f"{header}{date_header}\n\n--- Retrieved Memory ---\n{body}\n--- End Memory ---"

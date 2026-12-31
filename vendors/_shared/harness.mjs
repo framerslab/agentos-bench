@@ -16,7 +16,7 @@ export const BENCHMARK_VERSION = '1.0.0';
 export const DEFAULT_READER_MODEL = 'gpt-6.3-astra';
 export const DEFAULT_EMBEDDER_MODEL = 'text-embedding-3-small';
 export const DEFAULT_JUDGE_MODEL = 'gpt-6.3-astra';
-export const READER_PROMPT_VERSION = 'v12';
+export const READER_PROMPT_VERSION = 'v13';
 export const RUBRIC_VERSION = '2026-11-15.1';
 export const DEFAULT_BOOTSTRAP_RESAMPLES = 10_000;
 export const DEFAULT_BOOTSTRAP_SEED = 42;
@@ -1051,8 +1051,14 @@ export function buildV11ReaderPrompt({ questionDate, excerpts, noAbstention = fa
     excerpts && excerpts.length > 0
       ? excerpts
           .map((item, i) => {
-            const score = typeof item.score === 'number' && Number.isFinite(item.score) ? item.score : 0;
-            return `#${i + 1} (retrieval score ${score.toFixed(3)})\n${item.content}`;
+            const hasFiniteScore =
+              item?.score !== null &&
+              item?.score !== undefined &&
+              typeof item.score === 'number' &&
+              Number.isFinite(item.score);
+            return hasFiniteScore
+              ? `#${i + 1} (retrieval score ${item.score.toFixed(3)})\n${item.content}`
+              : `#${i + 1}\n${item.content}`;
           })
           .join('\n\n')
       : '(no relevant memories surfaced)';

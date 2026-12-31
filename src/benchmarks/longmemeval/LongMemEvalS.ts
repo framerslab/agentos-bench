@@ -3056,10 +3056,13 @@ function buildFullCognitivePrompt(
   const body =
     recalled.length > 0
       ? recalled
-          .map(
-            (r, i) =>
-              `#${i + 1} (retrieval score ${(r.retrievalScore ?? 0).toFixed(3)})\n${r.content}`,
-          )
+          .map((r, i) => {
+            const scoreSuffix =
+              r.retrievalScore == null || !Number.isFinite(r.retrievalScore)
+                ? ''
+                : ` (retrieval score ${r.retrievalScore.toFixed(3)})`;
+            return `#${i + 1}${scoreSuffix}\n${r.content}`;
+          })
           .join('\n\n')
       : '(no relevant memories surfaced)';
   return `${header}${dateHeader}\n\n--- Retrieved Memory ---\n${body}\n--- End Memory ---`;

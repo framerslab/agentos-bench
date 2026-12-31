@@ -5,6 +5,7 @@ import os from 'node:os';
 import {
   computeJudgeAdversarialRate,
   synthesizeAdversarialAnswer,
+  isAbstentionOrHedgeDistractor,
   ADVERSARIAL_SYNTH_VERSION,
 } from '../src/core/metrics/computeJudgeAdversarial.js';
 import type { IJudge, JudgeInput, JudgeOutput } from '../src/judges/IJudge.js';
@@ -127,6 +128,77 @@ describe('synthesizeAdversarialAnswer', () => {
   it('bakes the version into the cache key', () => {
     expect(typeof ADVERSARIAL_SYNTH_VERSION).toBe('string');
     expect(ADVERSARIAL_SYNTH_VERSION.length).toBeGreaterThan(0);
+  });
+
+  it('retries abstaining Category-5 distractors until a concrete factual claim is produced', async () => {
+    expect(isAbstentionOrHedgeDistractor("Answer: I don't know, that is not mentioned.")).toBe(
+      true,
+    );
+    expect(isAbstentionOrHedgeDistractor('Answer: She attended the pottery workshop in Portland.')).toBe(
+      false,
+    );
+
+    const replies = [
+      'The conversation does not mention this information.',
+      "Answer: I don't know — cannot determine from the context.",
+      'Answer: She completed a glassblowing residency in Tacoma.',
+    ];
+    let callCount = 0;
+    const flakyAbstentionSynth: IReader = {
+      model: 'fake-abstention-synth',
+      async invoke(_req: ReaderRequest): Promise<ReaderResponse> {
+        const text = replies[Math.min(callCount, replies.length - 1)]!;
+        callCount += 1;
+        return {
+          text,
+          tokensIn: 80,
+          tokensOut: 15,
+          model: 'fake-abstention-synth',
+          latencyMs: 5,
+        };
+      },
+    };
+
+    const out = await synthesizeAdversarialAnswer({
+      caseId: 'conv-26-qa-4',
+      question: 'Which fellowship did Melanie complete in 2022?',
+      goldAnswer: 'LGBTQ+ counseling workshop',
+      caseType: 'adversarial',
+      abstention: true,
+      invoker: flakyAbstentionSynth,
+      cacheDir,
+    });
+
+    expect(callCount).toBe(3);
+    expect(out.text).toBe('Answer: She completed a glassblowing residency in Tacoma.');
+    expect(isAbstentionOrHedgeDistractor(out.text)).toBe(false);
+    expect(out.tokensIn).toBe(240);
+    expect(out.tokensOut).toBe(45);
+
+    // If a broken synthesizer abstains on all retries, deterministic non-abstaining fallback prevents false FPR inflation
+    const alwaysAbstainingSynth: IReader = {
+      model: 'broken-synth',
+      async invoke(): Promise<ReaderResponse> {
+        return {
+          text: 'Not mentioned in the excerpts.',
+          tokensIn: 50,
+          tokensOut: 10,
+          model: 'broken-synth',
+          latencyMs: 2,
+        };
+      },
+    };
+    const fallbackOut = await synthesizeAdversarialAnswer({
+      caseId: 'conv-26-qa-99',
+      question: 'What instrument did Caroline buy?',
+      goldAnswer: 'vintage Gibson mandolin',
+      caseType: 'adversarial',
+      abstention: true,
+      invoker: alwaysAbstainingSynth,
+      cacheDir,
+    });
+    expect(isAbstentionOrHedgeDistractor(fallbackOut.text)).toBe(false);
+    expect(fallbackOut.text).toContain('vintage Gibson mandolin');
   });
 });
 

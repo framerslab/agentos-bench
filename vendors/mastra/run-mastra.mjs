@@ -150,7 +150,12 @@ export function normalizeRecalledMessages(raw) {
     .map((msg) => {
       const text = extractMessageText(msg);
       const role = msg?.role ? `${msg.role}: ` : '';
-      const score = typeof msg?.score === 'number' ? msg.score : 0;
+      const score =
+        typeof msg?.score === 'number' && Number.isFinite(msg.score)
+          ? msg.score
+          : typeof msg?.similarity === 'number' && Number.isFinite(msg.similarity)
+            ? msg.similarity
+            : null;
       const content = DATE_PREFIX_RE.test(text) ? text : `${role}${text}`;
       return { content: content.trim(), score };
     })

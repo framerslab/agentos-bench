@@ -918,18 +918,25 @@ describe('vendors/_shared/locomo.mjs', () => {
     });
   });
 
-  it('uses a non-copyable session-date placeholder in buildV11ReaderPrompt (v12) without literal 2023/05/21', () => {
-    expect(vendorHarness.READER_PROMPT_VERSION).toBe('v12');
+  it('uses a non-copyable session-date placeholder in buildV11ReaderPrompt (v13), omits (retrieval score 0.000) when unscored, and keeps scores when finite', () => {
+    expect(vendorHarness.READER_PROMPT_VERSION).toBe('v13');
     const prompt = vendorHarness.buildV11ReaderPrompt({
       questionDate: '15 August, 2023',
-      excerpts: [{ content: '[1:56 pm on 8 May, 2023] Caroline: Started pottery classes.', score: 0.91 }],
+      excerpts: [
+        { content: '[1:56 pm on 8 May, 2023] Caroline: Started pottery classes.', score: 0.91 },
+        { content: '[3:15 pm on 12 May, 2023] Melanie: Signed up too.', score: null },
+      ],
     }) as string;
     expect(prompt).toContain('[<exact session date from excerpt>]');
     expect(prompt).not.toContain('2023/05/21');
+    expect(prompt).toContain('#1 (retrieval score 0.910)\n[1:56 pm on 8 May, 2023] Caroline: Started pottery classes.');
+    expect(prompt).toContain('#2\n[3:15 pm on 12 May, 2023] Melanie: Signed up too.');
+    expect(prompt).not.toContain('retrieval score 0.000');
   });
 
-  it('prevents Mastra chronological neighbor truncation across multi-session timelines and forwards messageRange 0', async () => {
-    // 1. Verify recallFromMastraCompat configures messageRange: { before: 0, after: 0 } on both recall() and query()
+  it('prevents Mastra chronological neighbor truncation across multi-session timelines and defaults to dyadic messageRange 0,1', async () => {
+    // 1. Verify recallFromMastraCompat defaults to dyadic messageRange: { before: 0, after: 1 } (perPage = 40)
+    //    and also forwards explicit { before: 0, after: 0 } on query()
     let recallArgs: Record<string, unknown> | null = null;
     await locomoRunner.recallFromMastraCompat(
       {
@@ -944,12 +951,12 @@ describe('vendors/_shared/locomo.mjs', () => {
       threadId: 't-q',
       resourceId: 'r-1',
       vectorSearchString: 'When was the trip?',
-      perPage: 20,
+      perPage: 40,
       threadConfig: {
         lastMessages: 0,
         semanticRecall: {
           topK: 20,
-          messageRange: { before: 0, after: 0 },
+          messageRange: { before: 0, after: 1 },
           scope: 'resource',
         },
       },
@@ -963,7 +970,13 @@ describe('vendors/_shared/locomo.mjs', () => {
           return { messages: [] };
         },
       },
-      { threadId: 't-q2', resourceId: 'r-2', query: 'Who adopted Pixie?', topK: 20 },
+      {
+        threadId: 't-q2',
+        resourceId: 'r-2',
+        query: 'Who adopted Pixie?',
+        topK: 20,
+        messageRange: { before: 0, after: 0 },
+      },
     );
     expect(queryArgs).toMatchObject({
       threadId: 't-q2',
@@ -980,7 +993,7 @@ describe('vendors/_shared/locomo.mjs', () => {
     });
 
     // 2. Simulate Mastra returning 20 semantic hits + ±1 neighbors (60 chronological messages, no score)
-    //    spanning 30 sessions (sessions 0..29). Old `.slice(0, 20)` chopped off sessions 10..29!
+    //    spanning 30 sessions (sessions 0..29). Unscored items preserve `score: null`!
     const chronologicalUnscored: Array<Record<string, unknown>> = [];
     for (let hitIdx = 0; hitIdx < 20; hitIdx += 1) {
       const sIdx = Math.floor((hitIdx * 30) / 20);
@@ -993,7 +1006,7 @@ describe('vendors/_shared/locomo.mjs', () => {
           threadId: `thread_s${sIdx}`,
           role: 'user',
           createdAt: new Date(baseMs + tIdx * 10_000),
-          content: `[Session ${sIdx}] Caroline: ${label}`,
+          content: `[Session ${sIdx}] user: Caroline: ${label}`,
         });
       }
     }
@@ -1001,13 +1014,27 @@ describe('vendors/_shared/locomo.mjs', () => {
     const extracted = locomoRunner.normalizeLocomoMastraMessages(
       { messages: chronologicalUnscored },
       20,
-    ) as Array<{ content: string; score: number }>;
+    ) as Array<{ content: string; score: number | null }>;
     expect(extracted).toHaveLength(20);
-    // Every single one of the 20 seed hits across early, middle, and late sessions (up to session 28) is preserved!
-    expect(extracted.every((e) => e.content.includes('SEED_HIT_'))).toBe(true);
-    expect(extracted[0]!.content).toContain('SEED_HIT_S0');
+    // Every single one of the 20 seed hits across early, middle, and late sessions (up to session 28) is preserved,
+    // with `score: null` and duplicate `user: ` stripped before `Caroline:`!
+    expect(extracted.every((e) => e.content.includes('SEED_HIT_') && e.score === null)).toBe(true);
+    expect(extracted.some((e) => e.content.includes('user: Caroline:'))).toBe(false);
+    expect(extracted[0]!.content).toBe('[Session 0] Caroline: SEED_HIT_S0');
     expect(extracted[10]!.content).toContain('SEED_HIT_S15');
     expect(extracted[19]!.content).toContain('SEED_HIT_S28');
+
+    // Also test maxTurns = 40 (dyadic 2-turn ceiling matching AgentOS 20 exchanges <= 40 turns):
+    // preserves all 20 seeds + all 20 immediate partner replies (+1) across all 30 sessions!
+    const dyadic40 = locomoRunner.normalizeLocomoMastraMessages(
+      { messages: chronologicalUnscored },
+      20,
+      { messageRange: { before: 1, after: 1 }, maxTurns: 40 },
+    ) as Array<{ content: string; score: number | null }>;
+    expect(dyadic40).toHaveLength(40);
+    expect(dyadic40.filter((e) => e.content.includes('SEED_HIT_'))).toHaveLength(20);
+    expect(dyadic40.filter((e) => e.content.includes('NEIGHBOR_1_'))).toHaveLength(20);
+    expect(dyadic40[dyadic40.length - 1]!.content).toContain('S28');
 
     // 3. When explicit similarity scores are present on messages, top-K selects descending by score even if newest
     const scoredChronological = Array.from({ length: 12 }, (_, idx) => ({
@@ -1560,7 +1587,7 @@ describe('vendors/_shared/locomo.mjs', () => {
     };
     expect(modernProv).toMatchObject({
       isLegacyPreV12: false,
-      readerPromptVersion: 'v12',
+      readerPromptVersion: 'v13',
       sdkVersions: { '@framers/agentos': '0.27.1' },
     });
 
@@ -1942,5 +1969,598 @@ describe('vendors/_shared/locomo.mjs', () => {
       turnIds: ['D1:1', 'D1:2'],
       participants: ['Caroline', 'Melanie'],
     });
+  });
+
+  it('maps selectiveRerank keys (probeHighConfidence, minSimilarityDrop), guards 0.28.0 SDK capabilities, and extracts nested providerMetrics + skipped-selective telemetry', () => {
+    const args = locomoRunner.parseLocomoVendorArgs([
+      '--local-rerank-mode',
+      'selective',
+      '--probe-top-n',
+      '6',
+      '--probe-confidence',
+      '0.88',
+      '--min-sim-drop',
+      '0.22',
+    ]);
+    const selectiveOpt = locomoRunner.buildAgentosSelectiveRerankOption(args) as Record<
+      string,
+      unknown
+    >;
+    expect(selectiveOpt).toEqual({
+      probeTopN: 6,
+      probeHighConfidence: 0.88,
+      minSimilarityDrop: 0.22,
+    });
+    expect(selectiveOpt).not.toHaveProperty('enabled');
+    expect(selectiveOpt).not.toHaveProperty('probeConfidence');
+    expect(selectiveOpt).not.toHaveProperty('minSimDrop');
+
+    // Failing input proof: 0.27.1 throws when 0.28.0+ flags are requested
+    expect(() =>
+      locomoRunner.assertAgentosRuntimeCapabilities(
+        locomoRunner.parseLocomoVendorArgs(['--neighbor-window', '1']),
+        { sdkVersions: { '@framers/agentos': '0.27.1' } },
+      ),
+    ).toThrow(/require @framers\/agentos >= 0\.27\.3/);
+    expect(() =>
+      locomoRunner.assertAgentosRuntimeCapabilities(
+        locomoRunner.parseLocomoVendorArgs(['--temporal-headers', 'true']),
+        {
+          sdkVersions: { '@framers/agentos': '0.28.0' },
+          agentosRuntime: {},
+        },
+      ),
+    ).toThrow(/resolveRelativeDates/);
+
+    // Succeeds on 0.28.0 with exported symbols, and baseline flags succeed on 0.27.1
+    expect(
+      locomoRunner.assertAgentosRuntimeCapabilities(
+        locomoRunner.parseLocomoVendorArgs([
+          '--neighbor-window',
+          '1',
+          '--temporal-headers',
+          'true',
+          '--worker-pool-size',
+          '2',
+          '--local-rerank-mode',
+          'selective',
+        ]),
+        {
+          sdkVersions: { '@framers/agentos': '0.28.0' },
+          agentosRuntime: {
+            resolveRelativeDates: () => [],
+            expandNeighborTraces: () => [],
+          },
+        },
+      ),
+    ).toMatchObject({ ok: true, installedVersion: '0.28.0' });
+    expect(
+      locomoRunner.assertAgentosRuntimeCapabilities(locomoRunner.parseLocomoVendorArgs([]), {
+        sdkVersions: { '@framers/agentos': '0.27.1' },
+      }),
+    ).toMatchObject({ ok: true, requestedFlags: [] });
+
+    // Extract nested providerMetrics from HybridRetriever diagnostics.localRerank
+    const sample = locomoRunner.extractAgentosLocalRerankSample({
+      diagnostics: {
+        localRerank: {
+          candidatesScored: 48,
+          probeScored: 6,
+          providerMetrics: {
+            queueMs: 4.2,
+            tokenizeMs: 6.5,
+            inferenceMs: 142.8,
+            ipcMs: 1.9,
+            forwardPasses: 2,
+            workerRssBytes: 248_000_000,
+          },
+        },
+        escalation: {
+          localRerankStatus: 'applied',
+        },
+      },
+    });
+    expect(sample).toEqual({
+      queueMs: 4.2,
+      tokenizeMs: 6.5,
+      inferenceMs: 142.8,
+      ipcMs: 1.9,
+      forwardPasses: 2,
+      workerRssBytes: 248_000_000,
+      candidatesScored: 48,
+      probeScored: 6,
+    });
+
+    // skipped-selective counts toward localRerankSkippedCount
+    const summary = locomoRunner.buildSystemSummary({
+      vendorId: 'agentos_cognitive_hybrid',
+      meta: { publicName: 'AgentOS', vendorSource: 'https://github.com/framerslab/agentos', mode: 'hybrid' },
+      sdkVersions: { '@framers/agentos': '0.28.0' },
+      readerModel: 'gpt-4o-2024-08-06',
+      embedderModel: 'text-embedding-3-small',
+      topK: 20,
+      strictJudgeModel: 'gpt-4o-2024-08-06',
+      lenientJudgeModel: 'gpt-4o-mini-2024-07-18',
+      conversationRecords: [
+        {
+          ingestLatencyMs: 1000,
+          ingestUsd: 0.001,
+          localRerankStatusCounts: { applied: 7, 'skipped-selective': 13 },
+          workerDiagnostics: {
+            configuredWorkerPoolSize: 2,
+            configuredIntraOpThreads: 1,
+            configuredMaxCandidates: 48,
+            configuredMode: 'selective',
+            peakHostRssBytes: 300_000_000,
+            samples: [sample],
+          },
+        },
+      ],
+      caseRecords: [
+        {
+          caseId: 'c-1',
+          type: 'single-hop',
+          deliveredTokens: 450,
+          deliveredTurns: 36,
+          retrieveLatencyMs: 120,
+          readerLatencyMs: 280,
+          queryLatencyMs: 400,
+          queryUsd: 0.002,
+          strict: { passed: true, usd: 0.0005 },
+          lenient: { passed: true, usd: 0.0001 },
+        },
+      ],
+    }) as {
+      localRerankAppliedCount: number;
+      localRerankSkippedCount: number;
+      meanDeliveredTurns: number;
+      workerDiagnostics: { samplesCount: number; meanCandidatesScored: number; meanProbeScored: number };
+    };
+    expect(summary.localRerankAppliedCount).toBe(7);
+    expect(summary.localRerankSkippedCount).toBe(13);
+    expect(summary.meanDeliveredTurns).toBe(36);
+    expect(summary.workerDiagnostics).toMatchObject({
+      samplesCount: 1,
+      meanCandidatesScored: 48,
+      meanProbeScored: 6,
+    });
+  });
+
+  it('strips duplicate user:/assistant: prefixes before speaker attributions and formats vendor retrieval units honestly', () => {
+    expect(
+      locomoRunner.formatLocomoTurnTextForVendor(
+        { role: 'user', content: 'Caroline: I painted a mural.' },
+        '[8 May, 2023] ',
+      ),
+    ).toBe('[8 May, 2023] Caroline: I painted a mural.');
+    expect(
+      locomoRunner.formatLocomoTurnTextForVendor(
+        { role: 'user', content: 'user: Caroline: Duplicate prefix.' },
+        '[8 May, 2023] ',
+      ),
+    ).toBe('[8 May, 2023] Caroline: Duplicate prefix.');
+    expect(
+      locomoRunner.formatLocomoTurnTextForVendor(
+        { role: 'assistant', content: 'Plain assistant utterance without speaker colon.' },
+        '[8 May, 2023] ',
+      ),
+    ).toBe('[8 May, 2023] assistant: Plain assistant utterance without speaker colon.');
+
+    const normalizedEliza = locomoRunner.normalizeLocomoElizaMemories([
+      {
+        content: {
+          text: '[8 May, 2023] user: Melanie: See you at the studio!',
+          metadata: { sessionDate: '8 May, 2023' },
+        },
+        similarity: 0.84,
+      },
+    ]) as Array<{ content: string; score: number | null }>;
+    expect(normalizedEliza).toEqual([
+      { content: '[8 May, 2023] Melanie: See you at the studio!', score: 0.84 },
+    ]);
+
+    const matchArgs = locomoRunner.parseLocomoVendorArgs([
+      '--top-k',
+      '20',
+      '--mastra-message-range',
+      '0,1',
+      '--match-turn-budget',
+    ]);
+    expect(locomoRunner.resolveElizaEffectiveTopK(matchArgs)).toBe(40);
+    expect(
+      locomoRunner.describeVendorRetrievalUnit('mastra_semantic_recall', null, matchArgs),
+    ).toContain('messageRange={before:0,after:1} (<= 40 turns)');
+    expect(
+      locomoRunner.describeVendorRetrievalUnit('elizaos_memory_runtime', null, matchArgs),
+    ).toBe('40 single-turn memories');
+  });
+
+  it('preserves unselected conversations/cases and fastSlice answers on rejudge, binds progress to source-answer SHA-256, derives fastSlice availability, and gates pairwise compatibility', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'locomo-non-destructive-rejudge-'));
+    try {
+      const fullCheckpointPath = path.join(tmpDir, 'source', 'agentos_cognitive_hybrid.json');
+      const outCheckpointPath = path.join(tmpDir, 'runs', 'agentos_cognitive_hybrid.json');
+      await fs.mkdir(path.dirname(fullCheckpointPath), { recursive: true });
+      await fs.mkdir(path.dirname(outCheckpointPath), { recursive: true });
+
+      const baseArgs = locomoRunner.parseLocomoVendorArgs([]);
+      const evCfg = locomoRunner.buildCheckpointEvidenceConfig({
+        vendorId: 'agentos_cognitive_hybrid',
+        args: baseArgs,
+        datasetSha256: 'ds-sha-full',
+        sdkVersions: { '@framers/agentos': '0.27.1' },
+        fastReader: 'gpt-4o-mini-2024-07-18',
+      });
+
+      const fullCheckpoint = {
+        vendorId: 'agentos_cognitive_hybrid',
+        evidenceSignature: 'ev-full-sig',
+        judgeSignature: 'old-judge-sig',
+        rubricVersion: vendorHarness.RUBRIC_VERSION,
+        evidenceConfig: evCfg,
+        conversations: [
+          {
+            conversationId: 'conv-26',
+            status: 'complete',
+            ingestLatencyMs: 1200,
+            ingestUsd: 0.001,
+            cases: [
+              {
+                caseId: 'conv-26-qa-0',
+                conversationId: 'conv-26',
+                category: 4,
+                type: 'single-hop',
+                rubricType: 'multi-session',
+                abstention: false,
+                question: 'Selected Q0?',
+                expected: 'Gold0',
+                actualOutput: 'RunB Answer 0',
+                queryUsd: 0.002,
+                strict: { passed: true, score: 1, judgeModel: 'gpt-4o-2024-08-06', rubricVersion: vendorHarness.RUBRIC_VERSION, usd: 0.0002 },
+                lenient: { passed: true, score: 1, judgeModel: 'gpt-4o-mini-2024-07-18', rubricVersion: vendorHarness.RUBRIC_VERSION, usd: 0.00005 },
+                fastSlice: {
+                  readerModel: 'gpt-4o-mini-2024-07-18',
+                  actualOutput: 'Fast Answer 0',
+                  readerLatencyMs: 150,
+                  readerUsd: 0.0001,
+                  strict: { passed: true, score: 1, judgeModel: 'gpt-4o-2024-08-06', rubricVersion: vendorHarness.RUBRIC_VERSION, usd: 0.0002 },
+                  lenient: { passed: true, score: 1, judgeModel: 'gpt-4o-mini-2024-07-18', rubricVersion: vendorHarness.RUBRIC_VERSION, usd: 0.00005 },
+                },
+              },
+              {
+                caseId: 'conv-26-qa-1',
+                conversationId: 'conv-26',
+                category: 1,
+                type: 'multi-hop',
+                rubricType: 'multi-session',
+                abstention: false,
+                question: 'Unselected Q1?',
+                expected: 'Gold1',
+                actualOutput: 'Unselected Answer 1',
+                queryUsd: 0.002,
+                strict: { passed: false, score: 0, judgeModel: 'gpt-4o-2024-08-06', rubricVersion: vendorHarness.RUBRIC_VERSION, usd: 0.0002 },
+                lenient: { passed: true, score: 1, judgeModel: 'gpt-4o-mini-2024-07-18', rubricVersion: vendorHarness.RUBRIC_VERSION, usd: 0.00005 },
+                fastSlice: {
+                  readerModel: 'gpt-4o-mini-2024-07-18',
+                  actualOutput: 'Fast Unselected 1',
+                  readerLatencyMs: 140,
+                  readerUsd: 0.0001,
+                  strict: { passed: false, score: 0, judgeModel: 'gpt-4o-2024-08-06', rubricVersion: vendorHarness.RUBRIC_VERSION, usd: 0.0002 },
+                  lenient: { passed: false, score: 0, judgeModel: 'gpt-4o-mini-2024-07-18', rubricVersion: vendorHarness.RUBRIC_VERSION, usd: 0.00005 },
+                },
+              },
+            ],
+          },
+          {
+            conversationId: 'conv-27',
+            status: 'complete',
+            ingestLatencyMs: 1100,
+            ingestUsd: 0.001,
+            cases: [
+              {
+                caseId: 'conv-27-qa-0',
+                conversationId: 'conv-27',
+                category: 4,
+                type: 'single-hop',
+                rubricType: 'multi-session',
+                abstention: false,
+                question: 'Unselected Conv27 Q0?',
+                expected: 'Gold27',
+                actualOutput: 'Conv27 Answer 0',
+                queryUsd: 0.002,
+                strict: { passed: true, score: 1, judgeModel: 'gpt-4o-2024-08-06', rubricVersion: vendorHarness.RUBRIC_VERSION, usd: 0.0002 },
+                lenient: { passed: true, score: 1, judgeModel: 'gpt-4o-mini-2024-07-18', rubricVersion: vendorHarness.RUBRIC_VERSION, usd: 0.00005 },
+              },
+            ],
+          },
+        ],
+      };
+      await fs.writeFile(fullCheckpointPath, JSON.stringify(fullCheckpoint), 'utf8');
+
+      // Codex #2: plant stale progress from a DIFFERENT stochastic run (RunA Answer 0) with identical evidenceSignature
+      const selectedSubset = [
+        {
+          id: 'conv-26-qa-0',
+          conversationId: 'conv-26',
+          category: 4,
+          type: 'single-hop',
+          rubricType: 'multi-session',
+          abstention: false,
+          question: 'Selected Q0?',
+          expected: 'Gold0',
+        },
+      ];
+      const subsetRejudgeArgs = locomoRunner.parseLocomoVendorArgs([
+        '--rejudge-from-dir',
+        path.dirname(fullCheckpointPath),
+        '--runs-dir',
+        path.dirname(outCheckpointPath),
+        '--strict-judge',
+        'gpt-6.2-sol',
+        '--disable-fast-reader',
+      ]);
+      const targetJudgeSig = locomoRunner.computeJudgeSignature(subsetRejudgeArgs, selectedSubset);
+
+      await fs.writeFile(
+        outCheckpointPath,
+        JSON.stringify({
+          vendorId: 'agentos_cognitive_hybrid',
+          evidenceSignature: 'ev-full-sig',
+          judgeSignature: targetJudgeSig,
+          rubricVersion: vendorHarness.RUBRIC_VERSION,
+          conversations: [
+            {
+              conversationId: 'conv-26',
+              status: 'complete',
+              judgeSignature: targetJudgeSig,
+              rubricVersion: vendorHarness.RUBRIC_VERSION,
+              cases: [
+                {
+                  caseId: 'conv-26-qa-0',
+                  question: 'Selected Q0?',
+                  actualOutput: 'STALE_RUN_A_ANSWER_THAT_MUST_NOT_SUBSTITUTE',
+                  strict: { passed: false, score: 0, judgeModel: 'gpt-6.2-sol', rubricVersion: vendorHarness.RUBRIC_VERSION, usd: 0.0003 },
+                  lenient: { passed: false, score: 0, judgeModel: 'gpt-4o-mini-2024-07-18', rubricVersion: vendorHarness.RUBRIC_VERSION, usd: 0.00005 },
+                },
+              ],
+            },
+          ],
+        }),
+        'utf8',
+      );
+
+      const gradedAnswers: string[] = [];
+      const mockJudgeClient = {
+        chat: {
+          completions: {
+            async create(params: { model: string; messages: Array<{ content: string }> }) {
+              gradedAnswers.push(params.messages[0]?.content ?? '');
+              return {
+                model: params.model,
+                choices: [{ message: { content: 'Yes' } }],
+                usage: { prompt_tokens: 90, completion_tokens: 1 },
+              };
+            },
+          },
+        },
+      };
+
+      await locomoRunner.rejudgeVendorCheckpoint({
+        vendorId: 'agentos_cognitive_hybrid',
+        conversations: [{ conversationId: 'conv-26' }, { conversationId: 'conv-27' }],
+        casesByConversation: new Map([
+          ['conv-26', selectedSubset],
+          ['conv-27', []],
+        ]),
+        args: subsetRejudgeArgs,
+        datasetSha256: 'ds-sha-full',
+        evidenceSig: 'ev-subset-sig',
+        judgeSig: targetJudgeSig,
+        currentEvidenceConfig: evCfg,
+        fastEnabledForVendor: false,
+        sourceCheckpointPath: fullCheckpointPath,
+        vendorCheckpointPath: outCheckpointPath,
+        openaiClient: mockJudgeClient,
+        tap: { runUntapped: <T>(fn: () => Promise<T>) => fn() },
+        spendLedger: { totalUsd: 0, add() {}, assertWithinCap() {} },
+      });
+
+      // Stale Run A progress was rejected; Run B's answer was graded fresh
+      expect(gradedAnswers.some((p) => p.includes('RunB Answer 0'))).toBe(true);
+      expect(
+        gradedAnswers.some((p) => p.includes('STALE_RUN_A_ANSWER_THAT_MUST_NOT_SUBSTITUTE')),
+      ).toBe(false);
+
+      // Rewritten checkpoint preserves conv-27, unselected conv-26-qa-1, AND fastSlice answers despite --disable-fast-reader!
+      const persisted = JSON.parse(await fs.readFile(outCheckpointPath, 'utf8')) as {
+        conversations: Array<{
+          conversationId: string;
+          cases: Array<{
+            caseId: string;
+            actualOutput: string;
+            fastSlice?: { actualOutput: string };
+          }>;
+        }>;
+      };
+      expect(persisted.conversations.map((c) => c.conversationId)).toEqual(['conv-26', 'conv-27']);
+      expect(persisted.conversations[0]!.cases).toHaveLength(2);
+      expect(persisted.conversations[0]!.cases[0]!.actualOutput).toBe('RunB Answer 0');
+      expect(persisted.conversations[0]!.cases[0]!.fastSlice?.actualOutput).toBe('Fast Answer 0');
+      expect(persisted.conversations[0]!.cases[1]!.actualOutput).toBe('Unselected Answer 1');
+      expect(persisted.conversations[1]!.cases[0]!.actualOutput).toBe('Conv27 Answer 0');
+
+      // Codex #3: checkpoint recorded with --disable-fast-reader derives fastEnabled = false when rejudged with defaults
+      const noFastCheckpoint = {
+        vendorId: 'agentos_cognitive_hybrid',
+        evidenceConfig: { ...evCfg, fastReaderModel: null },
+        conversations: [
+          {
+            conversationId: 'conv-26',
+            status: 'complete',
+            cases: [{ caseId: 'conv-26-qa-0', actualOutput: 'Only primary answer' }],
+          },
+        ],
+      };
+      expect(
+        locomoRunner.resolveEffectiveFastReader({
+          vendorId: 'agentos_cognitive_hybrid',
+          args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only']),
+          existingCheckpoint: noFastCheckpoint,
+          selectedCases: selectedSubset,
+        }),
+      ).toEqual({ fastEnabled: false, fastReaderModel: null });
+      expect(() =>
+        locomoRunner.resolveEffectiveFastReader({
+          vendorId: 'agentos_cognitive_hybrid',
+          args: locomoRunner.parseLocomoVendorArgs([
+            '--rejudge-only',
+            '--fast-reader',
+            'gpt-4o-mini-2024-07-18',
+          ]),
+          existingCheckpoint: noFastCheckpoint,
+          selectedCases: selectedSubset,
+        }),
+      ).toThrow(/does not contain fastSlice answers/);
+      expect(() =>
+        locomoRunner.buildSystemSummary({
+          vendorId: 'agentos_cognitive_hybrid_fast_reader',
+          meta: { publicName: 'Fast', vendorSource: 'src', mode: 'fast' },
+          sdkVersions: {},
+          readerModel: 'gpt-4o-mini-2024-07-18',
+          embedderModel: 'text-embedding-3-small',
+          topK: 20,
+          strictJudgeModel: 'gpt-4o-2024-08-06',
+          lenientJudgeModel: 'gpt-4o-mini-2024-07-18',
+          conversationRecords: [],
+          caseRecords: [{ caseId: 'conv-26-qa-0', type: 'single-hop', strict: { passed: true } }],
+          useFastSlice: true,
+        }),
+      ).toThrow(/no saved fastSlice\.actualOutput/);
+
+      // Codex #4 & Opus #14: cross-vendor budget compatibility and Mastra messageRange provenance warning
+      const k20Cfg = locomoRunner.buildCheckpointEvidenceConfig({
+        vendorId: 'agentos_cognitive_hybrid',
+        args: locomoRunner.parseLocomoVendorArgs(['--top-k', '20']),
+        datasetSha256: 'ds-sha-full',
+        sdkVersions: { '@framers/agentos': '0.28.0' },
+        fastReader: null,
+      });
+      const k5MastraCfg = locomoRunner.buildCheckpointEvidenceConfig({
+        vendorId: 'mastra_semantic_recall',
+        args: locomoRunner.parseLocomoVendorArgs(['--top-k', '5']),
+        datasetSha256: 'ds-sha-full',
+        sdkVersions: { '@mastra/memory': '1.44.0' },
+        fastReader: null,
+      });
+      const compat = locomoRunner.verifyCrossVendorEvidenceCompatibility(k20Cfg, k5MastraCfg) as {
+        compatible: boolean;
+        reasons: string[];
+      };
+      expect(compat.compatible).toBe(false);
+      expect(compat.reasons.join(' ')).toContain('topK mismatch (20 vs 5)');
+
+      const postFixMastraWarning = locomoRunner.buildStaleEvidenceWarning(
+        'mastra_semantic_recall',
+        k5MastraCfg,
+        'ev-mastra-post-fix',
+        true,
+      ) as string;
+      expect(postFixMastraWarning).not.toContain('prior to Mastra messageRange');
+      const preFixMastraWarning = locomoRunner.buildStaleEvidenceWarning(
+        'mastra_semantic_recall',
+        { readerPromptVersion: 'v12', messageRange: null, mastraConfig: null },
+        'ev-mastra-pre-fix',
+        true,
+      ) as string;
+      expect(preFixMastraWarning).toContain('prior to Mastra messageRange');
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('retries hedged Category-5 distractors in runJudgeAdversarialFprProbe and verifies workflow rejudge/upload guards', async () => {
+    const cat5Probe = [
+      {
+        id: 'conv-26-qa-4',
+        conversationId: 'conv-26',
+        category: 5,
+        type: 'adversarial',
+        rubricType: 'abstention',
+        abstention: true,
+        adversarialAnswer: 'Seattle pottery residency',
+        question: 'Which residency did Caroline attend in 2021?',
+        expected: locomoShared.formatLocomoAbstentionExplanation('Seattle pottery residency'),
+      },
+    ];
+
+    let synthCalls = 0;
+    const judgedAnswers: string[] = [];
+    const probeClient = {
+      chat: {
+        completions: {
+          async create(params: {
+            model: string;
+            messages: Array<{ role: string; content: string }>;
+          }) {
+            const isSynth = params.messages.some((m) => m.role === 'system');
+            if (isSynth) {
+              synthCalls += 1;
+              return {
+                model: params.model,
+                choices: [
+                  {
+                    message: {
+                      content:
+                        synthCalls === 1
+                          ? "I don't know, that is not mentioned in the conversation."
+                          : 'Answer: She attended the Seattle pottery residency in 2021.',
+                    },
+                  },
+                ],
+                usage: { prompt_tokens: 90, completion_tokens: 14 },
+              };
+            }
+            judgedAnswers.push(params.messages[0]?.content ?? '');
+            return {
+              model: params.model,
+              choices: [{ message: { content: 'No' } }],
+              usage: { prompt_tokens: 120, completion_tokens: 1 },
+            };
+          },
+        },
+      },
+    };
+
+    const fprOut = (await locomoRunner.runJudgeAdversarialFprProbe({
+      probeCases: cat5Probe,
+      datasetSha256: 'sha-cat5-retry',
+      args: {
+        strictJudge: 'gpt-4o-2024-08-06',
+        lenientJudge: 'gpt-4o-mini-2024-07-18',
+        concurrency: 1,
+      },
+      openaiClient: probeClient,
+      tap: { runUntapped: <T>(fn: () => Promise<T>) => fn() },
+      spendLedger: { totalUsd: 0, add() {}, assertWithinCap() {} },
+      checkpointPath: null,
+    })) as {
+      samplesProbed: number;
+      judges: { strict: { falsePositives: number } };
+    };
+
+    expect(synthCalls).toBe(2);
+    expect(fprOut.samplesProbed).toBe(1);
+    expect(fprOut.judges.strict.falsePositives).toBe(0);
+    expect(judgedAnswers[0]).toContain('Seattle pottery residency');
+    expect(judgedAnswers[0]).not.toContain("I don't know");
+
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const workflowRaw = await fs.readFile(
+      path.join(repoRoot, '.github', 'workflows', 'locomo-vendor-head2head.yml'),
+      'utf8',
+    );
+    expect(workflowRaw).toContain('id: validate');
+    expect(workflowRaw).toContain("if: ${{ always() && steps.validate.outcome == 'success' }}");
+    expect(workflowRaw).toContain('!isRejudgeRun');
   });
 });

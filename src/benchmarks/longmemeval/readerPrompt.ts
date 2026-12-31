@@ -24,8 +24,10 @@
  *         strictly dataset-agnostic and uncontaminated across LongMemEval, LOCOMO, and BEAM
  *   v12 — replaces the concrete `[2023/05/21 (Sun) 22:54]` example timestamp with the non-copyable
  *         `[<exact session date from excerpt>]` placeholder so readers never echo the prompt's example date
+ *   v13 — omits `(retrieval score ...)` when an excerpt carries no finite numeric similarity score instead of
+ *         printing a misleading `(retrieval score 0.000)` label on unscored vendor recall outputs
  */
-export const READER_PROMPT_VERSION = 'v12';
+export const READER_PROMPT_VERSION = 'v13';
 
 /** The cache-key part of a full-cognitive run without a driver. */
 export const READER_PROMPT_CACHE_TAG = `reader-prompt:${READER_PROMPT_VERSION}`;

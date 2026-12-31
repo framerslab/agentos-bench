@@ -104,6 +104,7 @@ jobs:
           pnpm build
 
       - name: Validate agentos_version input
+        id: validate
         env:
           INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
           INPUT_OUTPUT_PATH: ${{ inputs.output_path }}
@@ -291,6 +292,8 @@ jobs:
             { forbidPathFlags: true },
           );
 
+          const isRejudgeRun = (process.env.INPUT_REJUDGE_RUN_ID || '').trim() !== '';
+
           const cliArgs = [
             'vendors/run-locomo-vendors.mjs',
             '--dataset',
@@ -301,12 +304,16 @@ jobs:
             'results/runs/locomo-head2head',
             '--per-category',
             process.env.INPUT_PER_CATEGORY || '20',
-            '--reader',
-            process.env.INPUT_READER || 'gpt-4o-2024-08-06',
-            '--embedder',
-            process.env.INPUT_EMBEDDER || 'text-embedding-3-small',
-            '--top-k',
-            process.env.INPUT_TOP_K || '20',
+            ...(!isRejudgeRun
+              ? [
+                  '--reader',
+                  process.env.INPUT_READER || 'gpt-4o-2024-08-06',
+                  '--embedder',
+                  process.env.INPUT_EMBEDDER || 'text-embedding-3-small',
+                  '--top-k',
+                  process.env.INPUT_TOP_K || '20',
+                ]
+              : []),
             '--fpr-probes',
             process.env.INPUT_FPR_PROBES || '50',
             '--max-usd',
@@ -316,7 +323,7 @@ jobs:
           if (process.env.INPUT_FULL === 'true') {
             cliArgs.push('--full');
           }
-          if ((process.env.INPUT_REJUDGE_RUN_ID || '').trim() !== '') {
+          if (isRejudgeRun) {
             cliArgs.push(
               '--rejudge-from-dir',
               'results/runs/locomo-rejudge-source',
@@ -334,7 +341,7 @@ jobs:
           EOF
 
       - name: Upload LoCoMo receipt and checkpoints
-        if: always()
+        if: ${{ always() && steps.validate.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: locomo-vendor-head2head-${{ github.run_id }}
