@@ -99,7 +99,7 @@ Each December 2026 `N = 500` AgentOS row below runs one reader model across all 
 | AgentOS Historical Category Router (`gpt-4o` + retired `gpt-5-mini`, Apr 2026) | `85.6%` (`428 / 500`) | `n/a` | `$0.0090`/correct* · `3.56 s` query (rubric `2026-04-18.1`) |
 | AgentOS Single-Reader `gpt-4o` + Cohere `rerank-v3.5` (Apr 2026) | `84.2%` (`421 / 500`) | `n/a` | Not recorded |
 
-*\*OpenAI reader, embedding, and primary `gpt-4o-2024-08-06` judge spend; external Cohere `rerank-v3.5` API fees and `claude-sonnet-5-5` cross-grading are excluded. At a matched `gpt-4o` reader, AgentOS (`84.2%`) sits level with Mastra OM (`84.23%` with `gemini-2.5-flash` observer/reflector), alongside closed-source EmergenceMem Internal (`86.0%`, `5.65 s` p50) and Zep (`71.2%`). Across unmatched reader and judge setups, published `LongMemEval-S` reports range from `71.2%` (Zep) to `94.87%` (Mastra OM on retired `gpt-5-mini`) and `96.2%` (agentmemory).*
+*\*OpenAI reader, embedding, and primary `gpt-4o-2024-08-06` judge spend; external Cohere `rerank-v3.5` API fees and `claude-sonnet-5-5` cross-grading are excluded. At a matched `gpt-4o` reader, AgentOS (`84.2%`) sits level with Mastra OM (`84.23%` with `gemini-2.5-flash` observer/reflector), alongside closed-source EmergenceMem Internal (`86.0%`, `5.65 s` p50) and Zep (`71.2%`). Across unmatched reader and judge setups, published `LongMemEval-S` reports range from `71.2%` (Zep) to `94.87%` (Mastra OM on retired `gpt-5-mini`) and `96.8%` (ContextStream on `claude-opus-5-5`).*
 
 ### Unseen 20-Case 4-Library Memory Head-to-Head (`LongMemEval-S`, Pure Recall)
 

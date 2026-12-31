@@ -347,8 +347,7 @@ agentos-bench at 70.2% is the first **open-source** memory library on the public
 | MemMachine | open repo | — (not published) | 93.0% on S only |
 | Memoria | open | — (not published) | 88.78% on S only |
 | Backboard | open | — (not published) | 93.4% on S only |
-| agentmemory (JordanMcCann) | MIT | — (not published) | 96.2% on S only |
-| agentmemory (rohitg00) | Apache 2.0 | — (not published) | 92.6% on S only, added 2026-12-30; a different project from the row above |
+| agentmemory (rohitg00) | Apache 2.0 | — (not published) | 92.6% on S only, added 2026-12-30 |
 | ByteRover | closed | — (not published) | 92.8% on S only; explicitly: "M scales to ~1.5M tokens, far beyond any context window" |
 | Letta / Cognee | open | — | No LongMemEval published at all |
 
