@@ -127,6 +127,11 @@ describe('the leak check itself', () => {
     expect(findLeaks([prompt], cases)).toEqual([]);
   });
 
+  it('finds a quoted example in a string of fewer than six words', () => {
+    const strings = promptTexts('short.ts', `const hint = 'Use "brass refractor".';`);
+    expect(findLeaks(strings, cases)).toEqual([{ file: 'short.ts', line: 1, words: 'brass refractor', cases: ['a'] }]);
+  });
+
   it('reads strings and template text, and leaves comments out', () => {
     const source = [
       '// a comment about the brass refractor is not a prompt and must be ignored here',

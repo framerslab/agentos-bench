@@ -53,13 +53,16 @@ export function wordsOf(text: string): string[] {
   return text.toLowerCase().replace(/[‘’]/g, "'").match(/[a-z0-9$]+(?:'[a-z]+)?/g) ?? [];
 }
 
-/** Every string in a source file with at least {@link RUN_LENGTH} words. Comments are not strings, so they are left out. */
+/**
+ * Every string in a source file that has at least {@link RUN_LENGTH} words or holds a quoted example. Comments are not
+ * strings, so they are left out.
+ */
 export function promptTexts(file: string, source: string): PromptText[] {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   const found: PromptText[] = [];
   const visit = (node: ts.Node): void => {
     if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) {
-      if (wordsOf(node.text).length >= RUN_LENGTH) {
+      if (wordsOf(node.text).length >= RUN_LENGTH || quotedExamples(node.text).length > 0) {
         const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
         found.push({ file, line, text: node.text });
       }
