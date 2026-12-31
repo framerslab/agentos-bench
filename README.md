@@ -223,6 +223,31 @@ pnpm bench persona run --pack ./my-persona-pack --arm P4-premise-guard \
 
 For `--driver gmi`, `--driver agent`, `--driver souled`, blind `persona emit / judge / report` gates, per-case evidence delivery metrics, Git LFS partial run fetches, and full CLI flag tables, read [**`docs/DRIVER_REFERENCE.md`**](docs/DRIVER_REFERENCE.md) and [**`results/2026-12/README.md`**](results/2026-12/README.md#7-reproduction-cli-commands).
 
+### 4. Run Local-ONNX Sharded `LongMemEval` & `GMI vs. agent()` Live Suites
+
+Both suites run on `OPENAI_API_KEY` alone using `$0` local `ms-marco-MiniLM-L6-v2` ONNX cross-encoder reranking (no `COHERE_API_KEY` required) and support manual GitHub Actions dispatch via [`.github/workflows/longmemeval-option-b.yml`](.github/workflows/longmemeval-option-b.yml) and [`.github/workflows/gmi-vs-agent-eval.yml`](.github/workflows/gmi-vs-agent-eval.yml):
+
+```bash
+export OPENAI_API_KEY=sk-...
+
+# Sharded LongMemEval-S or LongMemEval-M slice with local ONNX cross-encoder reranking
+pnpm bench run longmemeval-s \
+  --reader gpt-6.2-sol \
+  --memory full-cognitive --replay ingest \
+  --hybrid-retrieval --rerank local \
+  --embedder-model openai:text-embedding-3-small \
+  --judge-model gpt-4o-2024-08-06 \
+  --shard 1/10 --spend-stop 2.0 --output results/shards/shard-001.json
+
+# Four-arm multi-session GMI vs. agent() evaluation (12 public 3-session scenarios = 120 turns/arm)
+(cd vendors/agentos && npm install)
+node vendors/run-gmi-vs-agent-eval.mjs \
+  --model gpt-4o-mini-2024-07-18 \
+  --embedder text-embedding-3-small \
+  --primary-judge gpt-6.2-sol --secondary-judge gpt-4o-2024-08-06 \
+  --rerank local --max-usd 5.0 --output results/2026-12/gmi-vs-agent-eval.json
+```
+
 ---
 
 ## Repository Layout

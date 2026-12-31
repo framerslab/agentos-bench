@@ -256,7 +256,7 @@ export interface RunConfig {
    * omitted.
    */
   rerank?: {
-    provider: 'cohere';
+    provider: 'cohere' | 'local';
     model?: string;
     apiKey?: string;
     /**
@@ -1010,6 +1010,40 @@ export interface RunConfig {
    * `--typed-network <variant>`.
    */
   typedNetwork?: 'minimal' | 'full' | 'production';
+
+  /**
+   * Optional 0-based case offset applied before `sampleN` and `shard`.
+   */
+  offset?: number;
+
+  /**
+   * Optional 1-based contiguous shard selector (`1 <= index <= total`)
+   * for parallel matrix execution in CI.
+   */
+  shard?: {
+    index: number;
+    total: number;
+  };
+
+  /**
+   * Optional explicit +/-1 neighbor turn expansion control (`0` = disabled,
+   * `1` = window 1). When omitted, auto-activates when `@framers/agentos`
+   * exports `expandNeighborTraces` (0.27.3+ / 0.28.0+).
+   */
+  neighborWindow?: 0 | 1;
+
+  /**
+   * Optional explicit relative-date temporal header expansion at ingest.
+   * When omitted, auto-activates when `@framers/agentos` exports
+   * `resolveRelativeDates` (0.27.3+ / 0.28.0+).
+   */
+  temporalHeaders?: boolean;
+
+  /**
+   * Optional explicit JSON path where the completed `BenchResult` is
+   * written in addition to `ResultStore` (used by sharded CI matrix jobs).
+   */
+  outputPath?: string;
 }
 
 /**
@@ -1122,6 +1156,11 @@ export const OPTIONAL_RUN_CONFIG_KEYS = [
   'storeRecallLimit',
   'storeRecallMode',
   'agentMemoryBudget',
+  'offset',
+  'shard',
+  'neighborWindow',
+  'temporalHeaders',
+  'outputPath',
 ] as const;
 /**
  * Compile-time guard: ensure every entry in {@link OPTIONAL_RUN_CONFIG_KEYS}

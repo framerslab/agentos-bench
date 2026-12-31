@@ -106,6 +106,7 @@ export type RawLongMemEvalCase = z.infer<typeof RawCaseSchema>;
 export async function loadLongMemEvalDataset(
   dataDir: string,
   variant: LongMemEvalVariant,
+  options?: { filterIds?: ReadonlySet<string> },
 ): Promise<BenchCase[]> {
   const filename = VARIANT_FILENAMES[variant];
   const filePath = path.join(dataDir, 'longmemeval', filename);
@@ -128,7 +129,7 @@ export async function loadLongMemEvalDataset(
   }
 
   if (stat.size > STREAMING_THRESHOLD_BYTES) {
-    return loadLongMemEvalStreaming(filePath, variant);
+    return loadLongMemEvalStreaming(filePath, variant, options?.filterIds);
   }
 
   const raw: string = await fs.readFile(filePath, 'utf8');
@@ -153,6 +154,7 @@ export async function loadLongMemEvalDataset(
 async function loadLongMemEvalStreaming(
   filePath: string,
   variant: LongMemEvalVariant,
+  filterIds?: ReadonlySet<string>,
 ): Promise<BenchCase[]> {
   const cases: BenchCase[] = [];
   let idx = 0;
@@ -167,9 +169,19 @@ async function loadLongMemEvalStreaming(
 
     pipeline.on('data', ({ value }: { value: unknown }) => {
       try {
-        const c = RawCaseSchema.parse(value);
-        cases.push(convertCase(c, idx, variant));
+        const curIdx = idx;
         idx += 1;
+        if (filterIds) {
+          const rawQid = (value as { question_id?: unknown } | null)?.question_id;
+          if (typeof rawQid === 'string' && !filterIds.has(rawQid)) {
+            return;
+          }
+        }
+        const c = RawCaseSchema.parse(value);
+        if (filterIds && !filterIds.has(c.question_id)) {
+          return;
+        }
+        cases.push(convertCase(c, curIdx, variant));
       } catch (err) {
         reject(err instanceof Error ? err : new Error(String(err)));
       }

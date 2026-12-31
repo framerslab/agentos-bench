@@ -97,21 +97,28 @@ export interface CreateCognitiveManagerOptions {
     | 'emotionRegulation';
 
   /**
-   * Optional Cohere reranker configuration. When set, the resulting
-   * {@link CognitiveMemoryManager} gets a {@link RerankerService}
-   * wired with a single {@link CohereReranker} provider. The manager
-   * then blends 0.7 cognitive + 0.3 neural scores on every retrieve.
+   * Optional neural reranker configuration (`'cohere'` remote API or
+   * `'$0'` `'local'` pooled MiniLM-L6 ONNX cross-encoder).
    *
    * Leave undefined to disable neural reranking (bench default).
    */
-  reranker?: {
-    /** Provider — currently only 'cohere' is wired in the bench. */
-    provider: 'cohere';
-    /** Cohere API key. Typically `process.env.COHERE_API_KEY`. */
-    apiKey: string;
-    /** Cohere rerank model ID. Default: `'rerank-v3.5'`. */
-    model?: CohereRerankerModel;
-  };
+  reranker?:
+    | {
+        /** Remote Cohere rerank API. */
+        provider: 'cohere';
+        /** Cohere API key. Typically `process.env.COHERE_API_KEY`. */
+        apiKey: string;
+        /** Cohere rerank model ID. Default: `'rerank-v3.5'`. */
+        model?: CohereRerankerModel;
+      }
+    | {
+        /** In-process / worker-pooled local MiniLM-L6 ONNX cross-encoder ($0 API cost). */
+        provider: 'local';
+        /** Hugging Face model ID. Default: `'cross-encoder/ms-marco-MiniLM-L-6-v2'`. */
+        model?: string;
+        /** When true, skip constructing legacy RerankerService because HybridRetriever.createTiered owns RecallReranker. */
+        managedByTieredHybrid?: boolean;
+      };
 
   /**
    * Optional LLM invoker (Step 4). When set, triggers auto-construction
@@ -244,6 +251,166 @@ export interface BenchCognitiveHandle {
   typedNetworkVariant?: 'minimal' | 'full' | 'production';
 }
 
+export const DEFAULT_LOCAL_CROSS_ENCODER_MODEL = 'cross-encoder/ms-marco-MiniLM-L-6-v2';
+
+const sharedLocalRerankerServices = new Map<string, Promise<RerankerService>>();
+const sharedRecallRerankers = new Map<string, Promise<unknown>>();
+
+/**
+ * Lazily construct a process-shared `RerankerService` backed by
+ * `LocalCrossEncoderReranker` (works on `@framers/agentos@0.21.9+` with zero API keys).
+ */
+export async function getOrCreateSharedLocalRerankerService(
+  modelId: string = DEFAULT_LOCAL_CROSS_ENCODER_MODEL,
+): Promise<RerankerService> {
+  const existing = sharedLocalRerankerServices.get(modelId);
+  if (existing) return existing;
+
+  const pending = (async () => {
+    const rerankMod = (await import(
+      '@framers/agentos/cognition/rag/reranking'
+    )) as unknown as Record<string, unknown>;
+    const LocalCtor = rerankMod.LocalCrossEncoderReranker as
+      | (new (cfg: { providerId: string; defaultModelId: string }) => unknown)
+      | undefined;
+    if (typeof LocalCtor !== 'function') {
+      throw new Error(
+        'Installed @framers/agentos does not export LocalCrossEncoderReranker from @framers/agentos/cognition/rag/reranking',
+      );
+    }
+    const svc = new RerankerService({
+      config: {
+        providers: [
+          {
+            providerId: 'local',
+            defaultModelId: modelId,
+          },
+        ],
+        defaultProviderId: 'local',
+      },
+    });
+    const providerInstance = new LocalCtor({
+      providerId: 'local',
+      defaultModelId: modelId,
+    });
+    svc.registerProvider(
+      providerInstance as unknown as Parameters<RerankerService['registerProvider']>[0],
+    );
+    return svc;
+  })();
+
+  pending.catch(() => {
+    if (sharedLocalRerankerServices.get(modelId) === pending) {
+      sharedLocalRerankerServices.delete(modelId);
+    }
+  });
+  sharedLocalRerankerServices.set(modelId, pending);
+  return pending;
+}
+
+/**
+ * Lazily construct a process-shared worker-pooled `RecallReranker` when
+ * `@framers/agentos >= 0.27.1` / `0.28.0` is installed; returns `null` on `0.21.9`
+ * so callers fall back cleanly to `getOrCreateSharedLocalRerankerService`.
+ */
+export async function getOrCreateSharedRecallReranker(options?: {
+  model?: string;
+  maxCandidates?: number;
+  timeoutMs?: number;
+  concurrency?: number;
+  memModuleOverride?: Record<string, unknown>;
+}): Promise<{
+  reranker: unknown;
+  workerPoolSize: number;
+  intraOpNumThreads: number;
+} | null> {
+  const memMod =
+    options?.memModuleOverride ??
+    ((await import('@framers/agentos/memory')) as unknown as Record<string, unknown>);
+  const RecallRerankerCtor = memMod.RecallReranker as
+    | (new (setting: Record<string, unknown>) => {
+        start?: () => void;
+        ready?: () => Promise<void>;
+        close?: () => Promise<void>;
+      })
+    | undefined;
+  const baseSetting = memMod.DEFAULT_LOCAL_RERANK_SETTING as
+    | Record<string, unknown>
+    | undefined;
+  if (typeof RecallRerankerCtor !== 'function' || !baseSetting) {
+    return null;
+  }
+
+  // Activate 2x1 ONNX worker pool automatically when 0.28.0+ symbols are present.
+  const supports028Pool =
+    typeof memMod.expandNeighborTraces === 'function' ||
+    typeof memMod.resolveRelativeDates === 'function';
+  const workerPoolSize = supports028Pool ? 2 : 1;
+  const intraOpNumThreads = 1;
+  const maxCandidates = options?.maxCandidates ?? 30;
+  const timeoutMs = options?.timeoutMs ?? 20_000;
+  const requestedModel =
+    typeof options?.model === 'string' && options.model.trim().length > 0
+      ? options.model.trim()
+      : undefined;
+  const defaultBaseModel = String(baseSetting.model ?? 'local');
+  const effectiveModel = requestedModel ?? defaultBaseModel;
+  const cacheKey = options?.memModuleOverride
+    ? ''
+    : `${effectiveModel}:pool${workerPoolSize}:mc${maxCandidates}`;
+
+  if (cacheKey && sharedRecallRerankers.has(cacheKey)) {
+    const cached = await sharedRecallRerankers.get(cacheKey)!;
+    return { reranker: cached, workerPoolSize, intraOpNumThreads };
+  }
+
+  const buildPromise = (async () => {
+    const setting: Record<string, unknown> = {
+      ...baseSetting,
+      ...(requestedModel && requestedModel !== defaultBaseModel
+        ? { model: requestedModel, revision: undefined }
+        : {}),
+      maxCandidates,
+      timeoutMs,
+      maxQueuedPasses: Math.max(8, (options?.concurrency ?? 4) * 2, workerPoolSize * 2),
+      ...(supports028Pool ? { workerPoolSize, intraOpNumThreads } : {}),
+    };
+    const instance = new RecallRerankerCtor(setting);
+    instance.start?.();
+    if (typeof instance.ready === 'function') {
+      await instance.ready();
+    }
+    return instance;
+  })();
+
+  if (cacheKey) {
+    buildPromise.catch(() => {
+      if (sharedRecallRerankers.get(cacheKey) === buildPromise) {
+        sharedRecallRerankers.delete(cacheKey);
+      }
+    });
+    sharedRecallRerankers.set(cacheKey, buildPromise);
+  }
+
+  const reranker = await buildPromise;
+  return { reranker, workerPoolSize, intraOpNumThreads };
+}
+
+/**
+ * Dispose any process-shared local rerankers (useful in tests or CLI shutdown).
+ */
+export async function disposeSharedLocalRerankers(): Promise<void> {
+  const entries = [...sharedRecallRerankers.values()];
+  sharedRecallRerankers.clear();
+  sharedLocalRerankerServices.clear();
+  await Promise.all(
+    entries.map(async (p) => {
+      const r = (await p.catch(() => null)) as { close?: () => Promise<void> } | null;
+      await r?.close?.().catch(() => undefined);
+    }),
+  );
+}
+
 /**
  * Construct a {@link CognitiveMemoryManager} with real SQLite storage,
  * an in-memory vector store, and a char-hash (or injected) embedder.
@@ -256,18 +423,26 @@ export async function createCognitiveManager(
   const knowledgeGraph = new SqlKnowledgeGraph(brain);
   await knowledgeGraph.initialize();
 
+  const embeddingManager = opts.embedder ?? new CharHashEmbedder();
+  const resolvedDimRaw = await Promise.resolve(
+    embeddingManager.getEmbeddingDimension?.(),
+  ).catch(() => undefined);
+  const defaultEmbeddingDimension =
+    typeof resolvedDimRaw === 'number' && Number.isInteger(resolvedDimRaw) && resolvedDimRaw > 0
+      ? resolvedDimRaw
+      : CHAR_HASH_DIM;
+
   const vectorStore = new InMemoryVectorStore();
   await vectorStore.initialize({
     id: 'bench-vector',
     type: 'in_memory',
-    defaultEmbeddingDimension: CHAR_HASH_DIM,
+    defaultEmbeddingDimension,
     similarityMetric: 'cosine',
   } as import('@framers/agentos/core/vector-store/IVectorStore').VectorStoreProviderConfig);
 
   const workingMemory = new MinimalWorkingMemoryBacking();
   await workingMemory.initialize(opts.agentId ?? 'bench-agent');
 
-  const embeddingManager = opts.embedder ?? new CharHashEmbedder();
   const mood = opts.mood ?? NEUTRAL_MOOD;
 
   const cognitiveMechanisms = opts.disableMechanism
@@ -275,14 +450,9 @@ export async function createCognitiveManager(
         import('@framers/agentos').CognitiveMemoryConfig['cognitiveMechanisms'])
     : undefined;
 
-  // Wire an optional neural reranker. CognitiveMemoryManager already
-  // knows how to blend Cohere / local cross-encoder scores with the
-  // cognitive composite (0.7 cog + 0.3 neural); we just hand it a
-  // service instance with one Cohere provider registered. Declining
-  // gracefully when apiKey is missing keeps bench runs from crashing
-  // on the common "no COHERE_API_KEY set" path.
+  // Wire an optional neural reranker ('cohere' or '$0' 'local' cross-encoder).
   let rerankerService: RerankerService | undefined;
-  if (opts.reranker && opts.reranker.apiKey) {
+  if (opts.reranker?.provider === 'cohere' && opts.reranker.apiKey) {
     rerankerService = new RerankerService({
       config: {
         providers: [
@@ -301,6 +471,10 @@ export async function createCognitiveManager(
         apiKey: opts.reranker.apiKey,
         defaultModelId: opts.reranker.model ?? 'rerank-v3.5',
       }),
+    );
+  } else if (opts.reranker?.provider === 'local' && !opts.reranker.managedByTieredHybrid) {
+    rerankerService = await getOrCreateSharedLocalRerankerService(
+      opts.reranker.model ?? DEFAULT_LOCAL_CROSS_ENCODER_MODEL,
     );
   }
 

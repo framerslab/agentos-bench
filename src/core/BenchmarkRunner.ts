@@ -264,7 +264,67 @@ export function resolveRunConfig(cfg: RunConfig): BenchContext['config'] {
     // Stage E: --typed-network variant for the Hindsight 4-network
     // typed observer. Pinned by tests/resolveRunConfigContract.spec.ts.
     typedNetwork: cfg.typedNetwork,
+    offset: cfg.offset,
+    shard: cfg.shard,
+    neighborWindow: cfg.neighborWindow,
+    temporalHeaders: cfg.temporalHeaders,
+    outputPath: cfg.outputPath,
   };
+}
+
+/**
+ * Parse a 1-based `<index>/<total>` shard specification (for example `1/10` or `7/20`).
+ */
+export function parseShardSpec(raw: string): { index: number; total: number } {
+  const trimmed = String(raw ?? '').trim();
+  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(trimmed);
+  if (!match) {
+    throw new Error(`--shard must be '<index>/<total>' using positive integers (e.g. '1/10'), got '${raw}'`);
+  }
+  const index = Number(match[1]);
+  const total = Number(match[2]);
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(total) || index < 1 || total < 1 || index > total || total > 1000) {
+    throw new Error(`--shard requires 1 <= index <= total <= 1000, got '${raw}'`);
+  }
+  return { index, total };
+}
+
+/**
+ * Deterministically slice loaded benchmark cases by `offset`, `sampleN`, and
+ * 1-based contiguous `shard` (`[floor((i-1)*N/total), floor(i*N/total))`),
+ * guaranteeing an exact, order-preserving disjoint partition across `1..total`.
+ */
+export function selectConfiguredCases<T>(
+  allCases: readonly T[],
+  config: Pick<RunConfig, 'offset' | 'sampleN' | 'shard'>,
+): T[] {
+  let working: T[] = [...allCases];
+  if (config.offset !== undefined) {
+    if (!Number.isSafeInteger(config.offset) || config.offset < 0) {
+      throw new Error(`offset must be a non-negative integer, got '${String(config.offset)}'`);
+    }
+    working = working.slice(config.offset);
+  }
+  if (typeof config.sampleN === 'number') {
+    working = working.slice(0, config.sampleN);
+  }
+  if (config.shard !== undefined) {
+    const { index, total } = config.shard;
+    if (
+      !Number.isSafeInteger(index) ||
+      !Number.isSafeInteger(total) ||
+      index < 1 ||
+      total < 1 ||
+      index > total
+    ) {
+      throw new Error(`invalid shard spec: ${JSON.stringify(config.shard)}`);
+    }
+    const n = working.length;
+    const start = Math.floor(((index - 1) * n) / total);
+    const end = Math.floor((index * n) / total);
+    working = working.slice(start, end);
+  }
+  return working;
 }
 
 /**
@@ -1025,6 +1085,17 @@ export function computeCaseRunKeyParts(
     runKeyParts.push(observerModelTag);
     resultKeyParts.push(observerModelTag);
   }
+  if (config.neighborWindow !== undefined) {
+    const nwTag = `neighbor-window:${config.neighborWindow}`;
+    runKeyParts.push(nwTag);
+    resultKeyParts.push(nwTag);
+  }
+  if (config.temporalHeaders !== undefined) {
+    const thTag = `temporal-headers:${config.temporalHeaders ? 'on' : 'off'}`;
+    runKeyParts.push(thTag);
+    resultKeyParts.push(thTag);
+  }
+
   // A LongMemEval case whose id ends in `_abs` is graded with the abstention
   // rubric; it was graded with its type's rubric before the loader read the
   // id. Its result key alone changes, so that grading is not reused; the
@@ -1668,7 +1739,7 @@ export class BenchmarkRunner {
       await benchmark.setup(ctx);
 
       const allCases = await benchmark.loadTestCases(ctx);
-      const cases = typeof config.sampleN === 'number' ? allCases.slice(0, config.sampleN) : allCases;
+      const cases = selectConfiguredCases(allCases, ctx.config);
 
       await this.refuseGmiRun(benchmark, cases, ctx);
       const all = await this.runCases(benchmark, cases, ctx);
@@ -1775,6 +1846,14 @@ export class BenchmarkRunner {
 
       const store = new ResultStore(this.opts.resultsDir);
       await store.save(withProbe, benchmark.family);
+
+      if (ctx.config.outputPath) {
+        const resolvedOut = path.resolve(ctx.config.outputPath);
+        await fs.mkdir(path.dirname(resolvedOut), { recursive: true });
+        const tmpOut = `${resolvedOut}.${process.pid}.tmp`;
+        await fs.writeFile(tmpOut, `${JSON.stringify(withProbe, null, 2)}\n`, 'utf8');
+        await fs.rename(tmpOut, resolvedOut);
+      }
 
       return withProbe;
     } finally {

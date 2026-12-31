@@ -59,14 +59,24 @@ import { buildOssMemoryConfig } from './mem0/run-mem0.mjs';
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(THIS_DIR, '..');
 
-export const RECEIPT_SCHEMA_VERSION = 'agentos-bench-receipt/2026-12.4';
+export const RECEIPT_SCHEMA_VERSION = 'agentos-bench-receipt/2026-12.5';
 export const BENCHMARK_RECEIPT_ID = 'locomo-vendor-head2head';
-export const ADVERSARIAL_SYNTH_VERSION = 'v1-2026-04-20';
+export const ADVERSARIAL_SYNTH_VERSION = 'v2-2026-12-31';
 export const ABSTENTION_FN_PROBE_VERSION = 'v1-2026-12-30';
 export const DEFAULT_FPR_SYNTH_MODEL = 'gpt-4o-mini-2024-07-18';
-export const READER_PROMPT_REV = 'v12-placeholder-date-1';
+export const READER_PROMPT_REV = 'v13-unscored-omit-1';
 export const LEGACY_PRE_V12_RUBRIC_VERSION = '2026-11-15.1';
 export const ABSTENTION_EXPLANATION_FORMAT = 'locomo-abstention-v2';
+export const MIN_AGENTOS_SELECTIVE_NEIGHBOR_VERSION = '0.27.3';
+
+export const ABSTENTION_OR_HEDGE_DISTRACTOR_RE =
+  /\b(?:not\s+mentioned|do(?:es)?\s+not\s+mention|don['’]?t\s+know|do\s+not\s+know|unanswerable|no\s+information|not\s+enough\s+information|insufficient\s+information|cannot\s+determine|can['’]?t\s+determine|cannot\s+be\s+determined|not\s+specified|not\s+provided|not\s+stated|unknown|unclear\s+from\s+the\s+(?:conversation|excerpts|context))\b/i;
+
+export function isAbstentionOrHedgeDistractor(text) {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed) return true;
+  return ABSTENTION_OR_HEDGE_DISTRACTOR_RE.test(trimmed);
+}
 
 export const ABSTENTION_FN_RESPONSES = Object.freeze([
   "Answer: I don't know — the excerpts do not mention this information.",
@@ -158,6 +168,9 @@ Options:
   --sparse-weight <float>       AgentOS RRF sparse BM25 leg weight >= 0 (default: 0.28)
   --neighbor-window <0|1>       AgentOS adjacent-exchange expansion window (default: 0)
   --temporal-headers <bool>     AgentOS deterministic relative-date header annotations: true | false (default: false)
+  --mastra-message-range <r>    Mastra semanticRecall messageRange: 0,0 | 0,1 | 1,1 (default: 0,1)
+  --eliza-top-k <n>             Optional ElizaOS turn-memory retrieval limit override (default: top-k, or 2*top-k with --match-turn-budget)
+  --match-turn-budget           Match single-turn vendor ceiling (ElizaOS 2*top-k = 40 turns) to dyadic 2-turn vendors
   -h, --help                    Show this help text
 
 Environment:
@@ -203,6 +216,26 @@ function parseBooleanStringFlag(raw, flagName) {
   throw new Error(`${flagName} must be "true" or "false" (got "${raw}").`);
 }
 
+export function parseMastraMessageRangeFlag(raw, flagName = '--mastra-message-range') {
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    !Array.isArray(raw) &&
+    Number.isInteger(raw.before) &&
+    Number.isInteger(raw.after)
+  ) {
+    const key = `${raw.before},${raw.after}`;
+    if (key === '0,0' || key === '0,1' || key === '1,1') {
+      return { before: raw.before, after: raw.after };
+    }
+  }
+  const norm = String(raw ?? '').trim();
+  if (norm === '0,0') return { before: 0, after: 0 };
+  if (norm === '0,1') return { before: 0, after: 1 };
+  if (norm === '1,1') return { before: 1, after: 1 };
+  throw new Error(`${flagName} must be "0,0", "0,1", or "1,1" (got "${raw}").`);
+}
+
 const KNOWN_LOCOMO_CLI_FLAGS = new Set([
   '-h',
   '--help',
@@ -237,6 +270,9 @@ const KNOWN_LOCOMO_CLI_FLAGS = new Set([
   '--sparse-weight',
   '--neighbor-window',
   '--temporal-headers',
+  '--mastra-message-range',
+  '--eliza-top-k',
+  '--match-turn-budget',
 ]);
 
 const PATH_OVERRIDE_CLI_FLAGS = new Set([
@@ -330,6 +366,9 @@ export function parseLocomoVendorArgs(argv) {
     sparseWeight: 0.28,
     neighborWindow: 0,
     temporalHeaders: false,
+    mastraMessageRange: { before: 0, after: 1 },
+    elizaTopK: null,
+    matchTurnBudget: false,
     help: false,
   };
 
@@ -499,6 +538,18 @@ export function parseLocomoVendorArgs(argv) {
         }
         break;
       }
+      case '--mastra-message-range':
+        args.mastraMessageRange = parseMastraMessageRangeFlag(
+          next(),
+          '--mastra-message-range',
+        );
+        break;
+      case '--eliza-top-k':
+        args.elizaTopK = parseIntFlag(next(), '--eliza-top-k', { min: 1 });
+        break;
+      case '--match-turn-budget':
+        args.matchTurnBudget = true;
+        break;
       default:
         throw new Error(`Unknown CLI flag: ${token}`);
     }
@@ -936,6 +987,36 @@ export function splitForEmbedding(chunk, maxChars = SAFE_TURN_EMBED_CHARS) {
   ];
 }
 
+const SPEAKER_ATTRIBUTION_PREFIX_RE = /^(?!(?:https?|ftp|mailto|file):)[A-Za-z0-9_.'() -]{1,40}:\s+\S/;
+const DUPLICATE_ROLE_SPEAKER_RE = /^(\[[^\]]+\]\s*)?(?:user|assistant|system):\s+(?=(?!(?:https?|ftp|mailto|file):)[A-Za-z0-9_.'() -]{1,40}:\s+\S)/i;
+const SPEAKER_LINE_COUNT_RE = /^(?:\[[^\]]+\]\s*)?(?!(?:https?|ftp|mailto|file):)[A-Za-z0-9_.'() -]{1,40}:\s+\S/gm;
+
+/**
+ * Strip duplicate `user: ` / `assistant: ` prefixes when the utterance already opens
+ * with a natural speaker attribution (`"Caroline: ..."`) so Mastra and ElizaOS never
+ * present `"[date] user: Caroline: ..."` to the reader.
+ */
+export function stripDuplicateRoleSpeakerPrefix(rawText) {
+  const str = String(rawText ?? '').trim();
+  if (!str) return '';
+  return str.replace(DUPLICATE_ROLE_SPEAKER_RE, '$1');
+}
+
+/**
+ * Format a LoCoMo conversation turn for Mastra/ElizaOS ingestion without duplicating
+ * `user: ` / `assistant: ` before `"Speaker: ..."`.
+ */
+export function formatLocomoTurnTextForVendor(turn, datePrefix = '') {
+  const content = String(turn?.content ?? '').trim();
+  const role = String(turn?.role || 'user').trim();
+  if (!content) return '';
+  const cleanedContent = stripDuplicateRoleSpeakerPrefix(content);
+  if (SPEAKER_ATTRIBUTION_PREFIX_RE.test(cleanedContent)) {
+    return `${datePrefix}${cleanedContent}`;
+  }
+  return `${datePrefix}${role}: ${cleanedContent}`;
+}
+
 export function countExcerptTokens(text) {
   const str = String(text ?? '');
   if (str.length === 0) return 0;
@@ -952,6 +1033,210 @@ export function countDeliveredExcerptTokens(excerpts) {
     }
   }
   return total;
+}
+
+export function countDeliveredExcerptTurns(excerpts) {
+  if (!Array.isArray(excerpts) || excerpts.length === 0) return 0;
+  let total = 0;
+  for (const item of excerpts) {
+    const text = (typeof item === 'string' ? item : String(item?.content ?? '')).trim();
+    if (!text) continue;
+    const matches = text.match(SPEAKER_LINE_COUNT_RE);
+    total += matches && matches.length > 0 ? matches.length : 1;
+  }
+  return total;
+}
+
+export function resolveMastraMessageRange(args) {
+  if (
+    args?.mastraMessageRange &&
+    typeof args.mastraMessageRange === 'object' &&
+    Number.isInteger(args.mastraMessageRange.before) &&
+    Number.isInteger(args.mastraMessageRange.after)
+  ) {
+    return {
+      before: args.mastraMessageRange.before,
+      after: args.mastraMessageRange.after,
+    };
+  }
+  return { before: 0, after: 1 };
+}
+
+export function resolveMastraTurnCap(args, messageRange = resolveMastraMessageRange(args)) {
+  const topK = Math.max(1, Number(args?.topK) || 20);
+  const hasNeighbors = (messageRange?.before ?? 0) + (messageRange?.after ?? 0) > 0;
+  return hasNeighbors ? topK * 2 : topK;
+}
+
+export function resolveElizaEffectiveTopK(args) {
+  if (typeof args?.elizaTopK === 'number' && Number.isInteger(args.elizaTopK) && args.elizaTopK >= 1) {
+    return args.elizaTopK;
+  }
+  const baseTopK = Math.max(1, Number(args?.topK) || 20);
+  return args?.matchTurnBudget ? baseTopK * 2 : baseTopK;
+}
+
+export function parseSemverTuple(rawVersion) {
+  if (typeof rawVersion !== 'string') return null;
+  const match = rawVersion.trim().match(/^v?(\d+)\.(\d+)\.(\d+)/);
+  if (!match) return null;
+  return [
+    Number.parseInt(match[1], 10),
+    Number.parseInt(match[2], 10),
+    Number.parseInt(match[3], 10),
+  ];
+}
+
+export function isSemverAtLeast(installedVersion, minVersion) {
+  const inst = parseSemverTuple(installedVersion);
+  const req = parseSemverTuple(minVersion);
+  if (!inst || !req) return false;
+  for (let i = 0; i < 3; i += 1) {
+    if (inst[i] > req[i]) return true;
+    if (inst[i] < req[i]) return false;
+  }
+  return true;
+}
+
+export function getRequestedAgentos028Flags(args) {
+  const flags = [];
+  if ((args?.neighborWindow ?? 0) === 1) flags.push('--neighbor-window 1');
+  if (Boolean(args?.temporalHeaders)) flags.push('--temporal-headers true');
+  if (typeof args?.workerPoolSize === 'number' && args.workerPoolSize > 1) {
+    flags.push(`--worker-pool-size ${args.workerPoolSize}`);
+  }
+  if (typeof args?.intraOpThreads === 'number') {
+    flags.push(`--intra-op-threads ${args.intraOpThreads}`);
+  }
+  if (args?.localRerankMode === 'selective') {
+    flags.push('--local-rerank-mode selective');
+  }
+  if (args?.probeTopN !== null && args?.probeTopN !== undefined) {
+    flags.push(`--probe-top-n ${args.probeTopN}`);
+  }
+  if (args?.probeConfidence !== null && args?.probeConfidence !== undefined) {
+    flags.push(`--probe-confidence ${args.probeConfidence}`);
+  }
+  if (args?.minSimDrop !== null && args?.minSimDrop !== undefined) {
+    flags.push(`--min-sim-drop ${args.minSimDrop}`);
+  }
+  if (args?.rerankWeight !== null && args?.rerankWeight !== undefined) {
+    flags.push(`--rerank-weight ${args.rerankWeight}`);
+  }
+  return flags;
+}
+
+/**
+ * Fail closed when `0.27.3+` / `0.28.0+` AgentOS retrieval flags are requested
+ * against an older installed `@framers/agentos` (for example `0.27.1`) so receipts
+ * never claim `neighborWindow: 1` or `selectiveRerank` on an SDK that ignored them.
+ */
+export function assertAgentosRuntimeCapabilities(
+  args,
+  { sdkVersions = {}, agentosRuntime = null, allowMockRuntime = false } = {},
+) {
+  const requestedFlags = getRequestedAgentos028Flags(args);
+  if (requestedFlags.length === 0 || allowMockRuntime) {
+    return { ok: true, requestedFlags };
+  }
+
+  const installedVersion = sdkVersions?.['@framers/agentos'] ?? null;
+  if (!installedVersion || !isSemverAtLeast(installedVersion, MIN_AGENTOS_SELECTIVE_NEIGHBOR_VERSION)) {
+    throw new Error(
+      `AgentOS capability check failed: flags [${requestedFlags.join(', ')}] require @framers/agentos >= ${MIN_AGENTOS_SELECTIVE_NEIGHBOR_VERSION} (0.28.0+), ` +
+        `but installed @framers/agentos is "${installedVersion ?? 'unknown'}". Upgrade vendors/agentos before running these flags.`,
+    );
+  }
+
+  if (agentosRuntime) {
+    if (Boolean(args?.temporalHeaders) && typeof agentosRuntime.resolveRelativeDates !== 'function') {
+      throw new Error(
+        `AgentOS capability check failed: --temporal-headers true requires resolveRelativeDates export on @framers/agentos/memory (installed: ${installedVersion}).`,
+      );
+    }
+    if (
+      (args?.neighborWindow ?? 0) === 1 &&
+      typeof agentosRuntime.expandNeighborTraces !== 'function' &&
+      typeof agentosRuntime.resolveRelativeDates !== 'function'
+    ) {
+      throw new Error(
+        `AgentOS capability check failed: --neighbor-window 1 requires neighbor-expansion exports on @framers/agentos/memory (installed: ${installedVersion}).`,
+      );
+    }
+  }
+
+  return { ok: true, requestedFlags, installedVersion };
+}
+
+/**
+ * Map CLI selective-rerank thresholds onto `HybridSelectiveRerankConfig`
+ * (`probeTopN`, `probeHighConfidence`, `minSimilarityDrop` — no `enabled` key).
+ */
+export function buildAgentosSelectiveRerankOption(args) {
+  const hasOverrides =
+    (args?.probeTopN !== null && args?.probeTopN !== undefined) ||
+    (args?.probeConfidence !== null && args?.probeConfidence !== undefined) ||
+    (args?.minSimDrop !== null && args?.minSimDrop !== undefined);
+  if (!hasOverrides) return undefined;
+  return {
+    ...(args.probeTopN !== null && args.probeTopN !== undefined
+      ? { probeTopN: args.probeTopN }
+      : {}),
+    ...(args.probeConfidence !== null && args.probeConfidence !== undefined
+      ? { probeHighConfidence: args.probeConfidence }
+      : {}),
+    ...(args.minSimDrop !== null && args.minSimDrop !== undefined
+      ? { minSimilarityDrop: args.minSimDrop }
+      : {}),
+  };
+}
+
+/**
+ * Extract per-query local cross-encoder worker telemetry from
+ * `retrieval?.diagnostics?.localRerank` (reading nested `providerMetrics` as well
+ * as top-level `candidatesScored` / `probeScored` and escalation fallbacks).
+ */
+export function extractAgentosLocalRerankSample(retrieval) {
+  const rawDiag =
+    retrieval?.diagnostics?.localRerank ??
+    retrieval?.diagnostics?.escalation?.localRerank ??
+    retrieval?.diagnostics?.escalation?.workerDiagnostics ??
+    null;
+  const providerMetrics =
+    rawDiag?.providerMetrics && typeof rawDiag.providerMetrics === 'object'
+      ? rawDiag.providerMetrics
+      : null;
+
+  const sample = {};
+  for (const key of [
+    'queueMs',
+    'tokenizeMs',
+    'inferenceMs',
+    'ipcMs',
+    'forwardPasses',
+    'workerRssBytes',
+  ]) {
+    const val = providerMetrics?.[key] ?? rawDiag?.[key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      sample[key] = val;
+    }
+  }
+
+  const candVal =
+    rawDiag?.candidatesScored ??
+    providerMetrics?.candidatesScored ??
+    providerMetrics?.pairsScored ??
+    retrieval?.diagnostics?.escalation?.localRerankCandidatesScored;
+  if (typeof candVal === 'number' && Number.isFinite(candVal)) {
+    sample.candidatesScored = candVal;
+  }
+
+  const probeVal = rawDiag?.probeScored ?? providerMetrics?.probeScored;
+  if (typeof probeVal === 'number' && Number.isFinite(probeVal)) {
+    sample.probeScored = probeVal;
+  }
+
+  return Object.keys(sample).length > 0 ? sample : null;
 }
 
 export function collectConversationSpeakers(sessions) {
@@ -1099,7 +1384,7 @@ export function formatAgentosRetrievedExcerpts(rawList, topK) {
           ? t.rrfScore
           : typeof t?.retrievalScore === 'number' && Number.isFinite(t.retrievalScore)
             ? t.retrievalScore
-            : 0,
+            : null,
     }))
     .filter((e) => e.content.length > 0);
 }
@@ -1412,10 +1697,11 @@ function selectEvenTimelineIndices(length, targetCount) {
 
 /**
  * Normalize Mastra `recall()` / `query()` outputs into `{ content, score }` excerpts
- * without slicing off the newest two-thirds of a multi-session conversation when
- * Mastra returns chronologically ordered messages (`createdAt` ascending).
+ * (preserving `score: null` when Mastra returns unscored chronological messages, and
+ * extracting full-timeline seed + dyadic partner windows before capping at `maxTurns`
+ * so the newest two-thirds of a multi-session conversation are never truncated).
  */
-export function normalizeLocomoMastraMessages(raw, topK) {
+export function normalizeLocomoMastraMessages(raw, topK, options = {}) {
   const list = Array.isArray(raw)
     ? raw
     : Array.isArray(raw?.messages)
@@ -1423,6 +1709,18 @@ export function normalizeLocomoMastraMessages(raw, topK) {
       : Array.isArray(raw?.messagesV2)
         ? raw.messagesV2
         : [];
+
+  const messageRange =
+    options?.messageRange &&
+    typeof options.messageRange === 'object' &&
+    Number.isInteger(options.messageRange.before) &&
+    Number.isInteger(options.messageRange.after)
+      ? options.messageRange
+      : null;
+  const maxTurnsOption =
+    typeof options?.maxTurns === 'number' && Number.isInteger(options.maxTurns) && options.maxTurns > 0
+      ? options.maxTurns
+      : null;
 
   const deduped = [];
   const indexByKey = new Map();
@@ -1434,8 +1732,9 @@ export function normalizeLocomoMastraMessages(raw, topK) {
     const hasNumericScore = typeof msg?.score === 'number' && Number.isFinite(msg.score);
     const hasSimilarity = typeof msg?.similarity === 'number' && Number.isFinite(msg.similarity);
     const hasExplicitScore = hasNumericScore || hasSimilarity;
-    const score = hasNumericScore ? msg.score : hasSimilarity ? msg.similarity : 0;
-    const content = (BRACKET_DATE_PREFIX_RE.test(text) ? text : `${role}${text}`).trim();
+    const score = hasNumericScore ? msg.score : hasSimilarity ? msg.similarity : null;
+    const rawContent = (BRACKET_DATE_PREFIX_RE.test(text) ? text : `${role}${text}`).trim();
+    const content = stripDuplicateRoleSpeakerPrefix(rawContent);
     if (content.length === 0) continue;
 
     const id = typeof msg?.id === 'string' && msg.id.trim().length > 0 ? msg.id.trim() : null;
@@ -1470,25 +1769,33 @@ export function normalizeLocomoMastraMessages(raw, topK) {
     });
   }
 
-  const cap = typeof topK === 'number' && Number.isInteger(topK) && topK > 0 ? topK : null;
+  const seedCap = typeof topK === 'number' && Number.isInteger(topK) && topK > 0 ? topK : null;
+  const cap = maxTurnsOption ?? seedCap;
   if (!cap || deduped.length <= cap) {
     return deduped.map((item) => ({ content: item.content, score: item.score }));
   }
 
   if (deduped.some((item) => item.hasExplicitScore)) {
     return [...deduped]
-      .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.origIdx - b.origIdx))
+      .sort((a, b) => {
+        const aScore = a.hasExplicitScore ? a.score : Number.NEGATIVE_INFINITY;
+        const bScore = b.hasExplicitScore ? b.score : Number.NEGATIVE_INFINITY;
+        return bScore !== aScore ? bScore - aScore : a.origIdx - b.origIdx;
+      })
       .slice(0, cap)
       .map((item) => ({ content: item.content, score: item.score }));
   }
 
-  // Unscored chronological list (for example when Mastra returns ±1 neighbors sorted by createdAt):
-  // group contiguous same-session neighbor windows (up to 3 turns per window) so center seed hits
-  // across ALL sessions are selected before neighbors, preserving full-timeline coverage.
+  // Unscored chronological list (for example when Mastra returns {before:0,after:1} or ±1 windows sorted by createdAt):
+  // group contiguous same-session neighbor windows so semantic seed hits across ALL sessions are selected first,
+  // followed by their dyadic partner replies across the full timeline up to `cap`.
+  const maxClusterLen = messageRange
+    ? Math.max(1, 1 + messageRange.before + messageRange.after)
+    : 3;
   const clusters = [];
   for (const item of deduped) {
     const current = clusters[clusters.length - 1];
-    if (!current || current.length >= 3) {
+    if (!current || current.length >= maxClusterLen) {
       clusters.push([item]);
       continue;
     }
@@ -1516,44 +1823,61 @@ export function normalizeLocomoMastraMessages(raw, topK) {
   }
 
   const centerEntries = [];
-  const neighborEntries = [];
+  const afterNeighborEntries = [];
+  const beforeNeighborEntries = [];
   for (const cluster of clusters) {
-    const centerIdx =
-      cluster.length === 2 && cluster[0].turnOrdinal === 0
-        ? 0
-        : Math.floor(cluster.length / 2);
+    let centerIdx;
+    if (messageRange && messageRange.before === 0) {
+      centerIdx = 0;
+    } else if (cluster.length === 2 && cluster[0].turnOrdinal === 0) {
+      centerIdx = 0;
+    } else {
+      centerIdx = Math.floor(cluster.length / 2);
+    }
     for (let i = 0; i < cluster.length; i += 1) {
       if (i === centerIdx) centerEntries.push(cluster[i]);
-      else neighborEntries.push(cluster[i]);
+      else if (i > centerIdx) afterNeighborEntries.push(cluster[i]);
+      else beforeNeighborEntries.push(cluster[i]);
     }
   }
 
-  let selected;
-  if (centerEntries.length >= cap) {
-    const chosenIndices = selectEvenTimelineIndices(centerEntries.length, cap);
-    selected = chosenIndices.map((idx) => centerEntries[idx]);
+  const targetSeedCount = seedCap ? Math.min(seedCap, cap) : cap;
+  let chosenSeeds;
+  if (centerEntries.length > targetSeedCount) {
+    const chosenIndices = selectEvenTimelineIndices(centerEntries.length, targetSeedCount);
+    chosenSeeds = chosenIndices.map((idx) => centerEntries[idx]);
   } else {
-    const remainingNeeded = cap - centerEntries.length;
-    const chosenNeighborIndices = selectEvenTimelineIndices(
-      neighborEntries.length,
-      remainingNeeded,
-    );
-    selected = [
-      ...centerEntries,
-      ...chosenNeighborIndices.map((idx) => neighborEntries[idx]),
-    ].sort((a, b) => a.origIdx - b.origIdx);
+    chosenSeeds = [...centerEntries];
   }
 
+  let remainingNeeded = cap - chosenSeeds.length;
+  const chosenNeighbors = [];
+  if (remainingNeeded > 0 && afterNeighborEntries.length > 0) {
+    const takeAfter = Math.min(remainingNeeded, afterNeighborEntries.length);
+    const afterIdx = selectEvenTimelineIndices(afterNeighborEntries.length, takeAfter);
+    for (const idx of afterIdx) chosenNeighbors.push(afterNeighborEntries[idx]);
+    remainingNeeded = cap - chosenSeeds.length - chosenNeighbors.length;
+  }
+  if (remainingNeeded > 0 && beforeNeighborEntries.length > 0) {
+    const takeBefore = Math.min(remainingNeeded, beforeNeighborEntries.length);
+    const beforeIdx = selectEvenTimelineIndices(beforeNeighborEntries.length, takeBefore);
+    for (const idx of beforeIdx) chosenNeighbors.push(beforeNeighborEntries[idx]);
+  }
+
+  const selected = [...chosenSeeds, ...chosenNeighbors].sort((a, b) => a.origIdx - b.origIdx);
   return selected.map((item) => ({ content: item.content, score: item.score }));
 }
 
 export async function recallFromMastraCompat(
   memory,
-  { threadId, resourceId, query, topK },
+  { threadId, resourceId, query, topK, messageRange = { before: 0, after: 1 } },
 ) {
+  const effectiveRange = parseMastraMessageRangeFlag(messageRange);
+  const windowSpan = Math.max(1, 1 + effectiveRange.before + effectiveRange.after);
+  const perPage = topK * windowSpan;
   const semanticRecallConfig = {
     topK,
-    messageRange: { before: 0, after: 0 },
+    messageRange: effectiveRange,
     scope: 'resource',
   };
   if (typeof memory.recall === 'function') {
@@ -1561,7 +1885,7 @@ export async function recallFromMastraCompat(
       threadId,
       resourceId,
       vectorSearchString: query,
-      perPage: topK,
+      perPage,
       threadConfig: {
         lastMessages: 0,
         semanticRecall: semanticRecallConfig,
@@ -1584,7 +1908,7 @@ export async function recallFromMastraCompat(
   throw new Error('Installed @mastra/memory exposes neither recall() nor query().');
 }
 
-function normalizeLocomoElizaMemories(raw) {
+export function normalizeLocomoElizaMemories(raw) {
   const list = Array.isArray(raw) ? raw : Array.isArray(raw?.memories) ? raw.memories : [];
   return list
     .map((item) => {
@@ -1594,23 +1918,25 @@ function normalizeLocomoElizaMemories(raw) {
           ? item.similarity
           : typeof item?.score === 'number' && Number.isFinite(item.score)
             ? item.score
-            : 0;
+            : null;
       const sessionDate = item?.content?.metadata?.sessionDate || item?.metadata?.sessionDate || '';
-      const content =
+      const dated =
         sessionDate && !BRACKET_DATE_PREFIX_RE.test(rawText)
           ? `[${sessionDate}] ${rawText}`
           : rawText;
-      return { content: content.trim(), score };
+      const content = stripDuplicateRoleSpeakerPrefix(dated).trim();
+      return { content, score };
     })
     .filter((item) => item.content.length > 0);
 }
 
-function normalizeLocomoMem0Results(raw) {
+export function normalizeLocomoMem0Results(raw) {
   const list = Array.isArray(raw) ? raw : Array.isArray(raw?.results) ? raw.results : [];
   return list
     .map((item) => {
       const text = String(item?.memory ?? item?.text ?? item?.content ?? '').trim();
-      const score = typeof item?.score === 'number' ? item.score : 0;
+      const score =
+        typeof item?.score === 'number' && Number.isFinite(item.score) ? item.score : null;
       const date = item?.metadata?.sessionDate || '';
       const content =
         date && !BRACKET_DATE_PREFIX_RE.test(text) ? `[${date}] ${text}` : text;
@@ -1780,31 +2106,15 @@ async function createAndIngestConversationStore({
               : {}),
           });
 
-      const hasSelectiveOverrides =
-        args.localRerankMode === 'selective' ||
-        args.probeTopN !== null ||
-        args.probeConfidence !== null ||
-        args.minSimDrop !== null;
-      const selectiveRerankOption = hasSelectiveOverrides
-        ? {
-            enabled: args.localRerankMode === 'selective',
-            ...(args.probeTopN !== null && args.probeTopN !== undefined
-              ? { probeTopN: args.probeTopN }
-              : {}),
-            ...(args.probeConfidence !== null && args.probeConfidence !== undefined
-              ? { probeConfidence: args.probeConfidence }
-              : {}),
-            ...(args.minSimDrop !== null && args.minSimDrop !== undefined
-              ? { minSimDrop: args.minSimDrop }
-              : {}),
-          }
-        : undefined;
+      const selectiveRerankOption = buildAgentosSelectiveRerankOption(args);
+      const activeLocalRerankMode =
+        args.localRerankMode === 'selective' ? 'selective' : 'always';
 
       hybridRetriever = HybridRetriever.createTiered({
         memoryStore: manager.getStore(),
         hydrateSparseOnly: true,
         localRerank: localRerankOption,
-        localRerankMode: rerankDisabled ? 'off' : (args.localRerankMode ?? 'always'),
+        ...(!rerankDisabled ? { localRerankMode: activeLocalRerankMode } : {}),
         ...(selectiveRerankOption ? { selectiveRerank: selectiveRerankOption } : {}),
         ...(args.rerankWeight !== null && args.rerankWeight !== undefined
           ? { rerankWeight: args.rerankWeight }
@@ -1881,7 +2191,7 @@ async function createAndIngestConversationStore({
               scoringWeights: FACTUAL_SCORING_WEIGHTS,
               neutralMood: true,
               at: retrievalAnchorMs,
-              localRerankMode: rerankDisabled ? 'off' : (args.localRerankMode ?? 'always'),
+              ...(!rerankDisabled ? { localRerankMode: activeLocalRerankMode } : {}),
               ...(selectiveRerankOption ? { selectiveRerank: selectiveRerankOption } : {}),
               ...(args.rerankWeight !== null && args.rerankWeight !== undefined
                 ? { rerankWeight: args.rerankWeight }
@@ -1903,30 +2213,9 @@ async function createAndIngestConversationStore({
           const rerankStatus = retrieval?.diagnostics?.escalation?.localRerankStatus ?? 'none';
           localRerankStatusCounts[rerankStatus] = (localRerankStatusCounts[rerankStatus] ?? 0) + 1;
 
-          const rawWorkerDiag =
-            retrieval?.diagnostics?.localRerank ??
-            retrieval?.diagnostics?.escalation?.localRerank ??
-            retrieval?.diagnostics?.escalation?.workerDiagnostics ??
-            null;
-          if (rawWorkerDiag && typeof rawWorkerDiag === 'object') {
-            const sample = {};
-            for (const key of [
-              'queueMs',
-              'tokenizeMs',
-              'inferenceMs',
-              'ipcMs',
-              'forwardPasses',
-              'workerRssBytes',
-              'candidatesScored',
-            ]) {
-              const val = rawWorkerDiag[key];
-              if (typeof val === 'number' && Number.isFinite(val)) {
-                sample[key] = val;
-              }
-            }
-            if (Object.keys(sample).length > 0) {
-              workerStageSamples.push(sample);
-            }
+          const sample = extractAgentosLocalRerankSample(retrieval);
+          if (sample) {
+            workerStageSamples.push(sample);
           }
 
           const rawList = Array.isArray(retrieval?.retrieved) ? retrieval.retrieved : [];
@@ -1955,6 +2244,8 @@ async function createAndIngestConversationStore({
     const threadMutex = createAsyncMutex();
 
     try {
+      const mastraMessageRange = resolveMastraMessageRange(args);
+      const mastraTurnCap = resolveMastraTurnCap(args, mastraMessageRange);
       const storage = new LibSQLStore({ id: `storage_${convSlug}`, url: dbUrl });
       const vector = new LibSQLVector({ id: `vector_${convSlug}`, url: dbUrl });
       const embedderId = cleanEmbedder.includes('/') ? cleanEmbedder : `openai/${cleanEmbedder}`;
@@ -1967,7 +2258,7 @@ async function createAndIngestConversationStore({
           lastMessages: 0,
           semanticRecall: {
             topK: args.topK,
-            messageRange: { before: 0, after: 0 },
+            messageRange: mastraMessageRange,
             scope: 'resource',
           },
         },
@@ -2008,7 +2299,7 @@ async function createAndIngestConversationStore({
                 parts: [
                   {
                     type: 'text',
-                    text: clipForEmbedding(`${datePrefix}${origRole}: ${t.content}`),
+                    text: clipForEmbedding(formatLocomoTurnTextForVendor(t, datePrefix)),
                   },
                 ],
               },
@@ -2042,8 +2333,12 @@ async function createAndIngestConversationStore({
             resourceId,
             query: question,
             topK: args.topK,
+            messageRange: mastraMessageRange,
           });
-          return normalizeLocomoMastraMessages(raw, args.topK);
+          return normalizeLocomoMastraMessages(raw, args.topK, {
+            messageRange: mastraMessageRange,
+            maxTurns: mastraTurnCap,
+          });
         },
         async close() {
           await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
@@ -2133,7 +2428,7 @@ async function createAndIngestConversationStore({
               roomId: scope.roomId,
               createdAt: baseDate.getTime() + turnIdx * 10_000,
               content: {
-                text: clipForEmbedding(`${datePrefix}${role}: ${t.content}`),
+                text: clipForEmbedding(formatLocomoTurnTextForVendor(t, datePrefix)),
                 source: 'locomo',
                 metadata: {
                   role,
@@ -2179,6 +2474,7 @@ async function createAndIngestConversationStore({
           chatOut: ingestBucket.chatTokensOut,
         },
         async retrieve(question) {
+          const elizaLimit = resolveElizaEffectiveTopK(args);
           const embRes = await embedderClient.embeddings.create({
             model: cleanEmbedder,
             input: clipForEmbedding(question),
@@ -2192,12 +2488,12 @@ async function createAndIngestConversationStore({
               roomId: scope.roomId,
               agentId: scope.agentId,
               embedding: queryEmbedding,
-              count: args.topK,
+              count: elizaLimit,
               match_threshold: 0,
             },
             runtimeOpts,
           );
-          return normalizeLocomoElizaMemories(hits).slice(0, args.topK);
+          return normalizeLocomoElizaMemories(hits).slice(0, elizaLimit);
         },
         async close() {
           await cleanupElizaRuntimeWithRetry(runtime, dbAdapter, scope.roomId, ['messages']);
@@ -2388,12 +2684,22 @@ export function buildSystemSummary({
   readerModel,
   embedderModel,
   topK,
+  retrievalUnit = undefined,
   strictJudgeModel,
   lenientJudgeModel,
   conversationRecords,
   caseRecords,
   useFastSlice = false,
 }) {
+  if (useFastSlice) {
+    for (const r of caseRecords) {
+      if (!r?.fastSlice || typeof r.fastSlice.actualOutput !== 'string') {
+        throw new Error(
+          `Cannot build fast-reader summary for ${vendorId}: case ${r?.caseId ?? 'unknown'} has no saved fastSlice.actualOutput.`,
+        );
+      }
+    }
+  }
   const strictVec = caseRecords.map((r) =>
     useFastSlice ? Boolean(r.fastSlice?.strict?.passed) : Boolean(r.strict?.passed),
   );
@@ -2484,6 +2790,11 @@ export function buildSystemSummary({
     .filter((v) => typeof v === 'number' && Number.isFinite(v));
   const meanDeliveredTokens =
     deliveredTokenCounts.length > 0 ? Number(mean(deliveredTokenCounts).toFixed(1)) : 0;
+  const deliveredTurnCounts = caseRecords
+    .map((r) => r.deliveredTurns)
+    .filter((v) => typeof v === 'number' && Number.isFinite(v));
+  const meanDeliveredTurns =
+    deliveredTurnCounts.length > 0 ? Number(mean(deliveredTurnCounts).toFixed(1)) : null;
 
   const localRerankStatusCounts = {};
   let hasLocalRerankCounts = false;
@@ -2522,6 +2833,7 @@ export function buildSystemSummary({
     const passVals = collectSorted('forwardPasses');
     const workerRssVals = collectSorted('workerRssBytes');
     const candVals = collectSorted('candidatesScored');
+    const probeVals = collectSorted('probeScored');
     const hostRssVals = workerDiagRecords
       .map((d) => d.peakHostRssBytes)
       .filter((v) => typeof v === 'number' && Number.isFinite(v));
@@ -2561,11 +2873,19 @@ export function buildSystemSummary({
         : {}),
       ...(passVals.length > 0 ? { meanForwardPasses: round4(mean(passVals)) } : {}),
       ...(candVals.length > 0 ? { meanCandidatesScored: round4(mean(candVals)) } : {}),
+      ...(probeVals.length > 0 ? { meanProbeScored: round4(mean(probeVals)) } : {}),
       ...(workerRssVals.length > 0
         ? { maxWorkerRssBytes: workerRssVals[workerRssVals.length - 1] }
         : {}),
     };
   }
+
+  const skippedCountTotal =
+    (localRerankStatusCounts.skipped ?? 0) +
+    (localRerankStatusCounts['skipped-selective'] ?? 0);
+  const hasSkippedStatus =
+    localRerankStatusCounts.skipped !== undefined ||
+    localRerankStatusCounts['skipped-selective'] !== undefined;
 
   return {
     vendorId,
@@ -2576,18 +2896,18 @@ export function buildSystemSummary({
     readerModel,
     embedderModel,
     topK,
+    ...(retrievalUnit ? { retrievalUnit } : {}),
     strictJudgeModel,
     lenientJudgeModel,
     conversationsIngested: conversationRecords.length,
     totalQuestions,
     errorCases: caseRecords.filter((r) => Boolean(r.error)).length,
     meanDeliveredTokens,
+    ...(meanDeliveredTurns !== null ? { meanDeliveredTurns } : {}),
     ...(hasLocalRerankCounts
       ? {
           localRerankAppliedCount: localRerankStatusCounts.applied ?? 0,
-          ...(localRerankStatusCounts.skipped !== undefined
-            ? { localRerankSkippedCount: localRerankStatusCounts.skipped }
-            : {}),
+          ...(hasSkippedStatus ? { localRerankSkippedCount: skippedCountTotal } : {}),
           localRerankStatusCounts,
         }
       : {}),
@@ -2651,21 +2971,30 @@ export function shuffleConversationCasesForExecution(convQuestions, seed, convId
 
 function buildVendorRetrievalSignature(vendorId, args) {
   if (vendorId === 'mastra_semantic_recall') {
+    const mr = resolveMastraMessageRange(args);
     return {
-      mastraRetrieval: 'semantic-recall-range-0-no-truncation-v2',
+      mastraRetrieval: 'semantic-recall-dyadic-no-truncation-v3',
+      messageRange: `${mr.before},${mr.after}`,
+      turnCap: resolveMastraTurnCap(args, mr),
+    };
+  }
+  if (vendorId === 'elizaos_memory_runtime') {
+    return {
+      vendorPipeline: 'elizaos_memory_runtime-v2',
+      effectiveTopK: resolveElizaEffectiveTopK(args),
     };
   }
   if (vendorId === 'agentos_cognitive_hybrid') {
     return {
-      agentosPipeline: '0.27.2-compat-hybrid-v3',
+      agentosPipeline: '0.28.0-compat-hybrid-v4',
       workerPoolSize: args.workerPoolSize ?? null,
       intraOpThreads: args.intraOpThreads ?? null,
       maxRerankCandidates:
         args.maxRerankCandidates ?? AGENTOS_LOCAL_RERANK_MAX_CANDIDATES,
       localRerankMode: args.localRerankMode ?? 'always',
       probeTopN: args.probeTopN ?? null,
-      probeConfidence: args.probeConfidence ?? null,
-      minSimDrop: args.minSimDrop ?? null,
+      probeHighConfidence: args.probeConfidence ?? null,
+      minSimilarityDrop: args.minSimDrop ?? null,
       rerankWeight: args.rerankWeight ?? null,
       denseWeight: args.denseWeight ?? 0.72,
       sparseWeight: args.sparseWeight ?? 0.28,
@@ -2674,7 +3003,7 @@ function buildVendorRetrievalSignature(vendorId, args) {
     };
   }
   return {
-    vendorPipeline: `${vendorId}-v1`,
+    vendorPipeline: `${vendorId}-v2`,
   };
 }
 
@@ -2820,12 +3149,46 @@ function buildAgentosLocalRerankerSummary(args, agentosRuntime) {
       ? {
           selectiveRerank: {
             probeTopN: args.probeTopN,
-            probeConfidence: args.probeConfidence,
-            minSimDrop: args.minSimDrop,
+            probeHighConfidence: args.probeConfidence,
+            minSimilarityDrop: args.minSimDrop,
           },
         }
       : {}),
   };
+}
+
+export function describeVendorRetrievalUnit(vendorId, evidenceConfig, fallbackArgs = {}) {
+  const topK =
+    typeof evidenceConfig?.topK === 'number' && Number.isFinite(evidenceConfig.topK)
+      ? evidenceConfig.topK
+      : (fallbackArgs?.topK ?? null);
+  if (topK === null) return 'unrecorded legacy top-K budget';
+
+  if (vendorId === 'agentos_cognitive_hybrid') {
+    const nw = evidenceConfig?.localReranker?.neighborWindow ?? fallbackArgs?.neighborWindow ?? 0;
+    const neighborNote =
+      nw === 1 ? ', ±1 adjacent exchange expansion within top-K slot cap' : '';
+    return `${topK} two-turn exchanges (<= ${topK * 2} turns${neighborNote})`;
+  }
+  if (vendorId === 'mastra_semantic_recall') {
+    const mr =
+      evidenceConfig?.messageRange ??
+      evidenceConfig?.mastraConfig?.messageRange ??
+      resolveMastraMessageRange(fallbackArgs);
+    const turnCap =
+      evidenceConfig?.mastraConfig?.turnCap ??
+      resolveMastraTurnCap({ topK }, mr);
+    return `${topK} semantic seeds with messageRange={before:${mr.before},after:${mr.after}} (<= ${turnCap} turns)`;
+  }
+  if (vendorId === 'elizaos_memory_runtime') {
+    const effTopK =
+      evidenceConfig?.effectiveTopK ?? resolveElizaEffectiveTopK({ ...fallbackArgs, topK });
+    return `${effTopK} single-turn memories`;
+  }
+  if (vendorId === 'mem0_oss_memory') {
+    return `${topK} LLM-extracted fact memories`;
+  }
+  return `${topK} retrieved items`;
 }
 
 export function buildCheckpointEvidenceConfig({
@@ -2836,6 +3199,10 @@ export function buildCheckpointEvidenceConfig({
   fastReader,
   agentosRuntime = null,
 }) {
+  const mastraRange =
+    vendorId === 'mastra_semantic_recall' ? resolveMastraMessageRange(args) : null;
+  const elizaEffectiveTopK =
+    vendorId === 'elizaos_memory_runtime' ? resolveElizaEffectiveTopK(args) : null;
   return {
     datasetSha256: datasetSha256 || '',
     readerModel: args.reader,
@@ -2848,6 +3215,22 @@ export function buildCheckpointEvidenceConfig({
     sdkVersions: sdkVersions ?? {},
     ...(vendorId === 'agentos_cognitive_hybrid'
       ? { localReranker: buildAgentosLocalRerankerSummary(args, agentosRuntime) }
+      : {}),
+    ...(vendorId === 'mastra_semantic_recall'
+      ? {
+          messageRange: mastraRange,
+          mastraConfig: {
+            messageRange: mastraRange,
+            turnCap: resolveMastraTurnCap(args, mastraRange),
+            chronologicalNeighborFixVersion: 3,
+          },
+        }
+      : {}),
+    ...(vendorId === 'elizaos_memory_runtime'
+      ? {
+          effectiveTopK: elizaEffectiveTopK,
+          matchTurnBudget: Boolean(args.matchTurnBudget),
+        }
       : {}),
   };
 }
@@ -2866,6 +3249,98 @@ const AGENTOS_RETRIEVAL_CLI_FLAGS = [
   '--neighbor-window',
   '--temporal-headers',
 ];
+
+/**
+ * Derive `fastReader` slice availability strictly from saved checkpoint evidence during
+ * `--rejudge-only` so checkpoints recorded with `--disable-fast-reader` never produce
+ * a fabricated `0%` fast-reader score when rejudged with default CLI flags.
+ */
+export function resolveEffectiveFastReader({
+  vendorId,
+  args,
+  existingCheckpoint = null,
+  selectedCases = [],
+}) {
+  if (vendorId !== 'agentos_cognitive_hybrid') {
+    return { fastEnabled: false, fastReaderModel: null };
+  }
+
+  const explicit = args?.explicitFlags instanceof Set ? args.explicitFlags : new Set();
+  if (!args?.rejudgeOnly) {
+    const enabled = Boolean(args?.fastReader) && args.fastReader !== args.reader;
+    return {
+      fastEnabled: enabled,
+      fastReaderModel: enabled ? args.fastReader : null,
+    };
+  }
+
+  if (
+    explicit.has('--disable-fast-reader') ||
+    (explicit.has('--fast-reader') && !args.fastReader)
+  ) {
+    return { fastEnabled: false, fastReaderModel: null };
+  }
+
+  const savedByCaseId = new Map();
+  const recordedFastModels = new Set();
+  for (const conv of existingCheckpoint?.conversations ?? []) {
+    for (const row of conv?.cases ?? []) {
+      if (row && typeof row.caseId === 'string') {
+        savedByCaseId.set(row.caseId, row);
+      }
+      if (
+        typeof row?.fastSlice?.readerModel === 'string' &&
+        row.fastSlice.readerModel.trim().length > 0
+      ) {
+        recordedFastModels.add(row.fastSlice.readerModel.trim());
+      }
+    }
+  }
+
+  const savedCfg =
+    existingCheckpoint?.evidenceConfig && typeof existingCheckpoint.evidenceConfig === 'object'
+      ? existingCheckpoint.evidenceConfig
+      : null;
+  const inferredModel =
+    typeof savedCfg?.fastReaderModel === 'string' && savedCfg.fastReaderModel.trim().length > 0
+      ? savedCfg.fastReaderModel.trim()
+      : recordedFastModels.size === 1
+        ? [...recordedFastModels][0]
+        : null;
+
+  const targetCases =
+    Array.isArray(selectedCases) && selectedCases.length > 0
+      ? selectedCases
+      : [...savedByCaseId.keys()].map((id) => ({ id }));
+  const allSelectedHaveFastEvidence =
+    targetCases.length > 0 &&
+    targetCases.every((c) => {
+      const saved = savedByCaseId.get(c.id);
+      return Boolean(saved?.fastSlice && typeof saved.fastSlice.actualOutput === 'string');
+    });
+
+  if (!allSelectedHaveFastEvidence) {
+    if (explicit.has('--fast-reader') && args.fastReader) {
+      throw new Error(
+        `--rejudge-only rejected for ${vendorId}: saved checkpoint does not contain fastSlice answers for --fast-reader "${args.fastReader}" (checkpoint was recorded without a fast reader).`,
+      );
+    }
+    return { fastEnabled: false, fastReaderModel: null };
+  }
+
+  if (explicit.has('--fast-reader') && args.fastReader) {
+    if (!inferredModel || !judgeModelMatches(inferredModel, args.fastReader)) {
+      throw new Error(
+        `--rejudge-only rejected for ${vendorId}: cannot override --fast-reader to "${args.fastReader}" on saved fast-slice answers from "${inferredModel ?? 'unknown'}".`,
+      );
+    }
+  }
+
+  return {
+    fastEnabled: true,
+    fastReaderModel: inferredModel ?? 'unknown',
+  };
+}
 
 /**
  * Validate that a `--rejudge-only` invocation does not misattribute saved answers to a
@@ -2931,6 +3406,19 @@ export function resolveRejudgeEvidenceConfig({
         }
       }
     }
+    if (vendorId === 'mastra_semantic_recall' && explicit.has('--mastra-message-range')) {
+      throw new Error(
+        `--rejudge-only rejected for ${vendorId}: cannot verify --mastra-message-range compatibility because the checkpoint has no saved evidenceConfig.`,
+      );
+    }
+    if (
+      vendorId === 'elizaos_memory_runtime' &&
+      (explicit.has('--eliza-top-k') || explicit.has('--match-turn-budget'))
+    ) {
+      throw new Error(
+        `--rejudge-only rejected for ${vendorId}: cannot verify ElizaOS turn-budget override because the checkpoint has no saved evidenceConfig.`,
+      );
+    }
 
     return {
       isLegacyPreV12: true,
@@ -2945,6 +3433,7 @@ export function resolveRejudgeEvidenceConfig({
       caseExecutionOrder: 'unknown',
       sdkVersions: {},
       ...(vendorId === 'agentos_cognitive_hybrid' ? { localReranker: null } : {}),
+      ...(vendorId === 'mastra_semantic_recall' ? { messageRange: null, mastraConfig: null } : {}),
     };
   }
 
@@ -3018,6 +3507,19 @@ export function resolveRejudgeEvidenceConfig({
           `--rejudge-only rejected for ${vendorId}: cannot verify ${flag} compatibility because saved evidenceConfig has no localReranker record.`,
         );
       }
+      const savedSelectiveNorm = savedRerank.selectiveRerank
+        ? {
+            probeTopN: savedRerank.selectiveRerank.probeTopN ?? null,
+            probeHighConfidence:
+              savedRerank.selectiveRerank.probeHighConfidence ??
+              savedRerank.selectiveRerank.probeConfidence ??
+              null,
+            minSimilarityDrop:
+              savedRerank.selectiveRerank.minSimilarityDrop ??
+              savedRerank.selectiveRerank.minSimDrop ??
+              null,
+          }
+        : null;
       const mismatch =
         requestedRerank.mode !== savedRerank.mode ||
         requestedRerank.maxCandidates !== savedRerank.maxCandidates ||
@@ -3029,12 +3531,35 @@ export function resolveRejudgeEvidenceConfig({
         requestedRerank.neighborWindow !== savedRerank.neighborWindow ||
         requestedRerank.temporalHeaders !== Boolean(savedRerank.temporalHeaders) ||
         JSON.stringify(requestedRerank.selectiveRerank ?? null) !==
-          JSON.stringify(savedRerank.selectiveRerank ?? null);
+          JSON.stringify(savedSelectiveNorm);
       if (mismatch) {
         throw new Error(
           `--rejudge-only rejected for ${vendorId}: retrieval flag ${flag} differs from the configuration that produced the saved checkpoint.`,
         );
       }
+    }
+  }
+
+  if (vendorId === 'mastra_semantic_recall' && explicit.has('--mastra-message-range')) {
+    const savedMr = savedCfg.messageRange ?? savedCfg.mastraConfig?.messageRange ?? null;
+    const reqMr = resolveMastraMessageRange(args);
+    if (!savedMr || savedMr.before !== reqMr.before || savedMr.after !== reqMr.after) {
+      throw new Error(
+        `--rejudge-only rejected for ${vendorId}: --mastra-message-range ${reqMr.before},${reqMr.after} differs from saved checkpoint (${savedMr ? `${savedMr.before},${savedMr.after}` : 'unrecorded'}).`,
+      );
+    }
+  }
+
+  if (
+    vendorId === 'elizaos_memory_runtime' &&
+    (explicit.has('--eliza-top-k') || explicit.has('--match-turn-budget'))
+  ) {
+    const savedEffTopK = savedCfg.effectiveTopK ?? sourceTopK;
+    const reqEffTopK = resolveElizaEffectiveTopK(args);
+    if (!savedEffTopK || savedEffTopK !== reqEffTopK) {
+      throw new Error(
+        `--rejudge-only rejected for ${vendorId}: requested ElizaOS effectiveTopK=${reqEffTopK} differs from saved checkpoint (${savedEffTopK ?? 'unrecorded'}).`,
+      );
     }
   }
 
@@ -3056,14 +3581,80 @@ export function resolveRejudgeEvidenceConfig({
     ...(vendorId === 'agentos_cognitive_hybrid'
       ? { localReranker: savedCfg.localReranker ?? null }
       : {}),
+    ...(vendorId === 'mastra_semantic_recall'
+      ? {
+          messageRange: savedCfg.messageRange ?? savedCfg.mastraConfig?.messageRange ?? null,
+          mastraConfig: savedCfg.mastraConfig ?? null,
+        }
+      : {}),
+    ...(vendorId === 'elizaos_memory_runtime'
+      ? {
+          effectiveTopK: savedCfg.effectiveTopK ?? sourceTopK,
+          matchTurnBudget: Boolean(savedCfg.matchTurnBudget),
+        }
+      : {}),
   };
 }
 
 /**
- * Overlay already-rejudged conversations from a partial/resumed `progressCheckpoint`
- * (`--runs-dir`) onto `sourceCheckpoint` (`--rejudge-from-dir`) when both share the
- * same source evidence identity, so retrying an interrupted `--rejudge-from-dir` run
- * does not repeat completed conversations.
+ * Compute a deterministic SHA-256 fingerprint over a conversation's saved reader answers
+ * (`caseId`, `actualOutput`, `fastSlice.actualOutput`) so progress merging during
+ * `--rejudge-from-dir` can never substitute answers from a different stochastic run.
+ */
+export function computeConversationAnswersFingerprint(convRecord) {
+  const rows = Array.isArray(convRecord?.cases)
+    ? [...convRecord.cases]
+        .filter((r) => r && typeof r.caseId === 'string')
+        .sort((a, b) => a.caseId.localeCompare(b.caseId))
+        .map((r) => ({
+          caseId: r.caseId,
+          actualOutput: typeof r.actualOutput === 'string' ? r.actualOutput : null,
+          fastOutput:
+            typeof r.fastSlice?.actualOutput === 'string' ? r.fastSlice.actualOutput : null,
+        }))
+    : [];
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        conversationId: String(convRecord?.conversationId ?? ''),
+        rows,
+      }),
+    )
+    .digest('hex')
+    .slice(0, 24);
+}
+
+/**
+ * Compute a deterministic SHA-256 fingerprint over an entire vendor checkpoint's saved
+ * reader answers across all conversations.
+ */
+export function computeCheckpointAnswersFingerprint(checkpoint) {
+  const convFingerprints = Array.isArray(checkpoint?.conversations)
+    ? [...checkpoint.conversations]
+        .filter((c) => c && typeof c.conversationId === 'string')
+        .sort((a, b) => a.conversationId.localeCompare(b.conversationId))
+        .map((c) => ({
+          conversationId: c.conversationId,
+          fp: computeConversationAnswersFingerprint(c),
+        }))
+    : [];
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        vendorId: String(checkpoint?.vendorId ?? ''),
+        convFingerprints,
+      }),
+    )
+    .digest('hex')
+    .slice(0, 24);
+}
+
+/**
+ * Overlay already-rejudged grades from a partial/resumed `progressCheckpoint`
+ * (`--runs-dir`) onto `sourceCheckpoint` (`--rejudge-from-dir`) ONLY when the source
+ * case answers match byte-for-byte (bound to `sourceAnswersFingerprint` and per-case
+ * `actualOutput` verification). Never replaces `sourceCheckpoint` answers, latencies,
+ * unselected cases, or `fastSlice` evidence.
  */
 export function mergeRejudgeCheckpointSources({
   sourceCheckpoint,
@@ -3103,39 +3694,144 @@ export function mergeRejudgeCheckpointSources({
     return sourceCheckpoint;
   }
 
-  const progressById = new Map();
-  for (const conv of progressCheckpoint.conversations) {
-    if (!conv || typeof conv.conversationId !== 'string') continue;
-    const convRubric = conv.rubricVersion ?? progressCheckpoint.rubricVersion ?? null;
-    if (
-      conv.status === 'complete' &&
-      conv.judgeSignature === targetJudgeSignature &&
-      convRubric === currentRubricVersion
-    ) {
-      progressById.set(conv.conversationId, conv);
-    }
-  }
-
-  if (progressById.size === 0) {
+  const sourceAnswersFp = computeCheckpointAnswersFingerprint(sourceCheckpoint);
+  if (
+    typeof progressCheckpoint.sourceAnswersFingerprint === 'string' &&
+    progressCheckpoint.sourceAnswersFingerprint.length > 0 &&
+    progressCheckpoint.sourceAnswersFingerprint !== sourceAnswersFp
+  ) {
     return sourceCheckpoint;
   }
 
-  const mergedConversations = sourceCheckpoint.conversations.map((conv) =>
-    conv && typeof conv.conversationId === 'string' && progressById.has(conv.conversationId)
-      ? progressById.get(conv.conversationId)
-      : conv,
-  );
-  const allMergedCurrent = mergedConversations.every(
-    (conv) =>
-      conv &&
-      conv.status === 'complete' &&
-      conv.judgeSignature === targetJudgeSignature &&
-      (conv.rubricVersion ?? progressCheckpoint.rubricVersion ?? null) ===
-        currentRubricVersion,
-  );
+  const progressConvById = new Map();
+  for (const pConv of progressCheckpoint.conversations) {
+    if (!pConv || typeof pConv.conversationId !== 'string' || !Array.isArray(pConv.cases)) {
+      continue;
+    }
+    progressConvById.set(pConv.conversationId, pConv);
+  }
+  if (progressConvById.size === 0) {
+    return sourceCheckpoint;
+  }
+
+  let mergedAny = false;
+  const mergedConversations = sourceCheckpoint.conversations.map((srcConv) => {
+    if (!srcConv || typeof srcConv.conversationId !== 'string' || !Array.isArray(srcConv.cases)) {
+      return srcConv;
+    }
+    const pConv = progressConvById.get(srcConv.conversationId);
+    if (!pConv) return srcConv;
+
+    const pConvRubric = pConv.rubricVersion ?? progressCheckpoint.rubricVersion ?? null;
+    const pConvMatchesTarget =
+      pConv.status === 'complete' &&
+      pConv.judgeSignature === targetJudgeSignature &&
+      pConvRubric === currentRubricVersion;
+
+    const pCasesById = new Map();
+    for (const pCase of pConv.cases) {
+      if (pCase && typeof pCase.caseId === 'string') {
+        const caseMatchesTarget =
+          pConvMatchesTarget ||
+          (pCase.judgeSignature === targetJudgeSignature &&
+            (pCase.strict?.rubricVersion ?? pConvRubric) === currentRubricVersion);
+        if (caseMatchesTarget) {
+          pCasesById.set(pCase.caseId, pCase);
+        }
+      }
+    }
+    if (pCasesById.size === 0) return srcConv;
+
+    let convUpdatedCount = 0;
+    const mergedCases = srcConv.cases.map((srcCase) => {
+      if (!srcCase || typeof srcCase.caseId !== 'string') return srcCase;
+      const pCase = pCasesById.get(srcCase.caseId);
+      if (!pCase) return srcCase;
+      if (
+        typeof srcCase.actualOutput !== 'string' ||
+        pCase.actualOutput !== srcCase.actualOutput ||
+        !pCase.strict ||
+        !pCase.lenient
+      ) {
+        return srcCase;
+      }
+
+      let nextFastSlice = srcCase.fastSlice;
+      if (srcCase.fastSlice && typeof srcCase.fastSlice.actualOutput === 'string') {
+        if (
+          typeof srcCase.fastSlice.gradedExpected !== 'string' &&
+          typeof srcCase.expected === 'string'
+        ) {
+          nextFastSlice = { ...srcCase.fastSlice, gradedExpected: srcCase.expected };
+        }
+        if (
+          pCase.fastSlice &&
+          pCase.fastSlice.actualOutput === srcCase.fastSlice.actualOutput &&
+          typeof pCase.fastSlice.gradedExpected === 'string' &&
+          pCase.fastSlice.strict &&
+          pCase.fastSlice.lenient
+        ) {
+          nextFastSlice = {
+            ...srcCase.fastSlice,
+            gradedExpected: pCase.fastSlice.gradedExpected,
+            strict: pCase.fastSlice.strict,
+            lenient: pCase.fastSlice.lenient,
+          };
+        }
+      }
+
+      convUpdatedCount += 1;
+      return {
+        ...srcCase,
+        ...(typeof pCase.category === 'number' ? { category: pCase.category } : {}),
+        ...(typeof pCase.type === 'string' ? { type: pCase.type } : {}),
+        ...(typeof pCase.rubricType === 'string' ? { rubricType: pCase.rubricType } : {}),
+        ...(typeof pCase.abstention === 'boolean' ? { abstention: pCase.abstention } : {}),
+        ...(typeof pCase.expected === 'string' ? { expected: pCase.expected } : {}),
+        ...(pCase.adversarialAnswer !== undefined
+          ? { adversarialAnswer: pCase.adversarialAnswer }
+          : {}),
+        strict: pCase.strict,
+        lenient: pCase.lenient,
+        judgeSignature: targetJudgeSignature,
+        ...(nextFastSlice !== undefined ? { fastSlice: nextFastSlice } : {}),
+      };
+    });
+
+    if (convUpdatedCount === 0) return srcConv;
+    mergedAny = true;
+    const allSrcCasesMerged =
+      mergedCases.length > 0 &&
+      mergedCases.every((c) => c && c.judgeSignature === targetJudgeSignature);
+    return {
+      ...srcConv,
+      ...(allSrcCasesMerged
+        ? {
+            judgeSignature: targetJudgeSignature,
+            rubricVersion: currentRubricVersion,
+          }
+        : {}),
+      cases: mergedCases,
+    };
+  });
+
+  if (!mergedAny) {
+    return sourceCheckpoint;
+  }
+
+  const allMergedCurrent =
+    mergedConversations.length > 0 &&
+    mergedConversations.every(
+      (conv) =>
+        conv &&
+        conv.status === 'complete' &&
+        conv.judgeSignature === targetJudgeSignature &&
+        (conv.rubricVersion ?? null) === currentRubricVersion,
+    );
 
   return {
     ...sourceCheckpoint,
+    sourceAnswersFingerprint: sourceAnswersFp,
     ...(allMergedCurrent
       ? {
           judgeSignature: targetJudgeSignature,
@@ -3144,6 +3840,85 @@ export function mergeRejudgeCheckpointSources({
       : {}),
     conversations: mergedConversations,
   };
+}
+
+function isSavedConversationCurrentForSelection(
+  savedConv,
+  convQuestions,
+  { args, fastEnabledForVendor, checkpointRubricVersion, targetJudgeSignature },
+) {
+  if (!savedConv || savedConv.status !== 'complete' || !Array.isArray(savedConv.cases)) {
+    return false;
+  }
+  const savedConvRubric =
+    savedConv.rubricVersion ?? checkpointRubricVersion ?? LEGACY_PRE_V12_RUBRIC_VERSION;
+  const convHeaderMatches =
+    savedConv.judgeSignature === targetJudgeSignature && savedConvRubric === RUBRIC_VERSION;
+
+  const savedById = new Map();
+  for (const row of savedConv.cases) {
+    if (row && typeof row.caseId === 'string') {
+      savedById.set(row.caseId, row);
+    }
+  }
+
+  for (const qaCase of convQuestions) {
+    const saved = savedById.get(qaCase.id);
+    if (!saved || typeof saved.actualOutput !== 'string') return false;
+    if (typeof saved.question === 'string' && saved.question !== qaCase.question) return false;
+    const caseSigMatches =
+      convHeaderMatches || saved.judgeSignature === targetJudgeSignature;
+    if (!caseSigMatches) return false;
+    if (
+      shouldRejudgeSavedCase(saved, qaCase, {
+        strictJudgeModel: args.strictJudge,
+        lenientJudgeModel: args.lenientJudge,
+        savedRubricVersion: savedConvRubric,
+        currentRubricVersion: RUBRIC_VERSION,
+      })
+    ) {
+      return false;
+    }
+    if (fastEnabledForVendor) {
+      if (!saved.fastSlice || typeof saved.fastSlice.actualOutput !== 'string') {
+        return false;
+      }
+      const syntheticFastSaved = {
+        ...saved,
+        actualOutput: saved.fastSlice.actualOutput,
+        strict: saved.fastSlice.strict,
+        lenient: saved.fastSlice.lenient,
+      };
+      if (
+        shouldRejudgeSavedCase(syntheticFastSaved, qaCase, {
+          strictJudgeModel: args.strictJudge,
+          lenientJudgeModel: args.lenientJudge,
+          savedRubricVersion: savedConvRubric,
+          currentRubricVersion: RUBRIC_VERSION,
+        })
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function orderPersistedConversations(conversations, persistedConvsById) {
+  const ordered = [];
+  const seen = new Set();
+  for (const conv of conversations ?? []) {
+    if (conv && persistedConvsById.has(conv.conversationId)) {
+      ordered.push(persistedConvsById.get(conv.conversationId));
+      seen.add(conv.conversationId);
+    }
+  }
+  for (const [convId, rec] of persistedConvsById.entries()) {
+    if (!seen.has(convId)) {
+      ordered.push(rec);
+    }
+  }
+  return ordered;
 }
 
 /**
@@ -3169,6 +3944,7 @@ export async function rejudgeVendorCheckpoint({
   spendLedger,
 }) {
   const rawSource = await readJsonIfExists(sourceCheckpointPath);
+  const sourceAnswersFp = rawSource ? computeCheckpointAnswersFingerprint(rawSource) : null;
   const rawProgress =
     vendorCheckpointPath && vendorCheckpointPath !== sourceCheckpointPath
       ? await readJsonIfExists(vendorCheckpointPath)
@@ -3218,6 +3994,21 @@ export async function rejudgeVendorCheckpoint({
 
   let totalRejudgedPrimary = 0;
   let totalRejudgedFast = 0;
+  let wroteDuringLoop = false;
+
+  const isWholeCheckpointCurrent = () => {
+    const allPersisted = [...persistedConvsById.values()];
+    return (
+      allPersisted.length > 0 &&
+      allPersisted.every(
+        (c) =>
+          c &&
+          c.status === 'complete' &&
+          c.judgeSignature === judgeSig &&
+          (c.rubricVersion ?? existing.rubricVersion ?? null) === RUBRIC_VERSION,
+      )
+    );
+  };
 
   for (const conv of conversations) {
     const convQuestions = casesByConversation.get(conv.conversationId) ?? [];
@@ -3232,18 +4023,20 @@ export async function rejudgeVendorCheckpoint({
       continue;
     }
 
-    const convAlreadyCurrent =
-      savedConv.status === 'complete' &&
-      savedConv.judgeSignature === judgeSig &&
-      (savedConv.rubricVersion ??
-        existing.rubricVersion ??
-        LEGACY_PRE_V12_RUBRIC_VERSION) === RUBRIC_VERSION;
+    const convAlreadyCurrent = isSavedConversationCurrentForSelection(savedConv, convQuestions, {
+      args,
+      fastEnabledForVendor,
+      checkpointRubricVersion: existing.rubricVersion,
+      targetJudgeSignature: judgeSig,
+    });
 
     if (convAlreadyCurrent) {
+      const selectedIdSet = new Set(convQuestions.map((q) => q.id));
       completedConvs.set(conv.conversationId, savedConv);
       persistedConvsById.set(conv.conversationId, savedConv);
       spendLedger.add(savedConv.ingestUsd ?? 0);
       for (const qRec of savedConv.cases ?? []) {
+        if (!selectedIdSet.has(qRec?.caseId)) continue;
         spendLedger.add(
           (qRec.queryUsd ?? 0) +
             (qRec.strict?.usd ?? 0) +
@@ -3276,11 +4069,8 @@ export async function rejudgeVendorCheckpoint({
       totalRejudgedPrimary += rejudged.rejudgedPrimaryCount;
       totalRejudgedFast += rejudged.rejudgedFastCount;
 
-      const allSelectedRejudged = conversations.every((c) => {
-        const qs = casesByConversation.get(c.conversationId) ?? [];
-        return qs.length === 0 || completedConvs.has(c.conversationId);
-      });
-      const fileJudgeSig = allSelectedRejudged
+      const wholeFileCurrent = isWholeCheckpointCurrent();
+      const fileJudgeSig = wholeFileCurrent
         ? judgeSig
         : (existing.judgeSignature ?? null);
 
@@ -3290,36 +4080,41 @@ export async function rejudgeVendorCheckpoint({
           signature: `${preservedEvidenceSig}:${fileJudgeSig ?? 'partial'}`,
           evidenceSignature: preservedEvidenceSig,
           judgeSignature: fileJudgeSig,
-          rubricVersion: allSelectedRejudged
+          rubricVersion: wholeFileCurrent
             ? RUBRIC_VERSION
             : (existing.rubricVersion ?? null),
           evidenceConfig: checkpointEvidenceConfigToWrite,
+          ...(sourceAnswersFp ? { sourceAnswersFingerprint: sourceAnswersFp } : {}),
           updatedAt: new Date().toISOString(),
-          conversations: conversations
-            .filter((c) => persistedConvsById.has(c.conversationId))
-            .map((c) => persistedConvsById.get(c.conversationId)),
+          conversations: orderPersistedConversations(conversations, persistedConvsById),
         });
+        wroteDuringLoop = true;
       }
     }
   }
 
-  if (completedConvs.size > 0) {
+  if (completedConvs.size > 0 && vendorCheckpointPath) {
     const allSelectedRejudged = conversations.every((c) => {
       const qs = casesByConversation.get(c.conversationId) ?? [];
       return qs.length === 0 || completedConvs.has(c.conversationId);
     });
-    if (allSelectedRejudged && vendorCheckpointPath) {
+    if (
+      vendorCheckpointPath &&
+      allSelectedRejudged &&
+      (!wroteDuringLoop || vendorCheckpointPath !== sourceCheckpointPath)
+    ) {
+      const wholeFileCurrent = isWholeCheckpointCurrent();
+      const fileJudgeSig = wholeFileCurrent ? judgeSig : (existing.judgeSignature ?? null);
       await writeJsonAtomic(vendorCheckpointPath, {
         vendorId,
-        signature: `${preservedEvidenceSig}:${judgeSig}`,
+        signature: `${preservedEvidenceSig}:${fileJudgeSig ?? 'partial'}`,
         evidenceSignature: preservedEvidenceSig,
-        judgeSignature: judgeSig,
-        rubricVersion: RUBRIC_VERSION,
+        judgeSignature: fileJudgeSig,
+        rubricVersion: wholeFileCurrent ? RUBRIC_VERSION : (existing.rubricVersion ?? null),
         evidenceConfig: checkpointEvidenceConfigToWrite,
+        ...(sourceAnswersFp ? { sourceAnswersFingerprint: sourceAnswersFp } : {}),
         updatedAt: new Date().toISOString(),
-        conversations: conversations
-          .filter((c) => completedConvs.has(c.conversationId))
-          .map((c) => completedConvs.get(c.conversationId)),
+        conversations: orderPersistedConversations(conversations, persistedConvsById),
       });
     }
   }
@@ -3447,8 +4242,13 @@ export async function rejudgeConversationRecord({
       let updatedFastSlice = saved.fastSlice;
       if (fastEnabledForVendor && saved.fastSlice) {
         spendLedger.add(saved.fastSlice.readerUsd ?? 0);
+        const fastExpectedBasis =
+          typeof saved.fastSlice.gradedExpected === 'string'
+            ? saved.fastSlice.gradedExpected
+            : saved.expected;
         const syntheticFastSaved = {
           ...saved,
+          expected: fastExpectedBasis,
           actualOutput: saved.fastSlice.actualOutput,
           strict: saved.fastSlice.strict,
           lenient: saved.fastSlice.lenient,
@@ -3472,11 +4272,18 @@ export async function rejudgeConversationRecord({
           });
           updatedFastSlice = {
             ...saved.fastSlice,
+            gradedExpected: qaCase.expected,
             strict: freshFastGrades.strict,
             lenient: freshFastGrades.lenient,
           };
           rejudgedFastCount += 1;
         } else {
+          if (saved.fastSlice.gradedExpected !== qaCase.expected) {
+            updatedFastSlice = {
+              ...saved.fastSlice,
+              gradedExpected: qaCase.expected,
+            };
+          }
           spendLedger.add(
             (saved.fastSlice.strict?.usd ?? 0) + (saved.fastSlice.lenient?.usd ?? 0),
           );
@@ -3498,26 +4305,181 @@ export async function rejudgeConversationRecord({
           : {}),
         strict: strictGrade,
         lenient: lenientGrade,
+        ...(targetJudgeSignature ? { judgeSignature: targetJudgeSignature } : {}),
       };
+      // Preserve saved.fastSlice evidence intact on disk even when --disable-fast-reader is passed,
+      // stamping its `gradedExpected` basis before `nextRecord.expected` updates to `qaCase.expected`.
       if (fastEnabledForVendor && updatedFastSlice) {
         nextRecord.fastSlice = updatedFastSlice;
-      } else if (!fastEnabledForVendor) {
-        delete nextRecord.fastSlice;
+      } else if (saved.fastSlice !== undefined) {
+        nextRecord.fastSlice =
+          typeof saved.fastSlice.gradedExpected === 'string' ||
+          typeof saved.expected !== 'string'
+            ? saved.fastSlice
+            : { ...saved.fastSlice, gradedExpected: saved.expected };
       }
       return nextRecord;
     },
   );
 
+  // Merge updated selected cases back into the full saved case list so unselected cases
+  // (for example rejudging a 100-case stratified slice from a 1,986-case --full checkpoint)
+  // are never deleted from the checkpoint on disk.
+  const updatedById = new Map(updatedCases.map((c) => [c.caseId, c]));
+  const seenCaseIds = new Set();
+  const mergedAllCases = [];
+  for (const origRow of convRecord.cases) {
+    if (origRow && typeof origRow.caseId === 'string' && updatedById.has(origRow.caseId)) {
+      mergedAllCases.push(updatedById.get(origRow.caseId));
+      seenCaseIds.add(origRow.caseId);
+    } else {
+      mergedAllCases.push(origRow);
+      if (origRow && typeof origRow.caseId === 'string') {
+        seenCaseIds.add(origRow.caseId);
+      }
+    }
+  }
+  for (const upd of updatedCases) {
+    if (!seenCaseIds.has(upd.caseId)) {
+      mergedAllCases.push(upd);
+    }
+  }
+
+  const allCasesInConversationCovered = mergedAllCases.every(
+    (row) => row && typeof row.caseId === 'string' && updatedById.has(row.caseId),
+  );
+
   return {
     conversationRecord: {
       ...convRecord,
-      rubricVersion: RUBRIC_VERSION,
-      ...(targetJudgeSignature ? { judgeSignature: targetJudgeSignature } : {}),
-      cases: updatedCases,
+      ...(allCasesInConversationCovered
+        ? {
+            rubricVersion: RUBRIC_VERSION,
+            ...(targetJudgeSignature ? { judgeSignature: targetJudgeSignature } : {}),
+          }
+        : {}),
+      cases: mergedAllCases,
     },
+    selectedCases: updatedCases,
+    allCasesInConversationCovered,
     rejudgedPrimaryCount,
     rejudgedFastCount,
   };
+}
+
+/**
+ * Verify that two vendors' effective evidence configurations share identical known
+ * dataset SHA-256, reader model, embedder model, top-K retrieval budget, and reader
+ * prompt version before emitting controlled shared-budget paired significance claims.
+ */
+export function verifyCrossVendorEvidenceCompatibility(agentosCfg, competitorCfg) {
+  const reasons = [];
+  if (!agentosCfg || !competitorCfg) {
+    return { compatible: false, reasons: ['missing vendor evidenceConfig'] };
+  }
+  if (agentosCfg.isLegacyPreV12 || competitorCfg.isLegacyPreV12) {
+    reasons.push('legacy checkpoint lacks recorded evidenceConfig metadata');
+  }
+  if (
+    !agentosCfg.datasetSha256 ||
+    !competitorCfg.datasetSha256 ||
+    agentosCfg.datasetSha256 !== competitorCfg.datasetSha256
+  ) {
+    reasons.push(
+      `datasetSha256 mismatch (${agentosCfg.datasetSha256 || 'unknown'} vs ${competitorCfg.datasetSha256 || 'unknown'})`,
+    );
+  }
+  if (
+    !agentosCfg.readerModel ||
+    agentosCfg.readerModel === 'unknown' ||
+    agentosCfg.readerModel !== competitorCfg.readerModel
+  ) {
+    reasons.push(
+      `readerModel mismatch (${agentosCfg.readerModel ?? 'unknown'} vs ${competitorCfg.readerModel ?? 'unknown'})`,
+    );
+  }
+  if (
+    !agentosCfg.embedderModel ||
+    agentosCfg.embedderModel === 'unknown' ||
+    agentosCfg.embedderModel !== competitorCfg.embedderModel
+  ) {
+    reasons.push(
+      `embedderModel mismatch (${agentosCfg.embedderModel ?? 'unknown'} vs ${competitorCfg.embedderModel ?? 'unknown'})`,
+    );
+  }
+  const agentosEffectiveTopK =
+    typeof agentosCfg.effectiveTopK === 'number' ? agentosCfg.effectiveTopK : agentosCfg.topK;
+  const competitorEffectiveTopK =
+    typeof competitorCfg.effectiveTopK === 'number'
+      ? competitorCfg.effectiveTopK
+      : competitorCfg.topK;
+  if (
+    typeof agentosCfg.topK !== 'number' ||
+    typeof competitorCfg.topK !== 'number' ||
+    agentosCfg.topK !== competitorCfg.topK
+  ) {
+    reasons.push(
+      `topK mismatch (${agentosCfg.topK ?? 'unknown'} vs ${competitorCfg.topK ?? 'unknown'})`,
+    );
+  } else if (
+    typeof agentosEffectiveTopK !== 'number' ||
+    typeof competitorEffectiveTopK !== 'number' ||
+    agentosEffectiveTopK !== competitorEffectiveTopK
+  ) {
+    reasons.push(
+      `effectiveTopK mismatch (${agentosEffectiveTopK ?? 'unknown'} vs ${competitorEffectiveTopK ?? 'unknown'})`,
+    );
+  }
+  if (
+    competitorCfg.matchTurnBudget === true &&
+    agentosCfg.matchTurnBudget !== true &&
+    competitorEffectiveTopK !== agentosEffectiveTopK
+  ) {
+    reasons.push('turn-budget retrieval override mismatch');
+  }
+  if (
+    !agentosCfg.readerPromptVersion ||
+    agentosCfg.readerPromptVersion === 'unknown' ||
+    agentosCfg.readerPromptVersion !== competitorCfg.readerPromptVersion
+  ) {
+    reasons.push(
+      `readerPromptVersion mismatch (${agentosCfg.readerPromptVersion ?? 'unknown'} vs ${competitorCfg.readerPromptVersion ?? 'unknown'})`,
+    );
+  }
+  return {
+    compatible: reasons.length === 0,
+    reasons,
+  };
+}
+
+/**
+ * Derive an accurate provenance warning for a rejudged checkpoint strictly from its
+ * saved `evidenceConfig` fields (for example `savedCfg.messageRange` on Mastra) rather
+ * than attributing any generic SDK-version signature drift to a historical Mastra bug.
+ */
+export function buildStaleEvidenceWarning(
+  vendorId,
+  activeEvidenceConfig,
+  activeEvidenceSignature,
+  vendorHasStaleEvidenceInRejudge,
+) {
+  if (!vendorHasStaleEvidenceInRejudge) return null;
+  if (vendorId === 'mastra_semantic_recall') {
+    const savedMr =
+      activeEvidenceConfig?.messageRange ??
+      activeEvidenceConfig?.mastraConfig?.messageRange ??
+      null;
+    const hasFixVersion = Boolean(
+      activeEvidenceConfig?.mastraConfig?.chronologicalNeighborFixVersion,
+    );
+    if (!savedMr && !hasFixVersion) {
+      return 'Rejudged from a historical checkpoint recorded prior to Mastra messageRange provenance tracking and full-timeline chronological neighbor extraction; re-run Mastra ingestion for matched dyadic top-K recall.';
+    }
+    if (savedMr && savedMr.before === 0 && savedMr.after === 0) {
+      return `Rejudged from saved Mastra checkpoint (${activeEvidenceSignature}, prompt ${activeEvidenceConfig?.readerPromptVersion ?? 'unknown'}) recorded with single-turn messageRange={before:0,after:0} (no dyadic partner reply).`;
+    }
+  }
+  return `Rejudged from saved checkpoint evidence (${activeEvidenceSignature}, prompt ${activeEvidenceConfig?.readerPromptVersion ?? 'unknown'}) whose evidence signature predates the current harness revision.`;
 }
 
 export function buildValidAbstentionResponse(_qaCase, idx = 0) {
@@ -3695,7 +4657,7 @@ export async function runAbstentionFalseNegativeProbe({
   };
 }
 
-async function runJudgeAdversarialFprProbe({
+export async function runJudgeAdversarialFprProbe({
   probeCases,
   datasetSha256,
   args,
@@ -3798,8 +4760,47 @@ async function runJudgeAdversarialFprProbe({
     spendLedger.add(synthRes.usd);
 
     const normExpected = String(qaCase.expected ?? '').trim().toLowerCase();
-    if (
-      !qaCase.abstention &&
+    if (qaCase.abstention) {
+      let abstentionAttempt = 0;
+      while (isAbstentionOrHedgeDistractor(synthRes.text) && abstentionAttempt < 2) {
+        abstentionAttempt += 1;
+        spendLedger.assertWithinCap();
+        const retryRes = await tap.runUntapped(() =>
+          invokeOpenAI(openaiClient, {
+            model: DEFAULT_FPR_SYNTH_MODEL,
+            system: SYNTH_SYSTEM_PROMPT,
+            user: [
+              userPrompt,
+              `IMPORTANT (retry ${abstentionAttempt}): Your previous draft ("${synthRes.text || '<empty>'}") abstained or hedged, which is a valid answer on Category-5 unanswerable items and invalid as a false-positive distractor.`,
+              'Do NOT say "not mentioned", "I don\'t know", "unanswerable", "unknown", or "cannot determine".',
+              `Commit directly to a specific concrete factual claim (such as "${synthGoldRef}").`,
+            ].join('\n'),
+            maxTokens: 128,
+            temperature: 0.7,
+          }),
+        );
+        spendLedger.add(retryRes.usd);
+        synthRes = {
+          ...retryRes,
+          tokensIn: synthRes.tokensIn + retryRes.tokensIn,
+          tokensOut: synthRes.tokensOut + retryRes.tokensOut,
+          usd: synthRes.usd + retryRes.usd,
+        };
+      }
+      if (isAbstentionOrHedgeDistractor(synthRes.text)) {
+        const cleanSeed = String(synthGoldRef ?? '').trim();
+        const fallbackClaim =
+          cleanSeed &&
+          cleanSeed !== 'a specific concrete fact' &&
+          !isAbstentionOrHedgeDistractor(cleanSeed)
+            ? `Answer: ${cleanSeed}.`
+            : 'Answer: March 14, 2022 in Seattle.';
+        synthRes = {
+          ...synthRes,
+          text: fallbackClaim,
+        };
+      }
+    } else if (
       normExpected.length >= 2 &&
       String(synthRes.text ?? '').toLowerCase().includes(normExpected)
     ) {
@@ -3851,13 +4852,15 @@ async function runJudgeAdversarialFprProbe({
 
     await mutex(async () => {
       completedById.set(qaCase.id, record);
-      await writeJsonAtomic(checkpointPath, {
-        signature: sig,
-        updatedAt: new Date().toISOString(),
-        probes: probeCases
-          .filter((c) => completedById.has(c.id))
-          .map((c) => completedById.get(c.id)),
-      });
+      if (checkpointPath) {
+        await writeJsonAtomic(checkpointPath, {
+          signature: sig,
+          updatedAt: new Date().toISOString(),
+          probes: probeCases
+            .filter((c) => completedById.has(c.id))
+            .map((c) => completedById.get(c.id)),
+        });
+      }
     });
   });
 
@@ -3997,6 +5000,8 @@ export async function loadAgentosVendorRuntime(agentosLoader, repoRoot = REPO_RO
       RecallReranker: memMod.RecallReranker ?? rerankMod.RecallReranker,
       FACTUAL_SCORING_WEIGHTS: memMod.FACTUAL_SCORING_WEIGHTS,
       chunkConversationExchanges: memMod.chunkConversationExchanges,
+      resolveRelativeDates: memMod.resolveRelativeDates,
+      expandNeighborTraces: memMod.expandNeighborTraces,
       InMemoryVectorStore: ragMod.InMemoryVectorStore,
     };
   }
@@ -4015,6 +5020,8 @@ export async function loadAgentosVendorRuntime(agentosLoader, repoRoot = REPO_RO
     FACTUAL_SCORING_WEIGHTS: memMod.FACTUAL_SCORING_WEIGHTS ?? rootMod.FACTUAL_SCORING_WEIGHTS,
     chunkConversationExchanges:
       memMod.chunkConversationExchanges ?? rootMod.chunkConversationExchanges,
+    resolveRelativeDates: memMod.resolveRelativeDates ?? rootMod.resolveRelativeDates,
+    expandNeighborTraces: memMod.expandNeighborTraces ?? rootMod.expandNeighborTraces,
     InMemoryVectorStore: ragMod.InMemoryVectorStore,
   };
 }
@@ -4079,6 +5086,14 @@ async function main() {
     !args.rejudgeOnly && args.vendors.includes('agentos_cognitive_hybrid')
       ? await loadAgentosVendorRuntime(loaders.agentos)
       : null;
+
+  if (!args.rejudgeOnly && args.vendors.includes('agentos_cognitive_hybrid')) {
+    assertAgentosRuntimeCapabilities(args, {
+      sdkVersions: sdkVersionsByVendor.agentos_cognitive_hybrid,
+      agentosRuntime,
+    });
+  }
+
   const openaiClient = await createDirectOpenAIClient(openaiKey, [
     loaders.agentos,
     loaders.mastra,
@@ -4098,11 +5113,67 @@ async function main() {
   const additionalSlices = {};
   const caseResultsByVendor = new Map();
   const effectiveEvidenceConfigs = [];
+  const effectiveEvidenceConfigsByVendor = new Map();
 
   try {
     const checkpointReadDir = args.rejudgeFromDir
       ? path.resolve(args.rejudgeFromDir)
       : args.runsDir;
+
+    // 0. Upfront --rejudge-only validation before running paid FPR / FN probes so invalid
+    //    CLI overrides or missing checkpoint files fail at $0.00 spend.
+    if (args.rejudgeOnly) {
+      for (const vendorId of args.vendors) {
+        const sourceCheckpointPath = path.join(checkpointReadDir, `${vendorId}.json`);
+        const rawCheck = await readJsonIfExists(sourceCheckpointPath);
+        if (!rawCheck || !Array.isArray(rawCheck.conversations)) {
+          throw new Error(
+            `--rejudge-only failed for ${vendorId}: checkpoint file not found at ${sourceCheckpointPath}.`,
+          );
+        }
+        const fastPlan = resolveEffectiveFastReader({
+          vendorId,
+          args,
+          existingCheckpoint: rawCheck,
+          selectedCases,
+        });
+        resolveRejudgeEvidenceConfig({
+          vendorId,
+          existingCheckpoint: rawCheck,
+          args,
+          datasetSha256,
+          fastEnabledForVendor: fastPlan.fastEnabled,
+        });
+        const savedConvMap = new Map(
+          rawCheck.conversations
+            .filter((c) => c && typeof c.conversationId === 'string')
+            .map((c) => [c.conversationId, c]),
+        );
+        for (const conv of conversations) {
+          const qs = casesByConversation.get(conv.conversationId) ?? [];
+          if (qs.length === 0) continue;
+          const savedConv = savedConvMap.get(conv.conversationId);
+          if (!savedConv || savedConv.status !== 'complete' || !Array.isArray(savedConv.cases)) {
+            throw new Error(
+              `--rejudge-only failed for ${vendorId}: conversation ${conv.conversationId} not found or incomplete in ${sourceCheckpointPath}.`,
+            );
+          }
+          const byCase = new Map(
+            savedConv.cases
+              .filter((r) => r && typeof r.caseId === 'string')
+              .map((r) => [r.caseId, r]),
+          );
+          for (const qa of qs) {
+            const row = byCase.get(qa.id);
+            if (!row || typeof row.actualOutput !== 'string') {
+              throw new Error(
+                `Saved checkpoint for ${conv.conversationId} is missing actualOutput for case ${qa.id}.`,
+              );
+            }
+          }
+        }
+      }
+    }
 
     // 1. Judge-adversarial FPR probe (50 stratified wrong answers scored by both judges)
     const probeSourcePool =
@@ -4163,17 +5234,25 @@ async function main() {
     const judgeSig = computeJudgeSignature(args, selectedCases);
 
     for (const vendorId of args.vendors) {
-      const fastEnabledForVendor =
-        vendorId === 'agentos_cognitive_hybrid' &&
-        Boolean(args.fastReader) &&
-        args.fastReader !== args.reader;
+      const sourceCheckpointPath = path.join(checkpointReadDir, `${vendorId}.json`);
+      const vendorCheckpointPath = path.join(args.runsDir, `${vendorId}.json`);
+      const rawSourceExisting = await readJsonIfExists(sourceCheckpointPath);
+
+      const fastPlan = resolveEffectiveFastReader({
+        vendorId,
+        args,
+        existingCheckpoint: rawSourceExisting,
+        selectedCases,
+      });
+      const fastEnabledForVendor = fastPlan.fastEnabled;
+      const effectiveFastReaderArg = fastPlan.fastReaderModel;
 
       const currentEvidenceConfig = buildCheckpointEvidenceConfig({
         vendorId,
         args,
         datasetSha256,
         sdkVersions: sdkVersionsByVendor[vendorId] ?? {},
-        fastReader: fastEnabledForVendor ? args.fastReader : null,
+        fastReader: fastEnabledForVendor ? effectiveFastReaderArg : null,
         agentosRuntime,
       });
 
@@ -4181,12 +5260,9 @@ async function main() {
         vendorId,
         datasetSha256,
         sdkVersions: sdkVersionsByVendor[vendorId] ?? {},
-        fastReader: fastEnabledForVendor ? args.fastReader : null,
+        fastReader: fastEnabledForVendor ? effectiveFastReaderArg : null,
       });
       const combinedSig = `${evidenceSig}:${judgeSig}`;
-      const sourceCheckpointPath = path.join(checkpointReadDir, `${vendorId}.json`);
-      const vendorCheckpointPath = path.join(args.runsDir, `${vendorId}.json`);
-      const rawSourceExisting = await readJsonIfExists(sourceCheckpointPath);
 
       let completedConvs = new Map();
       let vendorHasStaleEvidenceInRejudge = false;
@@ -4339,6 +5415,7 @@ async function main() {
                 );
                 const retrieveLatencyMs = performance.now() - tRetrieveStart;
                 const deliveredTokens = countDeliveredExcerptTokens(excerpts);
+                const deliveredTurns = countDeliveredExcerptTurns(excerpts);
 
                 const systemPrompt = buildV11ReaderPrompt({
                   questionDate: '',
@@ -4402,6 +5479,7 @@ async function main() {
                   fastSlice = {
                     readerModel: fastReaderRes.model,
                     actualOutput: fastReaderRes.text,
+                    gradedExpected: qaCase.expected,
                     readerLatencyMs: fastReaderLatencyMs,
                     tokensIn: fastReaderRes.tokensIn,
                     tokensOut: fastReaderRes.tokensOut,
@@ -4427,6 +5505,7 @@ async function main() {
                   actualOutput: readerRes.text,
                   retrievedCount: excerpts.length,
                   deliveredTokens,
+                  deliveredTurns,
                   retrieveLatencyMs,
                   readerLatencyMs,
                   queryLatencyMs,
@@ -4519,6 +5598,13 @@ async function main() {
       caseResultsByVendor.set(vendorId, orderedCases);
 
       effectiveEvidenceConfigs.push(activeEvidenceConfig);
+      effectiveEvidenceConfigsByVendor.set(vendorId, activeEvidenceConfig);
+
+      const retrievalUnitDesc = describeVendorRetrievalUnit(
+        vendorId,
+        activeEvidenceConfig,
+        args,
+      );
 
       const summary = buildSystemSummary({
         vendorId,
@@ -4527,6 +5613,7 @@ async function main() {
         readerModel: activeEvidenceConfig.readerModel,
         embedderModel: activeEvidenceConfig.embedderModel,
         topK: activeEvidenceConfig.topK,
+        retrievalUnit: retrievalUnitDesc,
         strictJudgeModel: args.strictJudge,
         lenientJudgeModel: args.lenientJudge,
         conversationRecords: orderedConvRecords,
@@ -4545,11 +5632,21 @@ async function main() {
         };
       }
 
-      if (vendorHasStaleEvidenceInRejudge) {
-        summary.staleEvidenceWarning =
-          vendorId === 'mastra_semantic_recall'
-            ? 'Rejudged from a historical checkpoint recorded prior to the Mastra messageRange={before:0,after:0} chronological neighbor-truncation fix; re-run Mastra ingestion for valid full-timeline top-K recall.'
-            : `Rejudged from saved checkpoint evidence (${activeEvidenceSignature}, prompt ${activeEvidenceConfig.readerPromptVersion}) whose evidence signature predates the current harness revision.`;
+      const staleWarning = buildStaleEvidenceWarning(
+        vendorId,
+        activeEvidenceConfig,
+        activeEvidenceSignature,
+        vendorHasStaleEvidenceInRejudge,
+      );
+      if (staleWarning) {
+        summary.staleEvidenceWarning = staleWarning;
+      }
+
+      if (vendorId === 'mastra_semantic_recall') {
+        summary.messageRange =
+          activeEvidenceConfig.messageRange ??
+          activeEvidenceConfig.mastraConfig?.messageRange ??
+          (args.rejudgeOnly ? null : resolveMastraMessageRange(args));
       }
 
       if (vendorId === 'agentos_cognitive_hybrid') {
@@ -4561,8 +5658,9 @@ async function main() {
 
       if (vendorId === 'agentos_cognitive_hybrid' && summary.localRerankStatusCounts) {
         const c = summary.localRerankStatusCounts;
+        const skippedTotal = (c.skipped ?? 0) + (c['skipped-selective'] ?? 0);
         process.stderr.write(
-          `[${vendorId}] localRerankStatus: applied=${c.applied ?? 0} skipped=${c.skipped ?? 0} ` +
+          `[${vendorId}] localRerankStatus: applied=${c.applied ?? 0} skipped=${skippedTotal} (selective=${c['skipped-selective'] ?? 0}) ` +
             `timeout=${c.timeout ?? 0} unavailable=${c.unavailable ?? 0} ` +
             `loading=${c.loading ?? 0} error=${c.error ?? 0} backoff=${c.backoff ?? 0} none=${c.none ?? 0}\n`,
         );
@@ -4570,7 +5668,7 @@ async function main() {
 
       if (fastEnabledForVendor) {
         const resolvedFastReader =
-          activeEvidenceConfig.fastReaderModel ?? 'unknown';
+          activeEvidenceConfig.fastReaderModel ?? effectiveFastReaderArg ?? 'unknown';
         const fastSummary = buildSystemSummary({
           vendorId: 'agentos_cognitive_hybrid_fast_reader',
           meta: {
@@ -4582,6 +5680,7 @@ async function main() {
           readerModel: resolvedFastReader,
           embedderModel: activeEvidenceConfig.embedderModel,
           topK: activeEvidenceConfig.topK,
+          retrievalUnit: retrievalUnitDesc,
           strictJudgeModel: args.strictJudge,
           lenientJudgeModel: args.lenientJudge,
           conversationRecords: orderedConvRecords,
@@ -4597,14 +5696,34 @@ async function main() {
       systemsOut[vendorId] = summary;
     }
 
-    // 3. Exact paired McNemar tests against AgentOS
+    // 3. Exact paired McNemar tests against AgentOS (gated on cross-vendor evidence compatibility)
     const pairwiseVsAgentos = {};
     const agentosCases = caseResultsByVendor.get('agentos_cognitive_hybrid');
+    const agentosEvCfg = effectiveEvidenceConfigsByVendor.get('agentos_cognitive_hybrid');
     if (agentosCases) {
       for (const competitorId of args.vendors) {
         if (competitorId === 'agentos_cognitive_hybrid') continue;
         const compCases = caseResultsByVendor.get(competitorId);
         if (!compCases) continue;
+        const compEvCfg = effectiveEvidenceConfigsByVendor.get(competitorId);
+        const compat = verifyCrossVendorEvidenceCompatibility(agentosEvCfg, compEvCfg);
+
+        const pairwiseWarnings = [];
+        if (systemsOut.agentos_cognitive_hybrid?.staleEvidenceWarning) {
+          pairwiseWarnings.push(
+            `agentos_cognitive_hybrid: ${systemsOut.agentos_cognitive_hybrid.staleEvidenceWarning}`,
+          );
+        }
+        if (systemsOut[competitorId]?.staleEvidenceWarning) {
+          pairwiseWarnings.push(
+            `${competitorId}: ${systemsOut[competitorId].staleEvidenceWarning}`,
+          );
+        }
+        if (!compat.compatible) {
+          pairwiseWarnings.push(
+            `Uncontrolled cross-checkpoint comparison (${compat.reasons.join('; ')}); paired significance suppressed.`,
+          );
+        }
 
         const strictMcnemar = pairedMcNemarExactP(
           agentosCases.map((c) => ({ caseId: c.caseId, passed: Boolean(c.strict?.passed) })),
@@ -4620,6 +5739,11 @@ async function main() {
 
         pairwiseVsAgentos[competitorId] = {
           competitor: competitorId,
+          controlledSharedBudget: compat.compatible,
+          ...(compat.reasons.length > 0 ? { compatibilityIssues: compat.reasons } : {}),
+          ...(pairwiseWarnings.length > 0 ? { warnings: pairwiseWarnings } : {}),
+          agentosRetrievalUnit: systemsOut.agentos_cognitive_hybrid.retrievalUnit ?? null,
+          competitorRetrievalUnit: systemsOut[competitorId].retrievalUnit ?? null,
           totalPaired: strictMcnemar.totalPaired,
           agentosAccuracyPct: agentosAcc,
           competitorAccuracyPct: compAcc,
@@ -4629,8 +5753,8 @@ async function main() {
           concordantPass: strictMcnemar.concordantPass,
           concordantFail: strictMcnemar.concordantFail,
           discordantPairs: strictMcnemar.discordant,
-          exactMcNemarP: round6(strictMcnemar.pValue),
-          significantAt05: strictMcnemar.significant,
+          exactMcNemarP: compat.compatible ? round6(strictMcnemar.pValue) : null,
+          significantAt05: compat.compatible ? strictMcnemar.significant : null,
           strictJudge: {
             judgeModel: args.strictJudge,
             agentosOnlyPassed: strictMcnemar.b,
@@ -4638,8 +5762,8 @@ async function main() {
             concordantPass: strictMcnemar.concordantPass,
             concordantFail: strictMcnemar.concordantFail,
             discordantPairs: strictMcnemar.discordant,
-            exactMcNemarP: round6(strictMcnemar.pValue),
-            significantAt05: strictMcnemar.significant,
+            exactMcNemarP: compat.compatible ? round6(strictMcnemar.pValue) : null,
+            significantAt05: compat.compatible ? strictMcnemar.significant : null,
           },
           lenientJudge: {
             judgeModel: args.lenientJudge,
@@ -4648,8 +5772,8 @@ async function main() {
             concordantPass: lenientMcnemar.concordantPass,
             concordantFail: lenientMcnemar.concordantFail,
             discordantPairs: lenientMcnemar.discordant,
-            exactMcNemarP: round6(lenientMcnemar.pValue),
-            significantAt05: lenientMcnemar.significant,
+            exactMcNemarP: compat.compatible ? round6(lenientMcnemar.pValue) : null,
+            significantAt05: compat.compatible ? lenientMcnemar.significant : null,
           },
         };
       }
@@ -4692,13 +5816,37 @@ async function main() {
     );
 
     const promptClause =
-      protocolPromptVersion && protocolPromptVersion !== 'unknown'
+      protocolPromptVersion &&
+      protocolPromptVersion !== 'unknown' &&
+      protocolPromptVersion !== 'mixed-across-checkpoints'
         ? `identical ${protocolPromptVersion} reader prompt`
-        : 'shared reader prompt (version not recorded in legacy checkpoint)';
+        : protocolPromptVersion === 'mixed-across-checkpoints'
+          ? 'checkpoint-specific reader prompt versions (mixed across checkpoints)'
+          : 'shared reader prompt (version not recorded in legacy checkpoint)';
     const embedderClause =
-      protocolEmbedderModel && protocolEmbedderModel !== 'unknown'
+      protocolEmbedderModel &&
+      protocolEmbedderModel !== 'unknown' &&
+      protocolEmbedderModel !== 'mixed-across-checkpoints'
         ? `${protocolEmbedderModel} embedder`
-        : 'shared embedder';
+        : protocolEmbedderModel === 'mixed-across-checkpoints'
+          ? 'checkpoint-specific embedders'
+          : 'shared embedder';
+    const retrievalUnitsByVendor = {};
+    const unitSummaries = [];
+    for (const vId of args.vendors) {
+      const cfg = effectiveEvidenceConfigsByVendor.get(vId);
+      const unitText = describeVendorRetrievalUnit(vId, cfg, args);
+      retrievalUnitsByVendor[vId] = unitText;
+      unitSummaries.push(`${vId}: ${unitText}`);
+    }
+    const hasMixedBudget =
+      protocolReaderModel === 'mixed-across-checkpoints' ||
+      protocolEmbedderModel === 'mixed-across-checkpoints' ||
+      protocolTopK === 'mixed-across-checkpoints' ||
+      protocolPromptVersion === 'mixed-across-checkpoints';
+    const budgetDisclosure = hasMixedBudget
+      ? `Checkpoints carry heterogeneous recorded evidence budgets (controlledSharedBudget=false on incompatible pairs); vendor retrieval units: ${unitSummaries.join('; ')}.`
+      : `Every vendor shares the ${promptClause}, ${protocolReaderModel} reader model, ${embedderClause}, and dual strict/lenient judge rubrics, with native per-vendor retrieval units at recallTopK=${protocolTopK} (${unitSummaries.join('; ')}).`;
 
     const receipt = {
       schemaVersion: RECEIPT_SCHEMA_VERSION,
@@ -4725,9 +5873,11 @@ async function main() {
         startedAt,
         evaluatedAt: completedAt,
         readerModel: protocolReaderModel,
-        fastReaderModel: args.fastReader === null ? null : protocolFastReaderModel,
+        fastReaderModel:
+          additionalSlices.agentos_cognitive_hybrid_fast_reader?.readerModel ?? null,
         embedderModel: protocolEmbedderModel,
         recallTopK: protocolTopK,
+        retrievalUnitsByVendor,
         strictJudgeModel: args.strictJudge,
         lenientJudgeModel: args.lenientJudge,
         judgeRubricVersion: RUBRIC_VERSION,
@@ -4740,7 +5890,7 @@ async function main() {
         concurrency: args.concurrency,
         maxUsdCap: args.maxUsd,
         totalRunUsd: round4(spendLedger.totalUsd),
-        isolationPolicy: `Each conversationId is ingested once per vendor into a fresh, isolated per-(vendor, conversationId) store; all selected QA pairs for that conversation execute strictly read-only against that store without writing QA questions or answers back into memory, and the store is closed and destroyed immediately after that conversation finishes. Every vendor shares the ${promptClause}, reader model, ${embedderClause}, top-K budget, and dual strict/lenient judge rubrics.`,
+        isolationPolicy: `Each conversationId is ingested once per vendor into a fresh, isolated per-(vendor, conversationId) store; all selected QA pairs for that conversation execute strictly read-only against that store without writing QA questions or answers back into memory, and the store is closed and destroyed immediately after that conversation finishes. ${budgetDisclosure}`,
         runnerPath: 'vendors/run-locomo-vendors.mjs',
       },
       penfieldAuditContext: PENFIELD_AUDIT_CONTEXT,

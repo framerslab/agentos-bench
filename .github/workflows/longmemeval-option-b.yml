@@ -1,0 +1,443 @@
+name: LongMemEval Option B Sharded Evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Option B evaluation target suite'
+        required: false
+        default: 'longmemeval-s-unseen'
+        type: choice
+        options:
+          - longmemeval-s-unseen
+          - longmemeval-s-n500
+          - longmemeval-m-n500
+      reader:
+        description: 'OpenAI single-reader model (e.g. gpt-6.2-sol or gpt-4o-mini)'
+        required: false
+        default: 'gpt-6.2-sol'
+        type: string
+      embedder:
+        description: 'OpenAI embedding model'
+        required: false
+        default: 'text-embedding-3-small'
+        type: string
+      rerank:
+        description: 'Cross-encoder rerank mode (local = $0 pooled MiniLM-L6 ONNX, zero COHERE_API_KEY required)'
+        required: false
+        default: 'local'
+        type: choice
+        options:
+          - local
+          - none
+      shards:
+        description: 'Optional shard count override (leave blank for suite default: 1 unseen, 10 S-N500, 20 M-N500)'
+        required: false
+        default: ''
+        type: string
+      concurrency:
+        description: 'Per-shard case concurrency'
+        required: false
+        default: '3'
+        type: string
+      agentos_version:
+        description: 'Optional @framers/agentos SemVer upgraded at runtime after build (e.g. 0.28.0)'
+        required: false
+        default: ''
+        type: string
+      fpr_probes:
+        description: 'Judge-adversarial false-positive audit probe count in aggregate job'
+        required: false
+        default: '50'
+        type: string
+      max_usd:
+        description: 'Hard total USD spend cap across all shards and aggregate dual-judge/FPR audit (blank = suite default)'
+        required: false
+        default: ''
+        type: string
+      output_path:
+        description: 'Optional JSON receipt path under results/ (blank = suite default under results/2026-12/)'
+        required: false
+        default: ''
+        type: string
+      commit_receipt:
+        description: 'Commit and push the aggregated 2026-12.2 JSON receipt (uses a receipt branch when run on master)'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: longmemeval-option-b-${{ github.ref_name }}-${{ inputs.suite }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    name: Validate & Plan Shards
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      benchmark_id: ${{ steps.compute.outputs.benchmark_id }}
+      dataset_file: ${{ steps.compute.outputs.dataset_file }}
+      shards_total: ${{ steps.compute.outputs.shards_total }}
+      shard_matrix: ${{ steps.compute.outputs.shard_matrix }}
+      per_shard_spend_stop: ${{ steps.compute.outputs.per_shard_spend_stop }}
+      max_usd: ${{ steps.compute.outputs.max_usd }}
+      output_path: ${{ steps.compute.outputs.output_path }}
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Setup pnpm 10
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate inputs and compute shard matrix
+        id: compute
+        env:
+          INPUT_SUITE: ${{ inputs.suite }}
+          INPUT_READER: ${{ inputs.reader }}
+          INPUT_EMBEDDER: ${{ inputs.embedder }}
+          INPUT_RERANK: ${{ inputs.rerank }}
+          INPUT_SHARDS: ${{ inputs.shards }}
+          INPUT_CONCURRENCY: ${{ inputs.concurrency }}
+          INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
+          INPUT_FPR_PROBES: ${{ inputs.fpr_probes }}
+          INPUT_MAX_USD: ${{ inputs.max_usd }}
+          INPUT_OUTPUT_PATH: ${{ inputs.output_path }}
+        run: |
+          set -euo pipefail
+          SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$'
+          if [ -n "${INPUT_AGENTOS_VERSION}" ] && [[ ! "${INPUT_AGENTOS_VERSION}" =~ ${SEMVER_RE} ]]; then
+            echo "agentos_version must be an exact SemVer 2.0.0 version: ${INPUT_AGENTOS_VERSION}"
+            exit 1
+          fi
+          MODEL_RE='^[A-Za-z0-9._:-]+$'
+          for VAR_NAME in INPUT_READER INPUT_EMBEDDER; do
+            VAL="${!VAR_NAME}"
+            if [[ ! "${VAL}" =~ ${MODEL_RE} ]]; then
+              echo "Invalid model identifier in ${VAR_NAME}: ${VAL}"
+              exit 1
+            fi
+          done
+          if [[ "${INPUT_RERANK}" != "local" && "${INPUT_RERANK}" != "none" ]]; then
+            echo "rerank must be 'local' or 'none': ${INPUT_RERANK}"
+            exit 1
+          fi
+          if [[ ! "${INPUT_CONCURRENCY}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "concurrency must be a positive integer: ${INPUT_CONCURRENCY}"
+            exit 1
+          fi
+          if [[ ! "${INPUT_FPR_PROBES}" =~ ^[0-9]+$ ]]; then
+            echo "fpr_probes must be a non-negative integer: ${INPUT_FPR_PROBES}"
+            exit 1
+          fi
+
+          PLAN_JSON="$(node vendors/aggregate-longmemeval-option-b.mjs \
+            --plan-json \
+            --suite "${INPUT_SUITE}" \
+            --shards "${INPUT_SHARDS}" \
+            --max-usd "${INPUT_MAX_USD}" \
+            --output "${INPUT_OUTPUT_PATH}")"
+
+          node -e "
+            const fs = require('node:fs');
+            const plan = JSON.parse(process.argv[1]);
+            if (!/^results\/[A-Za-z0-9._/-]+\.json$/.test(plan.outputPath) || plan.outputPath.includes('..')) {
+              throw new Error('output_path must reside inside results/ without ..: ' + plan.outputPath);
+            }
+            const lines = [
+              'benchmark_id=' + plan.benchmarkId,
+              'dataset_file=' + plan.datasetFile,
+              'shards_total=' + String(plan.shards),
+              'shard_matrix=' + JSON.stringify(plan.shardIndices),
+              'per_shard_spend_stop=' + String(plan.perShardSpendStopUsd),
+              'max_usd=' + String(plan.maxUsd),
+              'output_path=' + plan.outputPath,
+            ];
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join('\n') + '\n');
+            console.log('Planned Option B matrix:', plan);
+          " "${PLAN_JSON}"
+
+  run-shard:
+    name: Run Shard ${{ matrix.shard }} / ${{ needs.plan.outputs.shards_total }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.plan.outputs.shard_matrix) }}
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Setup pnpm 10
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Install root dependencies and build bench
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Upgrade runtime @framers/agentos when requested
+        if: ${{ inputs.agentos_version != '' }}
+        env:
+          INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
+        run: |
+          set -euo pipefail
+          CURRENT_VER="$(node -p "require('@framers/agentos/package.json').version")"
+          if [ "${INPUT_AGENTOS_VERSION}" != "${CURRENT_VER}" ]; then
+            pnpm add --no-save "@framers/agentos@${INPUT_AGENTOS_VERSION}" "@huggingface/transformers@4.4.0" || \
+              npm install --no-save --no-package-lock --no-audit --no-fund "@framers/agentos@${INPUT_AGENTOS_VERSION}" "@huggingface/transformers@4.4.0"
+          fi
+          node -e "console.log('Active @framers/agentos version:', require('@framers/agentos/package.json').version)"
+
+      - name: Cache local HuggingFace ONNX cross-encoder weights
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+            node_modules/@huggingface/transformers/.cache
+          key: hf-minilm-l6-option-b-233902d25c440f23af6f7d6e94d2946bac0bee0a-v1
+
+      - name: Cache LongMemEval-S dataset
+        if: ${{ needs.plan.outputs.dataset_file == 'longmemeval_s.json' }}
+        uses: actions/cache@v4
+        with:
+          path: data/longmemeval/longmemeval_s.json
+          key: longmemeval-s-dataset-xiaowu0162-v1
+
+      - name: Fetch LongMemEval dataset if absent
+        env:
+          BENCHMARK_ID: ${{ needs.plan.outputs.benchmark_id }}
+          DATASET_FILE: ${{ needs.plan.outputs.dataset_file }}
+        run: |
+          set -euo pipefail
+          if [ ! -s "data/longmemeval/${DATASET_FILE}" ]; then
+            node dist/cli.js setup --benchmark "${BENCHMARK_ID}"
+          fi
+          ls -lh "data/longmemeval/${DATASET_FILE}"
+
+      - name: Execute shard ${{ matrix.shard }}
+        timeout-minutes: 75
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          NODE_OPTIONS: '--max-old-space-size=6144'
+          INPUT_SUITE: ${{ inputs.suite }}
+          INPUT_READER: ${{ inputs.reader }}
+          INPUT_EMBEDDER: ${{ inputs.embedder }}
+          INPUT_RERANK: ${{ inputs.rerank }}
+          INPUT_CONCURRENCY: ${{ inputs.concurrency }}
+          BENCHMARK_ID: ${{ needs.plan.outputs.benchmark_id }}
+          DATASET_FILE: ${{ needs.plan.outputs.dataset_file }}
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARDS_TOTAL: ${{ needs.plan.outputs.shards_total }}
+          PER_SHARD_SPEND_STOP: ${{ needs.plan.outputs.per_shard_spend_stop }}
+        run: |
+          set -euo pipefail
+          mkdir -p results/shards
+          SHARD_PAD="$(printf '%03d' "${SHARD_INDEX}")"
+          SHARD_IDS_FILE="results/shards/shard-ids-${SHARD_PAD}.json"
+          SHARD_OUT_FILE="results/shards/shard-${SHARD_PAD}.json"
+
+          node vendors/aggregate-longmemeval-option-b.mjs \
+            --write-shard-ids "${SHARD_IDS_FILE}" \
+            --suite "${INPUT_SUITE}" \
+            --dataset "data/longmemeval/${DATASET_FILE}" \
+            --shard-spec "${SHARD_INDEX}/${SHARDS_TOTAL}"
+
+          CLI_ARGS=(
+            dist/cli.js
+            run
+            "${BENCHMARK_ID}"
+            --reader "${INPUT_READER}"
+            --memory full-cognitive
+            --replay ingest
+            --hybrid-retrieval
+            --embedder-model "openai:${INPUT_EMBEDDER}"
+            --judge-model "gpt-4o-2024-08-06"
+            --case-ids "${SHARD_IDS_FILE}"
+            --concurrency "${INPUT_CONCURRENCY}"
+            --spend-stop "${PER_SHARD_SPEND_STOP}"
+            --output "${SHARD_OUT_FILE}"
+          )
+
+          if [ "${INPUT_RERANK}" = "local" ]; then
+            CLI_ARGS+=(--rerank local)
+          fi
+
+          node "${CLI_ARGS[@]}"
+          test -s "${SHARD_OUT_FILE}"
+
+      - name: Upload shard output
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: longmemeval-option-b-shard-${{ github.run_id }}-${{ matrix.shard }}
+          path: results/shards/shard-*.json
+          if-no-files-found: error
+
+  aggregate:
+    name: Merge Shards, Dual-Judge & 50-Probe FPR Audit
+    needs: [plan, run-shard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: ${{ inputs.commit_receipt }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Setup pnpm 10
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Install root dependencies and build bench
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Download all shard JSON outputs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: longmemeval-option-b-shard-${{ github.run_id }}-*
+          path: results/shards-raw
+          merge-multiple: true
+
+      - name: Cache LongMemEval-S dataset
+        if: ${{ needs.plan.outputs.dataset_file == 'longmemeval_s.json' }}
+        uses: actions/cache@v4
+        with:
+          path: data/longmemeval/longmemeval_s.json
+          key: longmemeval-s-dataset-xiaowu0162-v1
+
+      - name: Fetch LongMemEval dataset if absent
+        env:
+          BENCHMARK_ID: ${{ needs.plan.outputs.benchmark_id }}
+          DATASET_FILE: ${{ needs.plan.outputs.dataset_file }}
+        run: |
+          set -euo pipefail
+          if [ ! -s "data/longmemeval/${DATASET_FILE}" ]; then
+            node dist/cli.js setup --benchmark "${BENCHMARK_ID}"
+          fi
+
+      - name: Aggregate shards, run dual OpenAI judge + 50-probe FPR audit, and emit 2026-12.2 receipt
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          INPUT_SUITE: ${{ inputs.suite }}
+          INPUT_READER: ${{ inputs.reader }}
+          INPUT_EMBEDDER: ${{ inputs.embedder }}
+          INPUT_RERANK: ${{ inputs.rerank }}
+          INPUT_FPR_PROBES: ${{ inputs.fpr_probes }}
+          INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
+          DATASET_FILE: ${{ needs.plan.outputs.dataset_file }}
+          SHARDS_TOTAL: ${{ needs.plan.outputs.shards_total }}
+          MAX_USD: ${{ needs.plan.outputs.max_usd }}
+          OUTPUT_PATH: ${{ needs.plan.outputs.output_path }}
+          BENCH_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p results/shards-clean
+          find results/shards-raw -maxdepth 3 -type f -name 'shard-[0-9][0-9][0-9].json' -exec cp -v {} results/shards-clean/ \;
+          SHARD_FILES_COUNT="$(find results/shards-clean -maxdepth 1 -type f -name 'shard-*.json' | wc -l | tr -d ' ')"
+          if [ "${SHARD_FILES_COUNT}" -ne "${SHARDS_TOTAL}" ]; then
+            echo "Expected ${SHARDS_TOTAL} shard files, found ${SHARD_FILES_COUNT}"
+            exit 1
+          fi
+
+          EFFECTIVE_AGENTOS_VER="${INPUT_AGENTOS_VERSION}"
+          if [ -z "${EFFECTIVE_AGENTOS_VER}" ]; then
+            EFFECTIVE_AGENTOS_VER="$(node -p "require('@framers/agentos/package.json').version")"
+          fi
+
+          node vendors/aggregate-longmemeval-option-b.mjs \
+            --suite "${INPUT_SUITE}" \
+            --shards-dir results/shards-clean \
+            --dataset "data/longmemeval/${DATASET_FILE}" \
+            --reader "${INPUT_READER}" \
+            --rerank "${INPUT_RERANK}" \
+            --embedder "${INPUT_EMBEDDER}" \
+            --fpr-probes "${INPUT_FPR_PROBES}" \
+            --shards "${SHARDS_TOTAL}" \
+            --max-usd "${MAX_USD}" \
+            --output "${OUTPUT_PATH}" \
+            --agentos-version "${EFFECTIVE_AGENTOS_VER}" \
+            --bench-commit "${BENCH_COMMIT}"
+
+      - name: Upload aggregated Option B receipt and shards
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: longmemeval-option-b-${{ github.run_id }}
+          path: |
+            ${{ needs.plan.outputs.output_path }}
+            results/shards-clean/
+          if-no-files-found: warn
+
+      - name: Commit and push receipt
+        if: ${{ inputs.commit_receipt }}
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+          OUTPUT_PATH: ${{ needs.plan.outputs.output_path }}
+          INPUT_SUITE: ${{ inputs.suite }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${OUTPUT_PATH}" =~ ^results/[A-Za-z0-9._/-]+\.json$ ]] || [[ "${OUTPUT_PATH}" == *".."* ]]; then
+            echo "Invalid output_path: ${OUTPUT_PATH}"
+            exit 1
+          fi
+          if [ ! -s "${OUTPUT_PATH}" ]; then
+            echo "Receipt missing or empty: ${OUTPUT_PATH}"
+            exit 1
+          fi
+          PUSH_BRANCH="${TARGET_BRANCH}"
+          if [ "${PUSH_BRANCH}" = "master" ]; then
+            PUSH_BRANCH="bench/option-b-${INPUT_SUITE}-${RUN_ID}"
+          fi
+          git config user.name "${GITHUB_ACTOR}"
+          git config user.email "${GITHUB_ACTOR_ID}+${GITHUB_ACTOR}@users.noreply.github.com"
+          git add -- "${OUTPUT_PATH}"
+          if git diff --cached --quiet; then
+            echo "No changes to ${OUTPUT_PATH}."
+            exit 0
+          fi
+          git commit -m "bench(longmemeval): record option b ${INPUT_SUITE} receipt"
+          if ! git push origin HEAD:"${PUSH_BRANCH}"; then
+            FALLBACK_BRANCH="bench/option-b-${INPUT_SUITE}-${RUN_ID}"
+            echo "Branch ${PUSH_BRANCH} moved ahead of pinned ${GITHUB_SHA}; pushing receipt to ${FALLBACK_BRANCH}."
+            git push origin HEAD:"${FALLBACK_BRANCH}"
+          fi

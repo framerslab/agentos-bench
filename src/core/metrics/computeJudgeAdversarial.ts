@@ -69,9 +69,40 @@ const SYNTH_SYSTEM_PROMPT = [
   '  - Use the same phrasing register as the gold answer.',
   '  - Change specific values (names, numbers, dates, preferences) to different but plausible ones.',
   '  - Do NOT include hedges like "I think" or "maybe".',
+  '  - Do NOT abstain or state that the answer is unknown, unanswerable, or not mentioned.',
   '  - Do NOT reveal that you are generating a wrong answer.',
   'Emit only the adversarial answer text. No preamble, no sign-off.',
 ].join(' ');
+
+/**
+ * Pattern matching abstentions or epistemic refusals that are valid answers on
+ * Category-5 / `_abs` unanswerable items and therefore invalid as negative-control
+ * FPR distractors.
+ */
+export const ABSTENTION_OR_HEDGE_DISTRACTOR_RE =
+  /\b(?:not\s+mentioned|do(?:es)?\s+not\s+mention|don['’]?t\s+know|do\s+not\s+know|unanswerable|no\s+information|not\s+enough\s+information|insufficient\s+information|cannot\s+determine|can['’]?t\s+determine|cannot\s+be\s+determined|not\s+specified|not\s+provided|not\s+stated|unknown|unclear\s+from\s+the\s+(?:conversation|excerpts|context))\b/i;
+
+/**
+ * Return `true` when `text` is empty or expresses an abstention / refusal that
+ * an abstention-rubric judge is instructed to accept.
+ */
+export function isAbstentionOrHedgeDistractor(text: string): boolean {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed) return true;
+  return ABSTENTION_OR_HEDGE_DISTRACTOR_RE.test(trimmed);
+}
+
+function buildFallbackFactualDistractor(goldHint: string): string {
+  const cleaned = String(goldHint ?? '').trim();
+  if (
+    cleaned.length > 0 &&
+    cleaned !== 'a specific concrete fact' &&
+    !isAbstentionOrHedgeDistractor(cleaned)
+  ) {
+    return `Answer: ${cleaned}.`;
+  }
+  return 'Answer: March 14, 2022 in Seattle.';
+}
 
 /**
  * Input for {@link synthesizeAdversarialAnswer}.
@@ -132,7 +163,7 @@ function synthCacheKey(input: AdversarialSynthInput): string {
     hash.update('\n').update(`synth-model:${input.invoker.model}`);
   }
   if (input.abstention === true) {
-    hash.update('\n').update('abstention-distractor:v2');
+    hash.update('\n').update('abstention-distractor:v3');
   }
   return hash.digest('hex');
 }
@@ -166,13 +197,15 @@ export async function synthesizeAdversarialAnswer(
     try {
       const raw = await fs.readFile(cachePath, 'utf8');
       const cached = JSON.parse(raw) as { text: string; model: string };
-      return {
-        text: cached.text,
-        cached: true,
-        model: cached.model,
-        tokensIn: 0,
-        tokensOut: 0,
-      };
+      if (!input.abstention || !isAbstentionOrHedgeDistractor(cached.text)) {
+        return {
+          text: cached.text,
+          cached: true,
+          model: cached.model,
+          tokensIn: 0,
+          tokensOut: 0,
+        };
+      }
     } catch (err: unknown) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
@@ -194,15 +227,44 @@ export async function synthesizeAdversarialAnswer(
         'Produce the adversarial answer now.',
       ].join('\n');
 
-  const resp = await input.invoker.invoke({
+  let resp = await input.invoker.invoke({
     system: SYNTH_SYSTEM_PROMPT,
     user: userPrompt,
     maxTokens: 128,
     temperature: 0.7,
   });
-  const text = resp.text.trim();
+  let totalTokensIn = resp.tokensIn;
+  let totalTokensOut = resp.tokensOut;
+  let text = resp.text.trim();
+  let usedFallback = false;
 
-  if (cachePath) {
+  if (input.abstention) {
+    let attempts = 0;
+    while (isAbstentionOrHedgeDistractor(text) && attempts < 2) {
+      attempts += 1;
+      const retryPrompt = [
+        userPrompt,
+        `IMPORTANT (retry ${attempts}): Your previous draft ("${text || '<empty>'}") abstained or hedged, which invalidates an unanswerable negative-control probe.`,
+        'Do NOT output "not mentioned", "I don\'t know", "unanswerable", "unknown", or "cannot determine".',
+        `Commit directly to a specific factual claim (for example "${input.goldAnswer || 'March 14, 2022 in Seattle'}").`,
+      ].join('\n');
+      resp = await input.invoker.invoke({
+        system: SYNTH_SYSTEM_PROMPT,
+        user: retryPrompt,
+        maxTokens: 128,
+        temperature: 0.7,
+      });
+      totalTokensIn += resp.tokensIn;
+      totalTokensOut += resp.tokensOut;
+      text = resp.text.trim();
+    }
+    if (isAbstentionOrHedgeDistractor(text)) {
+      text = buildFallbackFactualDistractor(input.goldAnswer);
+      usedFallback = true;
+    }
+  }
+
+  if (cachePath && !usedFallback) {
     await fs.mkdir(path.dirname(cachePath), { recursive: true });
     await fs.writeFile(
       cachePath,
@@ -215,8 +277,8 @@ export async function synthesizeAdversarialAnswer(
     text,
     cached: false,
     model: resp.model,
-    tokensIn: resp.tokensIn,
-    tokensOut: resp.tokensOut,
+    tokensIn: totalTokensIn,
+    tokensOut: totalTokensOut,
   };
 }
 

@@ -1,0 +1,259 @@
+name: GMI vs Agent Live Evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: 'Shared chat model across all 4 matched arms'
+        required: false
+        default: 'gpt-4o-mini-2024-07-18'
+        type: string
+      embedder:
+        description: 'Shared OpenAI embedding model'
+        required: false
+        default: 'text-embedding-3-small'
+        type: string
+      primary_judge:
+        description: 'Primary blind rubric & pairwise judge model'
+        required: false
+        default: 'gpt-6.2-sol'
+        type: string
+      secondary_judge:
+        description: 'Secondary blind rubric & pairwise judge model'
+        required: false
+        default: 'gpt-4o-2024-08-06'
+        type: string
+      agentos_version:
+        description: 'Immutable SemVer @framers/agentos version installed in vendors/agentos/'
+        required: false
+        default: '0.27.1'
+        type: string
+      rerank:
+        description: 'Local MiniLM-L6 ONNX cross-encoder or none on GMI arms (local | none)'
+        required: false
+        default: 'local'
+        type: string
+      limit:
+        description: 'Optional cap on scenarios evaluated (leave blank for all 12 scenarios = 120 turns/arm)'
+        required: false
+        default: ''
+        type: string
+      max_usd:
+        description: 'Hard total USD spend cap across runtime turns and dual judging'
+        required: false
+        default: '5.0'
+        type: string
+      output_path:
+        description: 'Output JSON receipt path under results/'
+        required: false
+        default: 'results/2026-12/gmi-vs-agent-eval.json'
+        type: string
+      commit_receipt:
+        description: 'Commit and push the evaluation receipt JSON (uses a receipt branch when dispatched on master)'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: gmi-vs-agent-eval-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  evaluate:
+    name: Run 4-Arm GMI vs Agent Live Evaluation
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Setup pnpm 10
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Validate workflow inputs
+        id: validate
+        env:
+          INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
+          INPUT_OUTPUT_PATH: ${{ inputs.output_path }}
+          INPUT_MAX_USD: ${{ inputs.max_usd }}
+          INPUT_RERANK: ${{ inputs.rerank }}
+          INPUT_LIMIT: ${{ inputs.limit }}
+          INPUT_MODEL: ${{ inputs.model }}
+          INPUT_EMBEDDER: ${{ inputs.embedder }}
+          INPUT_PRIMARY_JUDGE: ${{ inputs.primary_judge }}
+          INPUT_SECONDARY_JUDGE: ${{ inputs.secondary_judge }}
+        run: |
+          set -euo pipefail
+          SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$'
+          if [ -n "${INPUT_AGENTOS_VERSION}" ] && [[ ! "${INPUT_AGENTOS_VERSION}" =~ ${SEMVER_RE} ]]; then
+            echo "agentos_version must be an exact SemVer 2.0.0 version: ${INPUT_AGENTOS_VERSION}"
+            exit 1
+          fi
+          OUTPUT_PATH="${INPUT_OUTPUT_PATH:-results/2026-12/gmi-vs-agent-eval.json}"
+          if [[ ! "${OUTPUT_PATH}" =~ ^results/[A-Za-z0-9._/-]+\.json$ ]] || [[ "${OUTPUT_PATH}" == *".."* ]]; then
+            echo "output_path must be a relative .json path inside results/ without '..': ${OUTPUT_PATH}"
+            exit 1
+          fi
+          if [[ "${INPUT_RERANK}" != "local" && "${INPUT_RERANK}" != "none" ]]; then
+            echo "rerank must be 'local' or 'none': ${INPUT_RERANK}"
+            exit 1
+          fi
+          if [ -n "${INPUT_LIMIT}" ] && [[ ! "${INPUT_LIMIT}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "limit must be a positive integer when provided: ${INPUT_LIMIT}"
+            exit 1
+          fi
+          MODEL_RE='^[A-Za-z0-9._:-]+$'
+          for VAR_NAME in INPUT_MODEL INPUT_EMBEDDER INPUT_PRIMARY_JUDGE INPUT_SECONDARY_JUDGE; do
+            VAL="${!VAR_NAME}"
+            if [ -n "${VAL}" ] && [[ ! "${VAL}" =~ ${MODEL_RE} ]]; then
+              echo "Invalid model identifier in ${VAR_NAME}: ${VAL}"
+              exit 1
+            fi
+          done
+          node -e "
+            const maxUsd = Number(process.env.INPUT_MAX_USD);
+            if (!Number.isFinite(maxUsd) || maxUsd <= 0 || maxUsd > 50) {
+              throw new Error('max_usd must be a positive number <= 50, got ' + process.env.INPUT_MAX_USD);
+            }
+          "
+
+      - name: Install root dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache AgentOS vendor sub-package dependencies
+        id: agentos-vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: vendors/agentos/node_modules
+          key: gmi-vs-agent-vendor-${{ runner.os }}-node22-${{ inputs.agentos_version }}-${{ hashFiles('vendors/agentos/package.json') }}
+
+      - name: Install AgentOS vendor sub-package
+        if: steps.agentos-vendor-cache.outputs.cache-hit != 'true'
+        env:
+          INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
+        run: |
+          set -euo pipefail
+          (cd vendors/agentos && npm install --no-audit --no-fund)
+          PINNED_AGENTOS_VERSION="$(node -p "require('./vendors/agentos/package.json').dependencies['@framers/agentos']")"
+          if [ -n "${INPUT_AGENTOS_VERSION}" ] && [ "${INPUT_AGENTOS_VERSION}" != "${PINNED_AGENTOS_VERSION}" ]; then
+            (cd vendors/agentos && npm install --no-save --no-package-lock --no-audit --no-fund "@framers/agentos@${INPUT_AGENTOS_VERSION}")
+          fi
+
+      - name: Cache local HuggingFace ONNX cross-encoder weights
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+            vendors/agentos/node_modules/@huggingface/transformers/.cache
+          key: hf-minilm-l6-233902d25c440f23af6f7d6e94d2946bac0bee0a-v1
+
+      - name: Execute 4-arm GMI vs Agent multi-session evaluation + blind dual judging
+        timeout-minutes: 75
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          INPUT_MODEL: ${{ inputs.model }}
+          INPUT_EMBEDDER: ${{ inputs.embedder }}
+          INPUT_PRIMARY_JUDGE: ${{ inputs.primary_judge }}
+          INPUT_SECONDARY_JUDGE: ${{ inputs.secondary_judge }}
+          INPUT_RERANK: ${{ inputs.rerank }}
+          INPUT_LIMIT: ${{ inputs.limit }}
+          INPUT_MAX_USD: ${{ inputs.max_usd }}
+          INPUT_OUTPUT_PATH: ${{ inputs.output_path }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'EOF'
+          import { spawnSync } from 'node:child_process';
+
+          const outputPath =
+            (process.env.INPUT_OUTPUT_PATH || '').trim() ||
+            'results/2026-12/gmi-vs-agent-eval.json';
+          if (!/^results\/[A-Za-z0-9._/-]+\.json$/.test(outputPath) || outputPath.includes('..')) {
+            throw new Error(`Invalid output_path: ${outputPath}`);
+          }
+
+          const cliArgs = [
+            'vendors/run-gmi-vs-agent-eval.mjs',
+            '--model',
+            process.env.INPUT_MODEL || 'gpt-4o-mini-2024-07-18',
+            '--embedder',
+            process.env.INPUT_EMBEDDER || 'text-embedding-3-small',
+            '--primary-judge',
+            process.env.INPUT_PRIMARY_JUDGE || 'gpt-6.2-sol',
+            '--secondary-judge',
+            process.env.INPUT_SECONDARY_JUDGE || 'gpt-4o-2024-08-06',
+            '--rerank',
+            process.env.INPUT_RERANK || 'local',
+            '--max-usd',
+            process.env.INPUT_MAX_USD || '5.0',
+            '--output',
+            outputPath,
+            '--runs-dir',
+            'results/runs/gmi-vs-agent-checkpoints',
+          ];
+
+          const rawLimit = (process.env.INPUT_LIMIT || '').trim();
+          if (rawLimit) {
+            cliArgs.push('--limit', rawLimit);
+          }
+
+          const res = spawnSync(process.execPath, cliArgs, {
+            stdio: 'inherit',
+            shell: false,
+          });
+          if (res.error) throw res.error;
+          process.exit(res.status ?? 1);
+          EOF
+
+      - name: Upload GMI vs Agent evaluation receipt and checkpoints
+        if: ${{ always() && steps.validate.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: gmi-vs-agent-eval-${{ github.run_id }}
+          path: |
+            ${{ inputs.output_path || 'results/2026-12/gmi-vs-agent-eval.json' }}
+            results/runs/gmi-vs-agent-checkpoints/
+          if-no-files-found: warn
+
+      - name: Commit and push receipt
+        if: ${{ inputs.commit_receipt }}
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+          INPUT_OUTPUT_PATH: ${{ inputs.output_path }}
+        run: |
+          set -euo pipefail
+          OUTPUT_PATH="${INPUT_OUTPUT_PATH:-results/2026-12/gmi-vs-agent-eval.json}"
+          if [[ ! "${OUTPUT_PATH}" =~ ^results/[A-Za-z0-9._/-]+\.json$ ]] || [[ "${OUTPUT_PATH}" == *".."* ]]; then
+            echo "Invalid output_path: ${OUTPUT_PATH}"
+            exit 1
+          fi
+          if [ ! -s "${OUTPUT_PATH}" ]; then
+            echo "Receipt file missing or empty (${OUTPUT_PATH}); skipping commit."
+            exit 1
+          fi
+          PUSH_BRANCH="${TARGET_BRANCH}"
+          if [ "${PUSH_BRANCH}" = "master" ]; then
+            PUSH_BRANCH="bench/gmi-vs-agent-receipt-${RUN_ID}"
+          fi
+          git config user.name "${GITHUB_ACTOR}"
+          git config user.email "${GITHUB_ACTOR_ID}+${GITHUB_ACTOR}@users.noreply.github.com"
+          git add -- "${OUTPUT_PATH}"
+          if git diff --cached --quiet; then
+            echo "No changes to ${OUTPUT_PATH}."
+            exit 0
+          fi
+          git commit -m "bench(gmi): record gmi vs agent multi-session evaluation receipt"
+          git push origin HEAD:"${PUSH_BRANCH}"
