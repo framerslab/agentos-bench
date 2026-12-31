@@ -85,8 +85,8 @@ describe('MarkdownLeaderboard', () => {
     expect(content).toContain('LongMemEval-S (500 cases');
     expect(content).toContain('AgentOS (`@framers/agentos`)');
     expect(content).toContain('94.0%');
-    expect(content).toContain('agentmemory (JordanMcCann)');
-    expect(content).toContain('96.2%');
+    expect(content).toMatch(/^\| agentmemory \(JordanMcCann\) \| Claude Opus 4\.6 \|.*\| 96\.2% \|.*\(https:\/\/github\.com\/JordanMcCann\/agentmemory\) \|$/m);
+    expect(content).toMatch(/^\| agentmemory \(rohitg00\) \| Claude Sonnet 5\.5 \|.*\| 92\.6% \|.*\(https:\/\/github\.com\/rohitg00\/agentmemory\/blob\/[0-9a-f]{40}\/website\/public\/longmemeval-answers\.json\) \|$/m);
 
     // Target line quotes the best published.
     expect(content).toMatch(/Target to beat: \*\*96\.[0-9]%\*\*/);
@@ -146,7 +146,8 @@ describe('MarkdownLeaderboard', () => {
   it('bestPublished returns the highest-scoring entry per benchmark', () => {
     const best = bestPublished('longmemeval-s');
     expect(best).toBeTruthy();
-    // agentmemory has the highest published number at 96.2%.
+    // JordanMcCann's agentmemory has the highest published number at 96.2%.
+    expect(best!.system).toBe('agentmemory (JordanMcCann)');
     expect(best!.accuracy).toBeGreaterThanOrEqual(0.96);
     expect(bestPublished('totally-fake-benchmark')).toBeUndefined();
   });
