@@ -1,0 +1,13 @@
+{
+  "name": "agentos-bench-vendor-agentmemory",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Isolated LoCoMo adapter for rohitg00/agentmemory.",
+  "type": "module",
+  "dependencies": {
+    "@agentmemory/agentmemory": "0.9.40"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
