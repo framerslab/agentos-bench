@@ -6,6 +6,10 @@ Our rows are produced by `@framers/agentos-bench` against the linked source data
 Competitor rows are lifted verbatim from their published sources or measured directly through [`vendors/`](../vendors/) reproduction adapters (see per-row citations and JSON receipts).
 Methodologies may differ; every row footnotes its reader LLM so comparisons stay honest.
 
+## About the April 2026 rows
+
+Every April 2026 row of ours on LongMemEval and LoCoMo was measured with a reader prompt that held hints from the benchmarks. It named items from the answer notes of five LongMemEval preference questions, gave opening lines for two of those answers, said how preference questions are graded, allowed answers that were one day off, and used three topics from one LoCoMo conversation as its sample refusals. The April judge used our own rubric `2026-04-18.1` in place of LongMemEval's prompts, and graded the 30 unanswerable questions as ordinary ones. The prompt was cleaned in [#51](https://github.com/framerslab/agentos-bench/pull/51) and the judge in [#17](https://github.com/framerslab/agentos-bench/pull/17) and [#19](https://github.com/framerslab/agentos-bench/pull/19). We did not rerun the April setup with the clean prompt, so we have not measured what the hints were worth. The December 2026 rows were run after those fixes.
+
 ## December 2026 Verified Summary (Memory, Live Vendor Pareto & Anti-Gaslighting)
 
 Full JSON receipts, per-category and per-cue-family breakdowns, reproduction CLI commands, and the primary academic and vendor bibliography live in **[`results/2026-12/README.md`](./2026-12/README.md)**.

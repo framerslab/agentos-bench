@@ -55,7 +55,7 @@ export const EXTRACT_SYSTEM_PROMPT = `You are a comprehensive fact-extraction as
 
 Rules:
 - Extract 5-20 facts per query. Err on the side of inclusion.
-- Preserve ALL literal tokens VERBATIM: names (Alice, Wells Fargo), dates (March 15, 2024-03-15), numeric amounts ($350,000, 5kg, 27:12), addresses, phone numbers, times, durations, product names, relationships, quantities. Do NOT paraphrase or abbreviate these.
+- Preserve ALL literal tokens VERBATIM: names (Alice, Northgate Insurance), dates (March 15, 2024-03-15), numeric amounts ($1,840, 5kg, 27:12), addresses, phone numbers, times, durations, product names, relationships, quantities. Do NOT paraphrase or abbreviate these.
 - Include facts that provide temporal context, causal ordering, or background even if not directly stated in the query. Multi-hop questions need supporting facts.
 - Quote exact phrases from the passages when a fact contains specific-value tokens.
 - If a passage says "User mentioned X on date Y", extract both X and Y as facts.
