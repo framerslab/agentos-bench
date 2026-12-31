@@ -1492,26 +1492,53 @@ describe('vendors/_shared/locomo.mjs', () => {
       }),
     ).rejects.toThrow(/saved question text/);
 
-    // Provenance preservation & incompatible CLI flag rejection under --rejudge-only
+    // Provenance preservation & incompatible CLI flag rejection under --rejudge-only:
+    // Legacy checkpoints without evidenceConfig report unavailable source fields as 'unknown' / null / {}
+    // and reject explicit reader/retrieval overrides because compatibility cannot be established.
     const legacyProv = locomoRunner.resolveRejudgeEvidenceConfig({
       vendorId: 'agentos_cognitive_hybrid',
       existingCheckpoint: { conversations: [legacySavedConv] },
       args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only']),
       datasetSha256: 'sha-ds-1',
-      currentSdkVersions: { '@framers/agentos': '0.27.1' },
       fastEnabledForVendor: true,
     }) as {
       isLegacyPreV12: boolean;
+      persistedEvidenceConfig: unknown;
       readerPromptVersion: string;
       caseExecutionOrder: string;
       readerModel: string;
+      embedderModel: string;
+      topK: number | null;
+      sdkVersions: Record<string, string>;
+      localReranker: unknown;
     };
     expect(legacyProv).toMatchObject({
       isLegacyPreV12: true,
-      readerPromptVersion: 'v11',
-      caseExecutionOrder: 'canonical-pre-shuffle',
-      readerModel: 'gpt-4o-2024-08-06',
+      persistedEvidenceConfig: null,
+      readerPromptVersion: 'unknown',
+      caseExecutionOrder: 'unknown',
+      readerModel: 'unknown',
+      embedderModel: 'unknown',
+      topK: null,
+      sdkVersions: {},
+      localReranker: null,
     });
+    expect(() =>
+      locomoRunner.resolveRejudgeEvidenceConfig({
+        vendorId: 'agentos_cognitive_hybrid',
+        existingCheckpoint: { conversations: [legacySavedConv] },
+        args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only', '--reader', 'gpt-4o-2024-08-06']),
+        datasetSha256: 'sha-ds-1',
+      }),
+    ).toThrow(/no saved evidenceConfig/);
+    expect(() =>
+      locomoRunner.resolveRejudgeEvidenceConfig({
+        vendorId: 'agentos_cognitive_hybrid',
+        existingCheckpoint: { conversations: [legacySavedConv] },
+        args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only', '--neighbor-window', '0']),
+        datasetSha256: 'sha-ds-1',
+      }),
+    ).toThrow(/no saved evidenceConfig/);
 
     const stampedEvidenceConfig = locomoRunner.buildCheckpointEvidenceConfig({
       vendorId: 'agentos_cognitive_hybrid',
@@ -1525,7 +1552,6 @@ describe('vendors/_shared/locomo.mjs', () => {
       existingCheckpoint: { evidenceConfig: stampedEvidenceConfig },
       args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only']),
       datasetSha256: 'sha-ds-1',
-      currentSdkVersions: { '@framers/agentos': '0.27.2' },
       fastEnabledForVendor: true,
     }) as {
       isLegacyPreV12: boolean;
@@ -1562,6 +1588,172 @@ describe('vendors/_shared/locomo.mjs', () => {
         datasetSha256: 'sha-ds-1',
       }),
     ).toThrow(/--neighbor-window/);
+
+    // Separate-directory (--rejudge-from-dir != --runs-dir) interruption & retry:
+    // Completed conversations written to --runs-dir are resumed on retry without repeating judge calls.
+    const tmpRejudgeRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'locomo-rejudge-retry-'));
+    try {
+      const priorDir = path.join(tmpRejudgeRoot, 'prior');
+      const runsDir = path.join(tmpRejudgeRoot, 'runs');
+      await fs.mkdir(priorDir, { recursive: true });
+      await fs.mkdir(runsDir, { recursive: true });
+
+      const qaCasesConv27 = qaCases.map((q) => ({
+        ...q,
+        id: q.id.replace('conv-26', 'conv-27'),
+        conversationId: 'conv-27',
+        question: `${q.question} (conv-27)`,
+      }));
+      const legacySavedConv27 = {
+        ...legacySavedConv,
+        conversationId: 'conv-27',
+        cases: legacySavedConv.cases.map((c) => ({
+          ...c,
+          caseId: c.caseId.replace('conv-26', 'conv-27'),
+          conversationId: 'conv-27',
+          question: `${c.question} (conv-27)`,
+        })),
+      };
+
+      const sourcePath = path.join(priorDir, 'agentos_cognitive_hybrid.json');
+      const progressPath = path.join(runsDir, 'agentos_cognitive_hybrid.json');
+      await fs.writeFile(
+        sourcePath,
+        JSON.stringify({
+          vendorId: 'agentos_cognitive_hybrid',
+          signature: 'legacy-sig-26-27',
+          conversations: [legacySavedConv, legacySavedConv27],
+        }),
+        'utf8',
+      );
+
+      const twoConvs = [{ conversationId: 'conv-26' }, { conversationId: 'conv-27' }];
+      const allSelected = [...qaCases, ...qaCasesConv27];
+      const casesByConv = new Map([
+        ['conv-26', qaCases],
+        ['conv-27', qaCasesConv27],
+      ]);
+      const rejudgeArgs = locomoRunner.parseLocomoVendorArgs([
+        '--rejudge-from-dir',
+        priorDir,
+        '--runs-dir',
+        runsDir,
+        '--disable-fast-reader',
+        '--concurrency',
+        '2',
+      ]);
+      const jTwo = locomoRunner.computeJudgeSignature(rejudgeArgs, allSelected);
+      const evTwo = locomoRunner.computeEvidenceSignature(rejudgeArgs, allSelected, {
+        vendorId: 'agentos_cognitive_hybrid',
+        datasetSha256: 'sha-ds-1',
+      });
+
+      // Attempt 1: conv-26 succeeds and writes durable checkpoint to runsDir; conv-27 fails mid-flight
+      const attempt1Client = {
+        chat: {
+          completions: {
+            async create(params: { model: string; messages: Array<{ content: string }> }) {
+              const prompt = params.messages[0]?.content ?? '';
+              if (prompt.includes('(conv-27)')) {
+                throw new Error('Simulated transient outage on conv-27');
+              }
+              return {
+                model: params.model,
+                choices: [{ message: { content: 'Yes' } }],
+                usage: { prompt_tokens: 110, completion_tokens: 1 },
+              };
+            },
+          },
+        },
+      };
+
+      await expect(
+        locomoRunner.rejudgeVendorCheckpoint({
+          vendorId: 'agentos_cognitive_hybrid',
+          conversations: twoConvs,
+          casesByConversation: casesByConv,
+          args: rejudgeArgs,
+          datasetSha256: 'sha-ds-1',
+          evidenceSig: evTwo,
+          judgeSig: jTwo,
+          currentEvidenceConfig: stampedEvidenceConfig,
+          fastEnabledForVendor: false,
+          sourceCheckpointPath: sourcePath,
+          vendorCheckpointPath: progressPath,
+          openaiClient: attempt1Client,
+          tap: { runUntapped: <T>(fn: () => Promise<T>) => fn() },
+          spendLedger: { totalUsd: 0, add() {}, assertWithinCap() {} },
+        }),
+      ).rejects.toThrow(/Simulated transient outage on conv-27/);
+
+      const partialProgress = JSON.parse(await fs.readFile(progressPath, 'utf8')) as {
+        judgeSignature: string | null;
+        evidenceConfig: unknown;
+        conversations: Array<{ conversationId: string; judgeSignature?: string }>;
+      };
+      expect(partialProgress.judgeSignature).toBeNull();
+      expect(partialProgress.evidenceConfig).toBeNull();
+      expect(partialProgress.conversations).toHaveLength(2);
+      expect(partialProgress.conversations[0]!.judgeSignature).toBe(jTwo);
+      expect(partialProgress.conversations[1]!.judgeSignature).toBeUndefined();
+
+      // Attempt 2 (retry with identical separate directories): conv-26 MUST NOT make any judge calls!
+      const attempt2Prompts: string[] = [];
+      const attempt2Client = {
+        chat: {
+          completions: {
+            async create(params: { model: string; messages: Array<{ content: string }> }) {
+              const prompt = params.messages[0]?.content ?? '';
+              if (!prompt.includes('(conv-27)')) {
+                throw new Error(`Unexpected repeat rejudge call on conv-26: ${prompt}`);
+              }
+              attempt2Prompts.push(prompt);
+              return {
+                model: params.model,
+                choices: [{ message: { content: 'Yes' } }],
+                usage: { prompt_tokens: 110, completion_tokens: 1 },
+              };
+            },
+          },
+        },
+      };
+
+      const resumed = (await locomoRunner.rejudgeVendorCheckpoint({
+        vendorId: 'agentos_cognitive_hybrid',
+        conversations: twoConvs,
+        casesByConversation: casesByConv,
+        args: rejudgeArgs,
+        datasetSha256: 'sha-ds-1',
+        evidenceSig: evTwo,
+        judgeSig: jTwo,
+        currentEvidenceConfig: stampedEvidenceConfig,
+        fastEnabledForVendor: false,
+        sourceCheckpointPath: sourcePath,
+        vendorCheckpointPath: progressPath,
+        openaiClient: attempt2Client,
+        tap: { runUntapped: <T>(fn: () => Promise<T>) => fn() },
+        spendLedger: { totalUsd: 0, add() {}, assertWithinCap() {} },
+      })) as {
+        totalRejudgedPrimary: number;
+        completedConvs: Map<string, unknown>;
+      };
+
+      // Only conv-27's 3 changed categories (3 * 2 judges = 6 calls) execute on retry
+      expect(resumed.totalRejudgedPrimary).toBe(3);
+      expect(attempt2Prompts).toHaveLength(6);
+      expect(resumed.completedConvs.size).toBe(2);
+
+      const completedProgress = JSON.parse(await fs.readFile(progressPath, 'utf8')) as {
+        judgeSignature: string;
+        rubricVersion: string;
+        evidenceConfig: unknown;
+      };
+      expect(completedProgress.judgeSignature).toBe(jTwo);
+      expect(completedProgress.rubricVersion).toBe(vendorHarness.RUBRIC_VERSION);
+      expect(completedProgress.evidenceConfig).toBeNull();
+    } finally {
+      await fs.rm(tmpRejudgeRoot, { recursive: true, force: true });
+    }
   });
 
   it('parses forward-compatible 0.27.2 experiment flags, validates extra_cli_args safely, and wires exchange/temporal options', () => {
