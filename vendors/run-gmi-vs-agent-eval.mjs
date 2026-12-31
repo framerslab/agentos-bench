@@ -861,6 +861,7 @@ export async function loadGmiVsAgentRuntime({ repoRoot = REPO_ROOT, runtimeOverr
   }
 
   const supportsNeighborExpansion =
+    typeof memMod.expandExchangeNeighbors === 'function' ||
     typeof memMod.expandNeighborTraces === 'function' ||
     isSemverAtLeast(installedVersion, MIN_NEIGHBOR_AGENTOS_VERSION);
   const supportsWorkerPool = isSemverAtLeast(installedVersion, MIN_NEIGHBOR_AGENTOS_VERSION);

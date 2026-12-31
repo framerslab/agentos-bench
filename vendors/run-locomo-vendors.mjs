@@ -2224,6 +2224,7 @@ export async function createAndIngestConversationStore({
                       maxSeedHits: 4,
                       maxNeighborSlots: 4,
                     },
+                    orderOutput: 'chronological',
                   }
                 : {}),
             },
@@ -5033,7 +5034,7 @@ export async function loadAgentosVendorRuntime(agentosLoader, repoRoot = REPO_RO
       FACTUAL_SCORING_WEIGHTS: memMod.FACTUAL_SCORING_WEIGHTS,
       chunkConversationExchanges: memMod.chunkConversationExchanges,
       resolveRelativeDates: memMod.resolveRelativeDates,
-      expandNeighborTraces: memMod.expandNeighborTraces,
+      expandNeighborTraces: memMod.expandExchangeNeighbors ?? memMod.expandNeighborTraces,
       InMemoryVectorStore: ragMod.InMemoryVectorStore,
     };
   }
@@ -5053,7 +5054,11 @@ export async function loadAgentosVendorRuntime(agentosLoader, repoRoot = REPO_RO
     chunkConversationExchanges:
       memMod.chunkConversationExchanges ?? rootMod.chunkConversationExchanges,
     resolveRelativeDates: memMod.resolveRelativeDates ?? rootMod.resolveRelativeDates,
-    expandNeighborTraces: memMod.expandNeighborTraces ?? rootMod.expandNeighborTraces,
+    expandNeighborTraces:
+      memMod.expandExchangeNeighbors ??
+      rootMod.expandExchangeNeighbors ??
+      memMod.expandNeighborTraces ??
+      rootMod.expandNeighborTraces,
     InMemoryVectorStore: ragMod.InMemoryVectorStore,
   };
 }

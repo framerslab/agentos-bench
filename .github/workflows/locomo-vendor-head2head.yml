@@ -26,7 +26,7 @@ on:
       agentos_version:
         description: 'Optional @framers/agentos version installed inside vendors/agentos/'
         required: false
-        default: '0.27.1'
+        default: '0.27.7'
         type: string
       top_k:
         description: 'Top-K retrieved memory excerpts per question'
