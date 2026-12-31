@@ -1,6 +1,6 @@
 /**
  * @file LocomoVendorHead2Head.spec.ts
- * @description Offline unit tests for the LoCoMo 4-vendor head-to-head parser,
+ * @description Offline tests for the LoCoMo head-to-head with five systems,
  * stratified sampler, statistical helpers, CLI flag validation, and primary-source
  * competitor leaderboard entries.
  */
@@ -97,6 +97,54 @@ function buildTenConversationFixture() {
     };
   });
 }
+
+it('matches the LoCoMo leaderboard and summary to the receipt by strict score', async () => {
+  const results = new URL('../results/', import.meta.url);
+  const receipt = JSON.parse(
+    await fs.readFile(new URL('2026-12/locomo-vendor-head2head.json', results), 'utf8'),
+  ) as {
+    dataset: { selectedQuestions: number };
+    systems: Record<
+      string,
+      { strictPassed: number; strictAccuracyPct: number; totalQuestions: number }
+    >;
+  };
+  const names: Record<string, string> = {
+    mastra_semantic_recall: 'Mastra',
+    agentos_cognitive_hybrid: 'AgentOS',
+    elizaos_memory_runtime: 'ElizaOS',
+    agentmemory_rohitg00: 'agentmemory (rohitg00)',
+    mem0_oss_memory: 'Mem0',
+  };
+  expect(Object.keys(receipt.systems).sort()).toEqual(Object.keys(names).sort());
+  const ranked = Object.entries(receipt.systems).sort(
+    ([, a], [, b]) => b.strictPassed - a.strictPassed,
+  );
+  const board = await fs.readFile(new URL('LEADERBOARD.md', results), 'utf8');
+  const summary = board
+    .split(/\r?\n/)
+    .find((line) => line.startsWith('| [LoCoMo with five systems]'));
+  const counts = ranked.map(([id, system]) => `${names[id]} ${system.strictPassed}`);
+  expect(summary).toContain(
+    `Strict passes out of ${receipt.dataset.selectedQuestions} — ${counts.join(', ')}.`,
+  );
+
+  const section = board.split('## LoCoMo with five systems')[1]?.split('\n## ')[0];
+  const rows = section
+    ?.split(/\r?\n/)
+    .filter((line) => line.startsWith('|'))
+    .slice(2)
+    .map((line) => {
+      const [, name, score] = line.split('|');
+      return [name.trim(), score.trim()];
+    });
+  expect(rows).toEqual(
+    ranked.map(([id, system]) => [
+      names[id],
+      `${system.strictAccuracyPct}% (${system.strictPassed}/${system.totalQuestions})`,
+    ]),
+  );
+});
 
 describe('vendors/_shared/locomo.mjs', () => {
   it('maps all 5 raw LoCoMo category numbers and ordered slugs to upstream names and LongMemEval judge rubrics', () => {

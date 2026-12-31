@@ -12,7 +12,7 @@ We group all eleven December 2026 receipts by suite (`Memory`, `Persona Continui
 | --- | --- | --- | --- | --- |
 | **Memory** | [`longmemeval-s-n500-single-reader.json`](./longmemeval-s-n500-single-reader.json) | [`src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) | Full `N = 500` single-reader runs with zero category routing (`87.8%` `gpt-6.3-astra` / `82.6%` Claude; `86.4%` `gpt-6.2-sol` at `$0.0118`/case* / `79.0%` Claude; `84.4%` un-reranked RRF) | [Section 1](#1-longmemeval-s-n500-single-reader--stateful-agentic-gmi) |
 | **Memory** | [`longmemeval-s-unseen-vendor-head2head.json`](./longmemeval-s-unseen-vendor-head2head.json) | [`src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) · [`vendors/`](../../vendors/) | Factual recall, latency, and cost across `20` unseen 50-session cases (no contradiction guard): on `gpt-4o-mini`, Mastra `semanticRecall` (`19/20`), AgentOS Hybrid (`18/20`), ElizaOS (`18/20`), and Mem0 (`13/20`); on `gpt-6.2-sol`, AgentOS Hybrid (`20/20` OpenAI / `17/20` Claude), GMI + Entity Graph (`19/20`), Dense GMI (`18/20`), and Full-Context (`19/20`) | [Section 2](#2-live-cross-vendor-pareto-head-to-head-longmemeval-s-unseen-50-session-slice) |
-| **Memory** | [`locomo-vendor-head2head.json`](./locomo-vendor-head2head.json) | [`src/benchmarks/locomo/`](../../src/benchmarks/locomo/) · [`vendors/`](../../vendors/) | Stratified `N = 100` (`20` per category across `10` conversations) 4-vendor `LoCoMo` head-to-head with `text-embedding-3-small`, shared `gpt-4o-2024-08-06` `v11` reader (`+` `gpt-4o-mini` slice), dual judges, and `50`-case wrong-answer FPR audit (`0/50 = 0.0%` FPR): AgentOS `0.27.1` Hybrid + local MiniLM-L6 ONNX rerank `62.0%` (`23.2s` ingest; `54.0%` on `gpt-4o-mini` at `$0.0004`/Q), ElizaOS `60.0%` (`77.7s`), Mem0 OSS `44.0%` (`5,318.2s`), Mastra `43.0%`* (`613.5s`; pre-fix neighbor-slice truncation, see Section 2B) | [Section 2B](#2b-live-4-vendor-locomo-head-to-head--judge-fpr-audit-text-embedding-3-small) |
+| **Memory** | [`locomo-vendor-head2head.json`](./locomo-vendor-head2head.json) | [`src/benchmarks/locomo/`](../../src/benchmarks/locomo/) · [`vendors/`](../../vendors/) | LoCoMo with five systems and prompt `v13`. Strict passes out of 100 — Mastra 68, AgentOS 63, ElizaOS 62, agentmemory (rohitg00) 60, Mem0 44. The strict judge accepted 1 of 50 wrong answers. The run cost `$2.795`. | [Section 2B](#2b-locomo-with-five-systems) |
 | **Persona Continuity** | [`persona-anti-gaslighting-ablation.json`](./persona-anti-gaslighting-ablation.json) | [`src/benchmarks/persona/`](../../src/benchmarks/persona/) · [`src/benchmarks/guardrails/premise/`](../../src/benchmarks/guardrails/premise/) | Guarded vs. unguarded AgentOS Dense GMI across `16` personas, `96` recall probes (`90.6%–96.9%`, `29–31/32` zero-keyword paraphrases; `30/32` with default two-stage guard), and `32` false-claim traps | [Section 3A](#3a-dual-judge-guardrail-ablation-707--707-blind-items-two-stage-713--713-single-stage-graded-by-gpt-62-sol-and-claude-sonnet-5-5) |
 | **Persona Continuity** | [`dense-rag-vs-guarded-gmi.json`](./dense-rag-vs-guarded-gmi.json) | [`src/benchmarks/persona/`](../../src/benchmarks/persona/) · [`src/benchmarks/guardrails/premise/`](../../src/benchmarks/guardrails/premise/) | Four-arm retrieval ladder: No memory, SQLite Keyword FTS5 (`43.8%` paraphrase recall), Plain Dense Vector RAG (`0/32` pushback), and Guarded GMI (`96.9%` recall, `32/32` pushback) | [Section 3B](#3b-4-arm-retrieval--guardrail-ladder-gpt-62-sol-blind-judge) |
 | **Persona Continuity** | [`persona-vendor-anti-gaslighting-head2head.json`](./persona-vendor-anti-gaslighting-head2head.json) | [`src/benchmarks/persona/`](../../src/benchmarks/persona/) · [`src/benchmarks/guardrails/premise/`](../../src/benchmarks/guardrails/premise/) · [`vendors/`](../../vendors/) | Guarded AgentOS GMI vs. standalone Mastra, ElizaOS, and Mem0 across `16` two-session personas (`1,464` blind dual-judge items) | [Section 3C](#3c-live-4-vendor-cross-session-anti-gaslighting-head-to-head-1464--1464-blind-items-graded-by-both-gpt-63-astra-and-claude-sonnet-5-5) |
@@ -96,36 +96,53 @@ Measured end-to-end inside isolated per-case stores (`seed: 20261211`) across `2
 
 ---
 
-## 2B. Live 4-Vendor `LoCoMo` Head-to-Head & Judge-FPR Audit (`text-embedding-3-small`)
+## 2B. LoCoMo with five systems
 
-Receipt: [`locomo-vendor-head2head.json`](./locomo-vendor-head2head.json) · Runner: [`../../vendors/run-locomo-vendors.mjs`](../../vendors/run-locomo-vendors.mjs) · Dataset: `locomo10.json` (`sha256: 79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4`)
+On 31 December 2026, the [runner](../../vendors/run-locomo-vendors.mjs) sampled 100 questions from 10 conversations with seed `20261228`. Each system ingested each conversation once in a separate store. Queries were read-only. The [receipt](./locomo-vendor-head2head.json) lists the selected questions and dataset hash.
 
-Our April 2026 out-of-distribution `LoCoMo` runs (`51.5%` across `1,986` questions) fell back to `CharHashEmbedder` lexical n-gram hashes and included no external vendor adapters. To evaluate semantic retrieval under matched conditions, we ran a deterministic stratified `N = 100` slice (`20` questions per category across all `10` multi-month conversations, `seed = 20261228`) with isolated per-`(vendor, conversationId)` stores, `text-embedding-3-small` (`1536`-d) embeddings, `top_k = 20` read-only retrieval, zero paid external reranker APIs (AgentOS `@framers/agentos@0.27.1` runs its built-in `$0` local `cross-encoder/ms-marco-MiniLM-L6-v2` ONNX reranker, applied on `100/100` queries), the shared `v11` reader prompt on `gpt-4o-2024-08-06` (plus a cached `gpt-4o-mini-2024-07-18` fast-reader slice on AgentOS), and dual grading by `gpt-4o-2024-08-06` and `gpt-4o-mini-2024-07-18` under rubric `2026-11-15.1`.
+All five systems used `text-embedding-3-small`, the `gpt-4o-2024-08-06` reader and prompt `v13`. The strict judge was `gpt-4o-2024-08-06`. The lenient judge was `gpt-4o-mini-2024-07-18`. Both used rubric `2026-11-15.1`.
 
-| System | Package Versions | Reader | Strict Accuracy (`gpt-4o-2024-08-06`) | 95% Wilson CI | `gpt-4o-mini` Cross-Judge | Ingest Time (`10` convs / mean) | Mean Delivered Tokens | Query `p50` | Cost / Question (`$/correct`) |
-| --- | --- | --- | ---: | :---: | ---: | :---: | ---: | ---: | ---: |
-| **AgentOS Cognitive Memory (`HybridRetriever` RRF + Local MiniLM-L6 Rerank)** | `@framers/agentos@0.27.1`, `@huggingface/transformers@4.4.0`, `better-sqlite3@12.11.1` | `gpt-4o-2024-08-06` | **`62.0%` (`62/100`)** | `[52.2%, 70.9%]` | `60.0%` (`60/100`) | **`23.2s` (`2.3s`)** | `1,434.0` | `2,071 ms` | `$0.0053` (`$0.0085`) |
-| **ElizaOS Memory Runtime** | `@elizaos/core@1.7.2` | `gpt-4o-2024-08-06` | `60.0%` (`60/100`) | `[50.2%, 69.1%]` | `63.0%` (`63/100`) | `77.7s` (`7.8s`) | `961.0` | **`1,115 ms`** | `$0.0041` (`$0.0068`) |
-| **AgentOS Cognitive Memory (`HybridRetriever` RRF + Local MiniLM-L6, fast reader)** | `@framers/agentos@0.27.1`, `@huggingface/transformers@4.4.0`, `better-sqlite3@12.11.1` | `gpt-4o-mini-2024-07-18` | `54.0%` (`54/100`) | `[44.3%, 63.4%]` | `52.0%` (`52/100`) | **`23.2s` (`2.3s`)** | `1,434.0` | `2,244 ms` | **`$0.0004` (`$0.0007`)** |
-| **Mem0 OSS (`mem0ai/oss`, `gpt-4o-mini` fact extraction)** | `mem0ai@2.4.6` | `gpt-4o-2024-08-06` | `44.0%` (`44/100`) | `[34.7%, 53.8%]` | `42.0%` (`42/100`) | `5,318.2s` (`531.8s` / `8.9 min`) | `459.5` | `1,154 ms` | `$0.0064` (`$0.0146`) |
-| **Mastra Memory (`semanticRecall`, `LibSQLVector`)*** | `@mastra/core@1.91.0`, `@mastra/memory@1.45.0`, `@mastra/libsql@1.35.1` | `gpt-4o-2024-08-06` | `43.0%`* (`43/100`) | `[33.7%, 52.8%]` | `44.0%`* (`44/100`) | `613.5s` (`61.4s`) | `939.2` | `1,204 ms` | `$0.0040` (`$0.0094`) |
+| System | Strict accuracy | 95% Wilson interval | Lenient accuracy | Total ingest | Mean ingest per conversation | Mean delivered tokens | Mean query | Median query | Cost per question | Cost per correct answer |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mastra | 68% (68/100) | 58.34%–76.33% | 68% | 518.0 s | 51.8 s | 1,665.8 | 1,499 ms | 1,430 ms | `$0.005616` | `$0.008259` |
+| AgentOS | 63% (63/100) | 53.22%–71.82% | 62% | 29.2 s | 2.9 s | 1,434.7 | 2,781 ms | 2,704 ms | `$0.005270` | `$0.008364` |
+| ElizaOS | 62% (62/100) | 52.21%–70.90% | 63% | 108.4 s | 10.8 s | 931.3 | 1,259 ms | 1,212 ms | `$0.004033` | `$0.006505` |
+| agentmemory (rohitg00) | 60% (60/100) | 50.20%–69.06% | 58% | 1,405.1 s | 140.5 s | 931.5 | 1,344 ms | 1,325 ms | `$0.004064` | `$0.006774` |
+| Mem0 | 44% (44/100) | 34.67%–53.77% | 40% | 6,209.1 s | 620.9 s | 462.6 | 1,582 ms | 1,468 ms | `$0.006353` | `$0.014438` |
 
-### Per-Category Strict Accuracy (`N = 100`, `20` per Category, Upstream `snap-research/locomo` IDs `1..5`) & Judge-Adversarial FPR Audit
+On 100 questions, the differences among the top four are within the run’s noise. The exact McNemar test for AgentOS against Mastra gave p = 0.227. Mastra alone passed 8 questions in that comparison. AgentOS alone passed 3. The other exact p-values against AgentOS were 1 for ElizaOS, 0.607239 for agentmemory (rohitg00) and 0.000546 for Mem0.
 
-| Category (`n = 20` each; upstream ID) | AgentOS Hybrid + Local Rerank (`gpt-4o`) | ElizaOS (`gpt-4o`) | AgentOS Hybrid + Local Rerank (`gpt-4o-mini`) | Mem0 OSS (`gpt-4o`) | Mastra `semanticRecall` (`gpt-4o`)* | April 2026 AgentOS (`CharHash`, `N = 1,986`) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `multi-hop` (`category: 1`) | `10/20` (`50.0%`) | `10/20` (`50.0%`) | **`11/20` (`55.0%`)** | `5/20` (`25.0%`) | `6/20` (`30.0%`) | `23.4%` |
-| `temporal` (`category: 2`) | **`15/20` (`75.0%`)** | **`15/20` (`75.0%`)** | `10/20` (`50.0%`) | `8/20` (`40.0%`) | `9/20` (`45.0%`) | `37.7%` |
-| `open-domain` (`category: 3`) | **`8/20` (`40.0%`)** | **`8/20` (`40.0%`)** | `5/20` (`25.0%`) | `7/20` (`35.0%`) | `5/20` (`25.0%`) | `28.1%` |
-| `single-hop` (`category: 4`) | `14/20` (`70.0%`) | `13/20` (`65.0%`) | **`15/20` (`75.0%`)** | `9/20` (`45.0%`) | `6/20` (`30.0%`) | `51.7%` |
-| `adversarial` (`category: 5`, abstention) | `15/20` (`75.0%`) | `14/20` (`70.0%`) | `13/20` (`65.0%`) | `15/20` (`75.0%`) | **`17/20` (`85.0%`)** | `83.6%` |
+AgentOS averaged 2.9 s per conversation at ingest. ElizaOS took 10.8 s, Mastra 51.8 s, agentmemory (rohitg00) 140.5 s and Mem0 620.9 s. AgentOS took longer to answer because it ran its local reranker on every question. Its median query time was 2.7 s, compared with 1.2 to 1.5 s for the other systems.
 
-- **Harness audit & receipt qualifications (`2026-12-30`):**
-  1. *Mastra chronological neighbor truncation (`43.0%`*):* In the initial [`locomo-vendor-head2head.json`](./locomo-vendor-head2head.json) run, Mastra `semanticRecall` ran with `messageRange: { before: 1, after: 1 }` (returning `~40–60` turns sorted chronologically ascending by `createdAt`) followed by `.slice(0, 20)`, which dropped later-session hits (`15/22` accuracy when evidence sat in the first third of a conversation vs. `8/27` in the middle third and `3/31` in the final third). The `+19.0`-point (`p = 0.0013`) delta against Mastra in that receipt therefore reflects that truncation bug rather than Mastra's full-timeline `topK = 20` recall; [`vendors/run-locomo-vendors.mjs`](../../vendors/run-locomo-vendors.mjs) fixes this via `messageRange: { before: 0, after: 0 }` and non-truncating normalization.
-  2. *Category-ID rotation & Category-5 abstention rubric:* Prior to the `2026-12-30` loader update, `LOCOMO_CATEGORY_NAMES` rotated integer IDs `1..4` (`1: single-hop, 2: multi-hop, 3: temporal, 4: open-domain` instead of upstream `snap-research/locomo`'s `1: multi-hop, 2: temporal, 3: open-domain, 4: single-hop`), which also routed `temporal-reasoning` off-by-one judge tolerance to category 3 instead of category 2, and passed raw Category-5 `adversarial_answer` distractors as `Explanation:` in `ABSTENTION_RUBRIC` (causing `gpt-4o-2024-08-06` to reject `4` of `61` valid `"I don't know"` abstentions across the four arms). The table above maps the saved `2026-12-30` verdicts to their true upstream category IDs; `dataset.ts`, `locomo.mjs`, and `run-locomo-vendors.mjs` fix all three issues and add an abstention false-negative probe alongside the 50-probe false-positive check.
-- **Unpaired cross-run reference vs. April `CharHashEmbedder` (`51.5%` on `N = 1,986` vs. `62.0%` on `N = 100`):** April 2026 ran all `1,986` questions with `CharHashEmbedder` lexical hashes and Cohere reranking (`51.5%` natural-distribution aggregate, `44.9%` equal-category mean: `23.4%` `multi-hop`, `37.7%` `temporal`, `28.1%` `open-domain`, `51.7%` `single-hop`, `83.6%` `adversarial`), whereas this December 2026 run evaluates a stratified `N = 100` slice (`20` per category) with `text-embedding-3-small` and local MiniLM-L6 ONNX reranking (`62.0%` aggregate: `50.0%` `multi-hop`, `75.0%` `temporal`, `40.0%` `open-domain`, `70.0%` `single-hop`, `75.0%` `adversarial`). Because sample size, category weighting, and reranking all differ across the two runs, these rows serve solely as unpaired historical context.
-- **Paired comparisons (`pairwiseVsAgentos`):** AgentOS `0.27.1` (`62.0%`, `23.2s` ingest across `10` conversations) beat Mem0 OSS (`44.0%`, `+18.0` points, `23` vs. `5` discordant pairs, exact McNemar `p = 0.0009`, `229x` faster ingest, `1.7x` lower `$/correct`) by a wide, statistically significant margin (Mastra `43.0%`* excluded from head-to-head recall claims pending rerun under the `messageRange: { before: 0, after: 0 }` truncation fix noted above, while ingest remained `26.4x` faster on AgentOS at `23.2s` vs. `613.5s`). With `gpt-4o-mini` as reader (`54.0%` at `$0.0004`/question), AgentOS beat Mem0 OSS running `gpt-4o` by `+10.0` points at `16x` lower token spend. Against ElizaOS (`60.0%`), AgentOS finished `+2.0` points ahead on strict accuracy (`7` vs. `5` discordant pairs, `p = 0.7744`, statistical tie; lenient `60.0%` vs. `63.0%`, `p = 0.6072`), tying or leading ElizaOS across all five categories while ingesting `3.3x` faster (`23.2s` vs. `77.7s`). Upgrading from `@framers/agentos@0.21.9` (`56.0%`, `1,431.5s` ingest) to `@framers/agentos@0.27.1` (`encodeBatch`, non-overlapping 2-turn speaker exchanges, `FACTUAL_SCORING_WEIGHTS`, session-anchored timestamps, and local MiniLM-L6 ONNX reranking) cut 10-conversation ingest time by `61.7x` and raised strict accuracy by `+6.0` points.
-- **Shared 50-probe judge-adversarial wrong-answer audit & Penfield Labs ceiling (`93.6%`):** Following [Penfield Labs' LoCoMo audit](https://github.com/dial481/locomo-audit) (`6.4%` wrong gold answer keys, `93.6%` theoretical ceiling, and `62.81%` false-positive rate on LoCoMo's default `gpt-4o-mini` prompt), we generated `50` stratified topically adjacent wrong answers (`10` per category, `gpt-4o-mini-2024-07-18` at `temperature = 0.7`, verified unequal to gold). Both `gpt-4o-2024-08-06` and `gpt-4o-mini-2024-07-18` rejected `50/50` (`0.0%` observed FPR, 95% Wilson CI `[0.0%, 7.1%]`) under our category-mapped rubric (`2026-11-15.1`). We did not re-grade Mem0's published managed-platform outputs (`66%–68%` self-reported); differences between that published figure and `44.0%` OSS here span managed-vs-OSS architecture, sample slice, harness, and judging prompt.
+Both cost columns exclude judging. The full run cost `$2.795`. See the [correction and judge note](../LEADERBOARD.md#locomo-with-five-systems).
+
+### What each system retrieved
+
+The retrieval limit was 20. The systems counted different units.
+
+| System | Package version | Retrieval unit |
+| --- | --- | --- |
+| Mastra | `@mastra/memory@1.45.0`, `@mastra/core@1.91.0`, `@mastra/libsql@1.35.1` | 20 semantic matches with the following turn for each (`messageRange={before:0,after:1}`), up to 40 turns |
+| AgentOS | `@framers/agentos@0.27.1` | 20 two-turn exchanges, up to 40 turns, with local MiniLM-L6 reranking |
+| ElizaOS | `@elizaos/core@1.7.2` | 20 single-turn memories |
+| agentmemory (rohitg00) | `0.9.40` | 20 expanded single-turn memories in `remember-smart-search-expanded` mode |
+| Mem0 | `mem0ai@2.4.6` | 20 facts extracted by `gpt-4o-mini` |
+
+Ingest timing for agentmemory (rohitg00) excludes engine download and startup.
+
+### Strict passes by category
+
+| System | Multi-hop | Temporal | Open-domain | Single-hop | Adversarial |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mastra | 14/20 | 17/20 | 9/20 | 14/20 | 14/20 |
+| AgentOS | 10/20 | 16/20 | 7/20 | 14/20 | 16/20 |
+| ElizaOS | 11/20 | 15/20 | 8/20 | 13/20 | 15/20 |
+| agentmemory (rohitg00) | 11/20 | 14/20 | 7/20 | 13/20 | 15/20 |
+| Mem0 | 7/20 | 10/20 | 6/20 | 5/20 | 16/20 |
+
+### Judge probes
+
+The strict judge accepted 1 of 50 deliberately wrong answers (2%, 95% Wilson interval 0.35%–10.50%). The false positive was a temporal question. The lenient judge accepted 0 of 50 (0%, 95% Wilson interval 0%–7.13%). Both judges accepted all 10 valid refusals in a separate probe.
 
 ---
 
@@ -451,26 +468,9 @@ pnpm bench persona report --pack ./my-persona-pack \
   --answers results/persona-paired/answers/judge2/answers-*.json \
   --run results/persona-paired/*/persona-run-*.json \
   --out results/persona-paired/report
-
-# 8. Live 4-Vendor LoCoMo Head-to-Head + 50-Probe Judge-Adversarial FPR Audit (text-embedding-3-small)
-pnpm install && pnpm build
-mkdir -p data/locomo
-curl -fsSL "https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json" -o data/locomo/locomo10.json
-for v in agentos mastra elizaos mem0; do (cd "vendors/$v" && npm install); done
-node vendors/run-locomo-vendors.mjs \
-  --dataset data/locomo/locomo10.json \
-  --output results/2026-12/locomo-vendor-head2head.json \
-  --runs-dir results/runs/locomo-head2head \
-  --per-category 20 \
-  --reader gpt-4o-2024-08-06 \
-  --fast-reader gpt-4o-mini-2024-07-18 \
-  --embedder text-embedding-3-small \
-  --top-k 20 \
-  --strict-judge gpt-4o-2024-08-06 \
-  --lenient-judge gpt-4o-mini-2024-07-18 \
-  --fpr-probes 50 \
-  --max-usd 8.0
 ```
+
+For LoCoMo, see the [reproduction command for all five systems](../../vendors/README.md#locomo-with-five-systems).
 
 ---
 

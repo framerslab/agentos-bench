@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
  * @file run-locomo-vendors.mjs
- * @description Reproducible 4-vendor LoCoMo head-to-head benchmark runner
+ * @description LoCoMo head-to-head with five systems
  * (`agentos_cognitive_hybrid`, `mastra_semantic_recall`, `elizaos_memory_runtime`,
- * `mem0_oss_memory`) with isolated per-(vendor, conversationId) ingestion,
- * read-only top-K retrieval, shared v11 reader prompt, dual-judge grading
+ * `mem0_oss_memory`, `agentmemory_rohitg00`) with isolated per-(vendor, conversationId) ingestion,
+ * read-only top-K retrieval, shared v13 reader prompt, dual-judge grading
  * (`gpt-4o-2024-08-06` strict + `gpt-4o-mini-2024-07-18` lenient), and an
  * automated Penfield Labs judge-adversarial false-positive rate (FPR) probe.
  */
@@ -55,6 +55,8 @@ import {
   storeElizaMemory,
 } from './elizaos/run-elizaos.mjs';
 import { buildOssMemoryConfig } from './mem0/run-mem0.mjs';
+import { agentmemoryConfig, createAgentmemoryStore } from './agentmemory/locomo.mjs';
+import { assertAgentmemoryAllowed, startAgentmemoryServer } from './agentmemory/server.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(THIS_DIR, '..');
@@ -90,6 +92,7 @@ export const VENDOR_IDS = Object.freeze([
   'mastra_semantic_recall',
   'elizaos_memory_runtime',
   'mem0_oss_memory',
+  'agentmemory_rohitg00',
 ]);
 
 export const PENFIELD_AUDIT_CONTEXT = Object.freeze({
@@ -142,10 +145,10 @@ Options:
   --runs-dir <path>             Checkpoint directory (default: results/runs/locomo-head2head)
   --per-category <n>            Stratified QA pairs per category when not --full (default: 20)
   --full                        Evaluate all QA pairs across all 10 conversations (default: false)
-  --reader <model>              Primary reader model across all 4 vendors (default: gpt-4o-2024-08-06)
+  --reader <model>              Primary reader model across all vendors (default: gpt-4o-2024-08-06)
   --fast-reader <model>         Optional second reader slice on cached AgentOS excerpts (default: gpt-4o-mini-2024-07-18; pass "none" to disable)
   --disable-fast-reader         Alias for --fast-reader none (clean comparative timing runs)
-  --embedder <model>            OpenAI embedding model across all 4 vendors (default: text-embedding-3-small)
+  --embedder <model>            OpenAI embedding model across all vendors (default: text-embedding-3-small)
   --top-k <n>                   Retrieved memories per question (default: 20)
   --strict-judge <model>        Strict judge model (default: gpt-4o-2024-08-06)
   --lenient-judge <model>       Lenient judge model (default: gpt-4o-mini-2024-07-18)
@@ -153,7 +156,8 @@ Options:
   --concurrency <n>             Read-only QA query + judge concurrency per conversation (default: 5)
   --max-usd <n>                 Hard OpenAI spend cap in USD across the entire run (default: 8.0)
   --seed <n>                    Deterministic Mulberry32 stratification seed (default: 20261228)
-  --vendors <csv>               Optional subset of vendor IDs (default: all 4)
+  --vendors <csv>               Optional subset of vendor IDs (default: all 5)
+  --allow-local-server          Allow agentmemory (rohitg00) to download and run its native engine outside CI
   --rejudge-only                Reuse saved checkpoint answers/latencies and re-grade affected cases only
   --rejudge-from-dir <dir>      Load prior vendor checkpoints from <dir> and re-grade affected cases only
   --worker-pool-size <n>        AgentOS local reranker worker pool size (0.27.2+; default: runtime default)
@@ -256,6 +260,7 @@ const KNOWN_LOCOMO_CLI_FLAGS = new Set([
   '--max-usd',
   '--seed',
   '--vendors',
+  '--allow-local-server',
   '--rejudge-only',
   '--rejudge-from-dir',
   '--worker-pool-size',
@@ -352,6 +357,7 @@ export function parseLocomoVendorArgs(argv) {
     maxUsd: 8.0,
     seed: 20261228,
     vendors: [...VENDOR_IDS],
+    allowLocalServer: false,
     rejudgeOnly: false,
     rejudgeFromDir: null,
     workerPoolSize: null,
@@ -455,6 +461,9 @@ export function parseLocomoVendorArgs(argv) {
       case '--seed':
         args.seed = parseIntFlag(next(), '--seed', { min: 0 });
         break;
+      case '--allow-local-server':
+        args.allowLocalServer = true;
+        break;
       case '--vendors': {
         const items = next()
           .split(',')
@@ -557,6 +566,9 @@ export function parseLocomoVendorArgs(argv) {
 
   if (args.denseWeight === 0 && args.sparseWeight === 0) {
     throw new Error('--dense-weight and --sparse-weight cannot both be 0.');
+  }
+  if (args.vendors.includes('agentmemory_rohitg00') && args.topK > 100) {
+    throw new Error('agentmemory (rohitg00) supports --top-k up to 100.');
   }
 
   return args;
@@ -685,7 +697,7 @@ const SDK_WRAPPED_SYMBOL = Symbol('locomoHead2HeadOpenAIWrapped');
  * Direct reader/judge/FPR calls run inside `tap.runUntapped(fn)` and book their
  * returned token usage directly so no call is ever counted twice.
  */
-function createLocomoUsageTap(spendLedger, defaultEmbedderModel) {
+export function createLocomoUsageTap(spendLedger, defaultEmbedderModel) {
   const als = new AsyncLocalStorage();
   const originalFetch = globalThis.fetch;
 
@@ -888,6 +900,7 @@ function createLocomoUsageTap(spendLedger, defaultEmbedderModel) {
     install,
     uninstall,
     newBucket,
+    assertWithinCap: () => spendLedger.assertWithinCap(),
     runInBucket(bucket, fn) {
       return als.run({ bucket, skipTap: false, viaSdkWrapper: false }, fn);
     },
@@ -1961,7 +1974,7 @@ async function searchMem0Compat(ossMemory, query, userId, limit) {
  * Open, ingest, expose a read-only `retrieve(question)` method, and close an isolated
  * per-(vendor, conversationId) memory store.
  */
-async function createAndIngestConversationStore({
+export async function createAndIngestConversationStore({
   vendorId,
   conv,
   convIdx,
@@ -1976,6 +1989,14 @@ async function createAndIngestConversationStore({
 }) {
   const cleanEmbedder = args.embedder.replace(/^openai[:/]/i, '');
   const convSlug = sanitizeId(`${runNonce}_${convIdx}_${conv.conversationId}`);
+
+  if (vendorId === 'agentmemory_rohitg00') {
+    return createAgentmemoryStore({
+      sessions: conv.sessions, args, openaiClient, tap,
+      formatTurn: formatLocomoTurnTextForVendor,
+      startServer: loaders.agentmemory.startServer,
+    });
+  }
 
   if (vendorId === 'agentos_cognitive_hybrid') {
     const {
@@ -2970,6 +2991,9 @@ export function shuffleConversationCasesForExecution(convQuestions, seed, convId
 }
 
 function buildVendorRetrievalSignature(vendorId, args) {
+  if (vendorId === 'agentmemory_rohitg00') {
+    return { agentmemory: agentmemoryConfig(args) };
+  }
   if (vendorId === 'mastra_semantic_recall') {
     const mr = resolveMastraMessageRange(args);
     return {
@@ -3188,6 +3212,7 @@ export function describeVendorRetrievalUnit(vendorId, evidenceConfig, fallbackAr
   if (vendorId === 'mem0_oss_memory') {
     return `${topK} LLM-extracted fact memories`;
   }
+  if (vendorId === 'agentmemory_rohitg00') return `${topK} expanded single-turn memories`;
   return `${topK} retrieved items`;
 }
 
@@ -3213,6 +3238,7 @@ export function buildCheckpointEvidenceConfig({
     readerPromptRev: READER_PROMPT_REV,
     caseExecutionOrder: 'shuffled-mulberry32-seed-xor-convIdx',
     sdkVersions: sdkVersions ?? {},
+    ...(vendorId === 'agentmemory_rohitg00' ? { agentmemory: agentmemoryConfig(args) } : {}),
     ...(vendorId === 'agentos_cognitive_hybrid'
       ? { localReranker: buildAgentosLocalRerankerSummary(args, agentosRuntime) }
       : {}),
@@ -3574,6 +3600,7 @@ export function resolveRejudgeEvidenceConfig({
     readerPromptVersion: savedCfg.readerPromptVersion ?? 'unknown',
     readerPromptRev: savedCfg.readerPromptRev ?? 'unknown',
     caseExecutionOrder: savedCfg.caseExecutionOrder ?? 'unknown',
+    ...(vendorId === 'agentmemory_rohitg00' ? { agentmemory: savedCfg.agentmemory ?? null } : {}),
     sdkVersions:
       savedCfg.sdkVersions && typeof savedCfg.sdkVersions === 'object'
         ? savedCfg.sdkVersions
@@ -4964,6 +4991,11 @@ const VENDOR_METADATA = Object.freeze({
     vendorSource: 'https://github.com/mem0ai/mem0',
     mode: 'mem0ai-oss-fact-extraction',
   },
+  agentmemory_rohitg00: {
+    publicName: 'agentmemory (rohitg00)',
+    vendorSource: 'https://github.com/rohitg00/agentmemory',
+    mode: 'remember-smart-search-expanded',
+  },
 });
 
 export async function loadAgentosVendorRuntime(agentosLoader, repoRoot = REPO_ROOT) {
@@ -5033,9 +5065,12 @@ async function main() {
     return;
   }
 
+  if (!args.rejudgeOnly && args.vendors.includes('agentmemory_rohitg00')) {
+    assertAgentmemoryAllowed(args.allowLocalServer);
+  }
   const openaiKey = requireEnv(
     'OPENAI_API_KEY',
-    'LoCoMo 4-vendor head-to-head reader/embedder/judges/FPR probe',
+    'LoCoMo with five systems, reader, embedder, judges and false-positive probe',
   );
 
   const rawDatasetText = await fs.readFile(args.dataset, 'utf8');
@@ -5068,6 +5103,7 @@ async function main() {
     mastra: createVendorLoader(REPO_ROOT, 'mastra'),
     elizaos: createVendorLoader(REPO_ROOT, 'elizaos'),
     mem0: createVendorLoader(REPO_ROOT, 'mem0'),
+    agentmemory: { ...createVendorLoader(REPO_ROOT, 'agentmemory'), startServer: startAgentmemoryServer },
   };
 
   const sdkVersionsByVendor = {
@@ -5080,6 +5116,7 @@ async function main() {
     ]),
     elizaos_memory_runtime: loaders.elizaos.readVersions(['@elizaos/core', 'openai']),
     mem0_oss_memory: loaders.mem0.readVersions(['mem0ai', 'openai']),
+    agentmemory_rohitg00: loaders.agentmemory.readVersions(['@agentmemory/agentmemory']),
   };
 
   const agentosRuntime =
@@ -5411,7 +5448,7 @@ async function main() {
                 const queryBucket = tap.newBucket();
                 const tRetrieveStart = performance.now();
                 const excerpts = await tap.runInBucket(queryBucket, () =>
-                  store.retrieve(qaCase.question),
+                  store.retrieve(qaCase.question, queryBucket),
                 );
                 const retrieveLatencyMs = performance.now() - tRetrieveStart;
                 const deliveredTokens = countDeliveredExcerptTokens(excerpts);
@@ -5640,6 +5677,10 @@ async function main() {
       );
       if (staleWarning) {
         summary.staleEvidenceWarning = staleWarning;
+      }
+
+      if (vendorId === 'agentmemory_rohitg00') {
+        summary.agentmemory = activeEvidenceConfig.agentmemory ?? null;
       }
 
       if (vendorId === 'mastra_semantic_recall') {

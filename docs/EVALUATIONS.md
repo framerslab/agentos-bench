@@ -2,6 +2,8 @@
 
 > **Note:** This page records historical memory-benchmark results through 29 April 2026 (alongside October and early-December 2026 persona milestones). For December 2026 results across `LongMemEval-S` (`87.8%`), unseen 4-library recall, and cross-library `createPremiseGuard()` testing, see the [Benchmarks Overview](https://docs.agentos.sh/benchmarks) and the [December 2026 JSON receipts](../results/2026-12/README.md).
 
+> On 31 December 2026, the [LoCoMo run with five systems](../results/LEADERBOARD.md#locomo-with-five-systems) used prompt `v13`. The strict judge accepted 1 of 50 wrong answers. See the [receipt](../results/2026-12/locomo-vendor-head2head.json) for the scores and costs.
+
 State on 8 Dec 2026. This page lists every public evaluation of AgentOS: what each measures, where it lives, when it last ran, its latest publishable figure, whether it runs in CI or by hand, and its known weaknesses. Every figure is quoted as first published, from the file and line linked beside it, and has a row in the [claims record](#claims-record) at the end. Anything without a run is marked **not measured**. No figure on this page is compared with another.
 
 Code links are pinned to these commits: agentos-bench [`af31431`](https://github.com/framerslab/agentos-bench/tree/af31431f83e2ea21a7760013224c1f3e7919a2ef), AgentOS [`88f049f`](https://github.com/framerslab/agentos/tree/88f049f6b68403a620705db0fb044ae0f1018ea1), Paracosm [`0eed89d`](https://github.com/framerslab/paracosm/tree/0eed89dd407b91ecbf2867503a63c3b288cb1879), agentos-live-docs [`a743107`](https://github.com/framerslab/agentos-live-docs/tree/a74310716ef8f9283d3b950507a34fb960e2f59b). The newest `@framers/agentos` on npm on 8 Dec 2026 was 0.23.2; `v0.24.0` is a tag only.

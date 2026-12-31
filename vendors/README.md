@@ -115,26 +115,31 @@ node vendors/run-writeback-vendors.mjs \
   --out ./results/writeback-mem0.json
 ```
 
-### Matched 4-Vendor `LoCoMo` Head-to-Head & Judge-FPR Audit (`vendors/run-locomo-vendors.mjs`)
+### LoCoMo with five systems
 
-To evaluate `AgentOS Cognitive Memory` (`HybridRetriever` BM25 + Dense RRF + local ONNX rerank), `Mastra` (`semanticRecall` over `LibSQLVector` with `messageRange: { before: 0, after: 0 }` for full-timeline `topK` turn retrieval), `ElizaOS` (`AgentRuntime` memory), and `Mem0 OSS` (`mem0ai/oss`) head-to-head on `LoCoMo` (`locomo10.json`) under the upstream `snap-research/locomo` category mapping (`1: multi-hop`, `2: temporal`, `3: open-domain`, `4: single-hop`, `5: adversarial`), isolated per-`(vendor, conversationId)` ingestion, deterministically shuffled read-only top-K retrieval, dual strict/lenient judging, and a stratified 50-probe wrong-answer false-positive + valid-abstention false-negative audit:
+The [31 December 2026 receipt](../results/2026-12/locomo-vendor-head2head.json) covers 100 questions across 10 conversations. Mastra retrieved 20 semantic matches and their following turns. AgentOS retrieved 20 two-turn exchanges. ElizaOS retrieved 20 single turns. agentmemory (rohitg00) 0.9.40 used `remember-smart-search-expanded` for 20 expanded turns. Mem0 retrieved 20 extracted facts.
+
+The reader used prompt `v13` with no second reader. The strict judge accepted 1 of 50 deliberately wrong answers. The run cost `$2.795`. See the [scores and Wilson intervals](../results/LEADERBOARD.md#locomo-with-five-systems).
+
+The command below uses the run settings in CI. Outside CI, add `--allow-local-server` only if you want agentmemory (rohitg00) to download and run its native engine. Ingest timing excludes that download and startup.
 
 ```bash
 pnpm install && pnpm build
 mkdir -p data/locomo
 curl -fsSL "https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json" -o data/locomo/locomo10.json
-for v in agentos mastra elizaos mem0; do (cd "vendors/$v" && npm install); done
+for v in mastra agentos elizaos mem0; do (cd "vendors/$v" && npm install); done
+(cd vendors/agentmemory && npm install)  # agentmemory (rohitg00)
 node vendors/run-locomo-vendors.mjs \
   --dataset ./data/locomo/locomo10.json \
   --output ./results/2026-12/locomo-vendor-head2head.json \
   --runs-dir ./results/runs/locomo-head2head \
-  --per-category 20 \
-  --reader gpt-4o-2024-08-06 \
-  --fast-reader gpt-4o-mini-2024-07-18 \
+  --per-category 20 --seed 20261228 \
+  --reader gpt-4o-2024-08-06 --disable-fast-reader \
   --embedder text-embedding-3-small \
-  --top-k 20 \
-  --fpr-probes 50 \
-  --max-usd 8.0
+  --top-k 20 --mastra-message-range 0,1 \
+  --strict-judge gpt-4o-2024-08-06 \
+  --lenient-judge gpt-4o-mini-2024-07-18 \
+  --fpr-probes 50 --concurrency 5 --max-usd 5
 ```
 
 Pass `--full` to run all `1,986` QA pairs across the `10` conversations. Vendor checkpoints in `--runs-dir` split `evidenceSignature` (ingestion, retrieval, and reader) from `judgeSignature` (`caseTaxonomy`, abstention rubric formatting, and judge models): when only judge routing or judge models change, or when `--rejudge-only` / `--rejudge-from-dir <dir>` is passed, saved `actualOutput` answers and latencies are reused and only cases whose effective judge prompt changed are re-graded.

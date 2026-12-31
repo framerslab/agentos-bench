@@ -1,4 +1,4 @@
-name: LoCoMo 4-Vendor Head-to-Head
+name: LoCoMo with five systems
 
 on:
   workflow_dispatch:
@@ -14,12 +14,12 @@ on:
         default: false
         type: boolean
       reader:
-        description: 'Primary OpenAI reader model across all 4 vendors'
+        description: 'Primary OpenAI reader model across all vendors'
         required: false
         default: 'gpt-4o-2024-08-06'
         type: string
       embedder:
-        description: 'OpenAI embedding model across all 4 vendors'
+        description: 'OpenAI embedding model across all vendors'
         required: false
         default: 'text-embedding-3-small'
         type: string
@@ -64,7 +64,7 @@ on:
         default: 'results/2026-12/locomo-vendor-head2head.json'
         type: string
       extra_cli_args:
-        description: 'Optional whitespace-separated CLI flags for run-locomo-vendors.mjs (validated token array, no shell eval)'
+        description: 'Optional CLI flags separated by spaces. To match 31 December 2026, pass --disable-fast-reader and set max_usd to 5 above.'
         required: false
         default: ''
         type: string
@@ -79,7 +79,7 @@ permissions:
 
 jobs:
   head2head:
-    name: Run LoCoMo 4-Vendor Head-to-Head
+    name: Run LoCoMo with five systems
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -170,7 +170,8 @@ jobs:
             vendors/mastra/node_modules
             vendors/elizaos/node_modules
             vendors/mem0/node_modules
-          key: locomo-vendors-${{ runner.os }}-node22-${{ hashFiles('vendors/mastra/package.json', 'vendors/elizaos/package.json', 'vendors/mem0/package.json') }}
+            vendors/agentmemory/node_modules
+          key: locomo-vendors-${{ runner.os }}-node22-${{ hashFiles('vendors/mastra/package.json', 'vendors/elizaos/package.json', 'vendors/mem0/package.json', 'vendors/agentmemory/package.json') }}
 
       - name: Install competitor vendor sub-packages
         if: steps.vendor-cache.outputs.cache-hit != 'true'
@@ -179,6 +180,7 @@ jobs:
           (cd vendors/mastra && npm install --no-audit --no-fund)
           (cd vendors/elizaos && npm install --no-audit --no-fund)
           (cd vendors/mem0 && npm install --no-audit --no-fund)
+          (cd vendors/agentmemory && npm install --no-audit --no-fund)
 
       - name: Cache LoCoMo dataset
         id: locomo-data-cache
@@ -226,6 +228,7 @@ jobs:
                -o -name "mastra_semantic_recall.json" \
                -o -name "elizaos_memory_runtime.json" \
                -o -name "mem0_oss_memory.json" \
+               -o -name "agentmemory_rohitg00.json" \
                -o -name "fpr-probe.json" \
                -o -name "abstention-fn-probe.json" \) \
             -exec cp -v {} results/runs/locomo-head2head/ \;
@@ -254,13 +257,14 @@ jobs:
                -o -name "mastra_semantic_recall.json" \
                -o -name "elizaos_memory_runtime.json" \
                -o -name "mem0_oss_memory.json" \
+               -o -name "agentmemory_rohitg00.json" \
                -o -name "fpr-probe.json" \
                -o -name "abstention-fn-probe.json" \) \
             -exec cp -v {} results/runs/locomo-rejudge-source/ \;
           ls -lh results/runs/locomo-rejudge-source/
           rm -rf "${TMP_REJUDGE}"
 
-      - name: Execute 4-vendor LoCoMo head-to-head + dual-judge + FPR probe
+      - name: Run LoCoMo with five systems, both judges and the false-positive probe
         timeout-minutes: 170
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -378,5 +382,5 @@ jobs:
             echo "No changes to ${OUTPUT_PATH}."
             exit 0
           fi
-          git commit -m "bench(locomo): record 4-vendor head-to-head receipt"
+          git commit -m "bench(locomo): record vendor head-to-head receipt"
           git push origin HEAD:"${PUSH_BRANCH}"
