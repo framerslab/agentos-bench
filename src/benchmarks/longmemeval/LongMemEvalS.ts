@@ -88,7 +88,11 @@ import {
   type QuestionCategory,
   type RouterConfig,
 } from '../../observational-memory/index.js';
-import { createCognitiveManager } from '../../cognitive/createCognitiveManager.js';
+import {
+  createCognitiveManager,
+  getOrCreateSharedRecallReranker,
+} from '../../cognitive/createCognitiveManager.js';
+import { MODEL_PRICES } from '../../core/CostTracker.js';
 import {
   DEFAULT_BACKEND_COSTS,
   PRESET_TABLES,
@@ -274,10 +278,15 @@ export class LongMemEvalS implements IBenchmark {
   }
 
   async loadTestCases(ctx: BenchContext): Promise<BenchCase[]> {
-    const loaded = await loadLongMemEvalDataset(ctx.dataDir, this.opts.variant);
-    const allCases = ctx.config.caseIdsFile
-      ? pickCases(loaded, await readCaseIds(ctx.config.caseIdsFile))
-      : loaded;
+    const requestedIds = ctx.config.caseIdsFile
+      ? await readCaseIds(ctx.config.caseIdsFile)
+      : undefined;
+    const loaded = await loadLongMemEvalDataset(
+      ctx.dataDir,
+      this.opts.variant,
+      requestedIds ? { filterIds: new Set(requestedIds) } : undefined,
+    );
+    const allCases = requestedIds ? pickCases(loaded, requestedIds) : loaded;
     const perType = ctx.config.samplePerType;
     // Stratified sampling: take up to `samplePerType` cases from each
     // case type, preserving dataset order within a type. Caps at the
@@ -1824,20 +1833,25 @@ export async function runFullCognitiveCase(
     `${adapterId}-cog-${c.id.replace(/[^a-zA-Z0-9-_]/g, '_')}.sqlite`,
   );
   // Resolve reranker config. `apiKey` precedence: RunConfig override →
-  // COHERE_API_KEY env. When rerank is requested but no key is found,
-  // we fall through (createCognitiveManager no-ops the reranker
-  // gracefully) and log so sweeps surface the misconfiguration fast.
+  // COHERE_API_KEY env. `--rerank local` runs in-process / worker-pooled
+  // ONNX MiniLM-L6 at $0 API cost without any COHERE_API_KEY.
   const rerankRequest = ctx.config.rerank;
-  const rerankApiKey = rerankRequest
-    ? rerankRequest.apiKey ?? process.env.COHERE_API_KEY ?? ''
-    : '';
-  if (rerankRequest && !rerankApiKey) {
+  const isLocalRerank = rerankRequest?.provider === 'local';
+  const rerankApiKey =
+    rerankRequest?.provider === 'cohere'
+      ? rerankRequest.apiKey ?? process.env.COHERE_API_KEY ?? ''
+      : '';
+  if (rerankRequest?.provider === 'cohere' && !rerankApiKey) {
     // eslint-disable-next-line no-console
     console.warn(
       '[longmemeval] rerank requested but no Cohere API key resolved. ' +
         'Set COHERE_API_KEY or pass --rerank-api-key. Falling back to cognitive-only scoring.',
     );
   }
+
+  const trackedEmbedder: IEmbeddingManager | undefined = embedder
+    ? wrapCostTrackedEmbedder(embedder, ctx, c.id)
+    : undefined;
 
   // Step-4: HyDE invoker. Reuses the main reader to keep the CLI
   // surface tiny and cost tracked through the existing CostTracker.
@@ -1970,12 +1984,68 @@ export async function runFullCognitiveCase(
   if (process.env.AGENTOS_BENCH_TRACE_STAGE_E) {
     process.stderr.write(`[stage-e-trace] case=${c.id} STAGE=createCognitiveManager-START\n`);
   }
+  const memModDynamic = (await import(
+    '@framers/agentos/memory'
+  )) as unknown as Record<string, unknown>;
+  const HybridCtorDynamic = memModDynamic.HybridRetriever as
+    | (typeof import('@framers/agentos/memory').HybridRetriever & {
+        createTiered?: (
+          cfg: Record<string, unknown>,
+        ) => import('@framers/agentos/memory').HybridRetriever;
+      })
+    | undefined;
+  const supportsNeighborRuntime = typeof memModDynamic.expandNeighborTraces === 'function';
+  if (ctx.config.neighborWindow === 1 && !supportsNeighborRuntime) {
+    throw new Error(
+      '--neighbor-window 1 requires @framers/agentos >= 0.27.3 with expandNeighborTraces support',
+    );
+  }
+  const effectiveNeighborWindow: 0 | 1 =
+    ctx.config.neighborWindow !== undefined
+      ? ctx.config.neighborWindow
+      : supportsNeighborRuntime
+        ? 1
+        : 0;
+
+  const rerankActive = Boolean(
+    rerankRequest && (isLocalRerank || Boolean(rerankApiKey)),
+  );
+  const baseCandidateMultiplier = rerankRequest?.candidateMultiplier ?? 3;
+  const overrideCandidateMultiplier =
+    retrievalConfigOverride?.rerankCandidateMultiplier;
+  const candidateMultiplier = rerankActive
+    ? Math.max(
+        1,
+        typeof overrideCandidateMultiplier === 'number'
+          ? overrideCandidateMultiplier
+          : baseCandidateMultiplier,
+      )
+    : 1;
+  const retrievalTopK = Math.max(recallTopK, recallTopK * candidateMultiplier);
+
+  const canUseTieredLocalHybrid = Boolean(
+    hybridRetrievalEnabled &&
+      isLocalRerank &&
+      typeof HybridCtorDynamic?.createTiered === 'function' &&
+      !hydeEnabled &&
+      !factGraphIngestEnabled &&
+      (!splitAmbiguousThreshold || splitAmbiguousThreshold <= 0),
+  );
+  const sharedRecall = canUseTieredLocalHybrid
+    ? await getOrCreateSharedRecallReranker({
+        maxCandidates: Math.max(24, retrievalTopK),
+        concurrency: ctx.config.concurrency,
+        memModuleOverride: undefined,
+      })
+    : null;
+  const useTieredLocalHybrid = Boolean(canUseTieredLocalHybrid && sharedRecall);
+
   const handle = await createCognitiveManager({
     brainPath,
-    embedder,
+    embedder: trackedEmbedder,
     disableMechanism: ctx.config.ablateMechanism,
     reranker:
-      rerankRequest && rerankApiKey
+      rerankRequest?.provider === 'cohere' && rerankApiKey
         ? {
             provider: 'cohere',
             apiKey: rerankApiKey,
@@ -1985,7 +2055,13 @@ export async function runFullCognitiveCase(
               | 'rerank-v4.0-fast'
               | undefined) ?? 'rerank-v3.5',
           }
-        : undefined,
+        : isLocalRerank
+          ? {
+              provider: 'local',
+              model: rerankRequest.model,
+              managedByTieredHybrid: useTieredLocalHybrid,
+            }
+          : undefined,
     hydeLlmInvoker,
     observerReflectorLlmInvoker,
     factExtractorLlmInvoker,
@@ -1993,28 +2069,45 @@ export async function runFullCognitiveCase(
     typedNetwork: typedNetworkConfig,
   });
   try {
-    // Step 3: construct per-case HybridRetriever if enabled. The
-    // reranker is pulled from the manager via the public getter added
-    // for Step 3 — matches baseline rerank wiring exactly.
+    // Step 3: construct per-case HybridRetriever if enabled. When
+    // `--rerank local` runs against `@framers/agentos >= 0.27.1` / `0.28.0`,
+    // prefer `HybridRetriever.createTiered` with a process-shared pooled
+    // `RecallReranker` (`2x1` ONNX worker pool on 0.28.0+); on `0.21.9`,
+    // fall back to `new HybridRetriever({ rerankerService })`.
     let hybridRetriever:
       | import('@framers/agentos/memory').HybridRetriever
       | undefined;
     if (hybridRetrievalEnabled) {
       const { HybridRetriever } = await import('@framers/agentos/memory');
-      hybridRetriever = new HybridRetriever({
-        memoryStore: handle.manager.getStore(),
-        rerankerService: handle.manager.getRerankerService?.() ?? undefined,
-        hydeRetriever:
-          hydeEnabled
-            ? handle.manager.getHydeRetriever?.() ?? undefined
-            : undefined,
-        splitAmbiguousThreshold,
-        // Step 9: thread the per-case FactStore into the retriever so
-        // synthetic fact-graph traces get prepended to the merged pool
-        // before rerank. Falls back to undefined when fact-graph ingest
-        // is disabled (handle.factStore is undefined in that case).
-        factStore: handle.factStore,
-      });
+      if (useTieredLocalHybrid && HybridCtorDynamic?.createTiered && sharedRecall) {
+        hybridRetriever = HybridCtorDynamic.createTiered({
+          memoryStore: handle.manager.getStore(),
+          hydrateSparseOnly: true,
+          localRerank: sharedRecall.reranker,
+          localRerankMode: 'always',
+          escalation: {
+            mode: 'never',
+            maxRerankCandidates: Math.max(24, retrievalTopK),
+            localRerankTimeoutMs: 20_000,
+          },
+          rerankBlendBase: 'rrf-normalized',
+        });
+      } else {
+        hybridRetriever = new HybridRetriever({
+          memoryStore: handle.manager.getStore(),
+          rerankerService: handle.manager.getRerankerService?.() ?? undefined,
+          hydeRetriever:
+            hydeEnabled
+              ? handle.manager.getHydeRetriever?.() ?? undefined
+              : undefined,
+          splitAmbiguousThreshold,
+          // Step 9: thread the per-case FactStore into the retriever so
+          // synthetic fact-graph traces get prepended to the merged pool
+          // before rerank. Falls back to undefined when fact-graph ingest
+          // is disabled (handle.factStore is undefined in that case).
+          factStore: handle.factStore,
+        });
+      }
     }
 
     if (process.env.AGENTOS_BENCH_TRACE_STAGE_E) {
@@ -2031,6 +2124,11 @@ export async function runFullCognitiveCase(
       observerReflectorReplaceEnabled,
       factGraphIngestEnabled,
       graphActivationEnabled,
+      {
+        neighborWindow: ctx.config.neighborWindow,
+        temporalHeaders: ctx.config.temporalHeaders,
+        memMod: memModDynamic,
+      },
     );
 
     if (process.env.AGENTOS_BENCH_TRACE_STAGE_E) {
@@ -2043,26 +2141,6 @@ export async function runFullCognitiveCase(
       ? { [ctx.config.ablateSignal]: 0 }
       : undefined;
 
-    // Widen the candidate pool when a reranker is active so the
-    // cross-encoder has meaningfully more options than the final
-    // reader K. Default 3× on rerank, 1× otherwise. The
-    // RetrievalConfigRouter override (per-case calibration from
-    // M_TUNED_PER_CATEGORY_TABLE) supersedes the run-level
-    // `--rerank-candidate-multiplier` flag when set.
-    const rerankActive = Boolean(rerankRequest && rerankApiKey);
-    const baseCandidateMultiplier = rerankRequest?.candidateMultiplier ?? 3;
-    const overrideCandidateMultiplier =
-      retrievalConfigOverride?.rerankCandidateMultiplier;
-    const candidateMultiplier = rerankActive
-      ? Math.max(
-          1,
-          typeof overrideCandidateMultiplier === 'number'
-            ? overrideCandidateMultiplier
-            : baseCandidateMultiplier,
-        )
-      : 1;
-    const retrievalTopK = Math.max(recallTopK, recallTopK * candidateMultiplier);
-
     // Step 2/3: swap retrieval path based on which opt-in retriever is
     // configured. HybridRetriever wins when both (guarded by mutex
     // at function entry). Same CognitiveRetrievalResult shape so
@@ -2073,12 +2151,23 @@ export async function runFullCognitiveCase(
       // Step 19B/C: when caller passes per-case overrides, derive the
       // HybridRetrieve options. sparseWeight maps directly; denseWeight
       // is the complement (sums to 1.0 for a normalized RRF blend).
-      const hybridOptions: {
+      const hybridOptions: Record<string, unknown> & {
         recallTopK: number;
         sparseWeight?: number;
         denseWeight?: number;
         overFetchMultiplier?: number;
-      } = { recallTopK: retrievalTopK };
+      } = {
+        recallTopK: retrievalTopK,
+        ...(effectiveNeighborWindow === 1
+          ? {
+              neighborExpansion: {
+                window: 1,
+                maxSeedHits: 4,
+                maxNeighborSlots: 4,
+              },
+            }
+          : {}),
+      };
       if (typeof hybridSparseWeightOverride === 'number') {
         hybridOptions.sparseWeight = hybridSparseWeightOverride;
         hybridOptions.denseWeight = 1 - hybridSparseWeightOverride;
@@ -2090,14 +2179,14 @@ export async function runFullCognitiveCase(
         c.question,
         { valence: 0, arousal: 0, dominance: 0 },
         { scope: 'user', scopeId: 'bench' },
-        hybridOptions,
+        hybridOptions as Parameters<typeof hybridRetriever.retrieve>[3],
       );
-    } else if (sessionSummaryStore && embedder) {
+    } else if (sessionSummaryStore && trackedEmbedder) {
       const { SessionRetriever } = await import('@framers/agentos/memory');
       const sessionRetriever = new SessionRetriever({
         summaryStore: sessionSummaryStore,
         memoryStore: handle.manager.getStore(),
-        embeddingManager: embedder,
+        embeddingManager: trackedEmbedder,
         defaultTopSessions: sessionRetrievalTopSessions ?? 5,
         defaultChunksPerSession: sessionRetrievalChunksPerSession ?? 3,
       });
@@ -2450,6 +2539,294 @@ export function indexReflectionTracesIntoBm25(
  * `observationsEmitted` tracks how many `encode` calls landed so
  * callers have a cognitive-path activity signal.
  */
+function wrapCostTrackedEmbedder(
+  inner: IEmbeddingManager,
+  ctx: BenchContext,
+  caseId: string,
+): IEmbeddingManager {
+  return {
+    initialize: (...args: Parameters<IEmbeddingManager['initialize']>) =>
+      inner.initialize(...args),
+    generateEmbeddings: async (req) => {
+      const resp = await inner.generateEmbeddings(req);
+      const inputTokens = resp.usage?.inputTokens ?? 0;
+      if (inputTokens > 0) {
+        const rawModel = resp.modelId || ctx.config.embedderModel || '';
+        const bareModel = rawModel.replace(/^[a-z0-9_-]+:/i, '');
+        if (bareModel && MODEL_PRICES[bareModel]) {
+          ctx.costTracker.record({
+            category: 'embedding',
+            model: bareModel,
+            tokensIn: inputTokens,
+            tokensOut: 0,
+            tag: `${caseId}:embed`,
+          });
+        }
+      }
+      return resp;
+    },
+    getEmbeddingModelInfo: (...args: Parameters<IEmbeddingManager['getEmbeddingModelInfo']>) =>
+      inner.getEmbeddingModelInfo(...args),
+    getEmbeddingDimension: (...args: Parameters<IEmbeddingManager['getEmbeddingDimension']>) =>
+      inner.getEmbeddingDimension(...args),
+    checkHealth: (...args: Parameters<IEmbeddingManager['checkHealth']>) =>
+      inner.checkHealth(...args),
+  };
+}
+
+export interface ForwardCompatibleBatchIngestOptions {
+  neighborWindow?: 0 | 1;
+  temporalHeaders?: boolean;
+  memMod?: Record<string, unknown>;
+}
+
+/**
+ * Forward-compatible batched haystack encoder for `@framers/agentos >= 0.27.1` / `0.28.0`.
+ * Uses `manager.encodeBatch` (and `chunkConversationExchanges` + `appendTemporalHeader`
+ * + `exchange` neighbor metadata when exported) while preserving `traceIdToSessionId`,
+ * `traceIdToTurns`, and `hybridBm25` parity with the 0.21.9 sequential path.
+ */
+export async function executeForwardCompatibleBatchIngest(params: {
+  benchCase: BenchCase;
+  handle: import('../../cognitive/createCognitiveManager.js').BenchCognitiveHandle;
+  hybridBm25?: import('@framers/agentos/memory').HybridRetriever['bm25'];
+  graphActivationEnabled?: boolean;
+  batchOpts?: ForwardCompatibleBatchIngestOptions;
+}): Promise<{
+  turnsReplayed: number;
+  encodeCalls: number;
+  encodeDurationMs: number;
+  traceIdToSessionId: Map<string, string>;
+  traceIdToTurns: Map<string, number[]>;
+  neighborExpansionWired: boolean;
+  temporalHeadersWired: boolean;
+}> {
+  const { benchCase, handle, hybridBm25, graphActivationEnabled, batchOpts } = params;
+  const encodeBatchFn = (
+    handle.manager as unknown as {
+      encodeBatch?: (
+        items: Array<Record<string, unknown>>,
+        opts?: Record<string, unknown>,
+      ) => Promise<Array<{ id: string; content?: string }>>;
+    }
+  ).encodeBatch;
+  if (typeof encodeBatchFn !== 'function') {
+    throw new Error('executeForwardCompatibleBatchIngest called on a manager without encodeBatch');
+  }
+
+  const memMod = batchOpts?.memMod ?? {};
+  const chunkExchangesFn =
+    typeof memMod.chunkConversationExchanges === 'function'
+      ? (memMod.chunkConversationExchanges as (
+          turns: Array<Record<string, unknown>>,
+          opts: Record<string, unknown>,
+        ) => Array<{
+          text: string;
+          chunkIndex?: number;
+          episodeGroupId?: string;
+          turnRange?: [number, number];
+          turnIds?: string[];
+          speakers?: string[];
+          temporalAnnotations?: unknown;
+        }>)
+      : undefined;
+  const supportsTemporal = typeof memMod.resolveRelativeDates === 'function';
+  const supportsNeighbor = typeof memMod.expandNeighborTraces === 'function';
+  const activeTemporalHeaders =
+    batchOpts?.temporalHeaders !== undefined
+      ? Boolean(batchOpts.temporalHeaders)
+      : supportsTemporal;
+  const activeNeighborWindow: 0 | 1 =
+    batchOpts?.neighborWindow !== undefined
+      ? batchOpts.neighborWindow
+      : supportsNeighbor
+        ? 1
+        : 0;
+
+  const neutralMood = { valence: 0, arousal: 0, dominance: 0 };
+  const batchItems: Array<Record<string, unknown>> = [];
+  const itemMeta: Array<{
+    sessionId: string;
+    sessionTag: string;
+    piece: string;
+    turnIndices: number[];
+  }> = [];
+  let turnsReplayed = 0;
+
+  for (const session of benchCase.haystack) {
+    const sessionTag = `${BENCH_SESSION_TAG_PREFIX}${session.sessionId}`;
+    turnsReplayed += session.turns.length;
+
+    if (chunkExchangesFn) {
+      const idToOrigIdx = new Map<string, number>();
+      const nonEmptyTurns: Array<Record<string, unknown>> = [];
+      for (let tIdx = 0; tIdx < session.turns.length; tIdx += 1) {
+        const t = session.turns[tIdx]!;
+        if (!t.content.trim()) continue;
+        const tid = `${session.sessionId}:t${tIdx}`;
+        idToOrigIdx.set(tid, tIdx);
+        nonEmptyTurns.push({
+          role: t.role,
+          content: t.content,
+          id: tid,
+        });
+      }
+      if (nonEmptyTurns.length === 0) continue;
+
+      const exChunks = chunkExchangesFn(nonEmptyTurns, {
+        windowSize: 2,
+        overlapTurns: 0,
+        inferInlineSpeakers: false,
+        header: session.date ? `[${session.date}]` : undefined,
+        episodeGroupId: session.sessionId,
+        ...(activeTemporalHeaders && session.date
+          ? {
+              anchorDate: session.date,
+              appendTemporalHeader: true,
+            }
+          : {}),
+      });
+
+      let sessionPieceIdx = 0;
+      for (const ex of exChunks) {
+        const rawText = typeof ex.text === 'string' ? ex.text : '';
+        if (!rawText.trim()) continue;
+        const chunkTurnIndices = (ex.turnIds ?? [])
+          .map((id) => idToOrigIdx.get(id))
+          .filter((idx): idx is number => typeof idx === 'number');
+        const syntheticTurnChunk: TurnChunk = {
+          text: rawText,
+          turns: chunkTurnIndices.map((idx) => ({
+            index: idx,
+            start: 0,
+            contentStart: 0,
+            end: rawText.length,
+          })),
+        };
+        for (const { piece, turns: pieceTurns } of splitChunkWithTurns(
+          rawText,
+          syntheticTurnChunk,
+        )) {
+          if (!piece.trim()) continue;
+          const options: Record<string, unknown> = {
+            type: 'episodic',
+            scope: 'user',
+            scopeId: 'bench',
+            tags: [sessionTag],
+            ...(graphActivationEnabled ? { entities: extractEntities(piece) } : {}),
+            ...(activeNeighborWindow === 1
+              ? {
+                  exchange: {
+                    episodeGroupId: session.sessionId,
+                    chunkIndex: sessionPieceIdx,
+                    turnRange: ex.turnRange ?? [0, 0],
+                    turnIds: ex.turnIds ?? [],
+                    participants: ex.speakers ?? [],
+                  },
+                }
+              : {}),
+            ...(ex.temporalAnnotations !== undefined
+              ? { temporalAnnotations: ex.temporalAnnotations }
+              : {}),
+          };
+          batchItems.push({
+            input: piece,
+            mood: neutralMood,
+            gmiMood: '',
+            options,
+          });
+          itemMeta.push({
+            sessionId: session.sessionId,
+            sessionTag,
+            piece,
+            turnIndices: pieceTurns,
+          });
+          sessionPieceIdx += 1;
+        }
+      }
+    } else {
+      const chunks = chunkSessionTurnsWithRefs(session.turns);
+      let sessionPieceIdx = 0;
+      for (const chunk of chunks) {
+        if (!chunk.text.trim()) continue;
+        const dated = session.date ? `[${session.date}] ${chunk.text}` : chunk.text;
+        for (const { piece, turns: pieceTurns } of splitChunkWithTurns(dated, chunk)) {
+          if (!piece.trim()) continue;
+          const options: Record<string, unknown> = {
+            type: 'episodic',
+            scope: 'user',
+            scopeId: 'bench',
+            tags: [sessionTag],
+            ...(graphActivationEnabled ? { entities: extractEntities(piece) } : {}),
+            ...(activeNeighborWindow === 1
+              ? {
+                  exchange: {
+                    episodeGroupId: session.sessionId,
+                    chunkIndex: sessionPieceIdx,
+                    turnRange: [pieceTurns[0] ?? 0, pieceTurns[pieceTurns.length - 1] ?? 0],
+                    turnIds: pieceTurns.map((idx) => `${session.sessionId}:t${idx}`),
+                    participants: ['user', 'assistant'],
+                  },
+                }
+              : {}),
+          };
+          batchItems.push({
+            input: piece,
+            mood: neutralMood,
+            gmiMood: '',
+            options,
+          });
+          itemMeta.push({
+            sessionId: session.sessionId,
+            sessionTag,
+            piece,
+            turnIndices: pieceTurns,
+          });
+          sessionPieceIdx += 1;
+        }
+      }
+    }
+  }
+
+  const traceIdToSessionId = new Map<string, string>();
+  const traceIdToTurns = new Map<string, number[]>();
+  const t0 = Date.now();
+  let encodeCalls = 0;
+
+  if (batchItems.length > 0) {
+    const traces = await encodeBatchFn.call(handle.manager, batchItems, {
+      batchSize: 64,
+      skipGraphCopy: !graphActivationEnabled,
+      skipAsyncSupersession: true,
+    });
+    encodeCalls = traces.length;
+    for (let i = 0; i < traces.length; i += 1) {
+      const trace = traces[i]!;
+      const meta = itemMeta[i];
+      if (!meta) continue;
+      traceIdToSessionId.set(trace.id, meta.sessionId);
+      if (meta.turnIndices.length > 0) {
+        traceIdToTurns.set(trace.id, meta.turnIndices);
+      }
+      if (hybridBm25) {
+        hybridBm25.addDocument(trace.id, trace.content ?? meta.piece, {
+          tag: meta.sessionTag,
+        });
+      }
+    }
+  }
+
+  return {
+    turnsReplayed,
+    encodeCalls,
+    encodeDurationMs: Date.now() - t0,
+    traceIdToSessionId,
+    traceIdToTurns,
+    neighborExpansionWired: activeNeighborWindow === 1,
+    temporalHeadersWired: activeTemporalHeaders,
+  };
+}
+
 async function replayForCognitive(
   c: BenchCase,
   handle: import('../../cognitive/createCognitiveManager.js').BenchCognitiveHandle,
@@ -2461,6 +2838,7 @@ async function replayForCognitive(
   observerReflectorReplaceEnabled?: boolean,
   factGraphIngestEnabled?: boolean,
   graphActivationEnabled?: boolean,
+  batchOpts?: ForwardCompatibleBatchIngestOptions,
 ): Promise<{
   sessionsReplayed: number;
   turnsReplayed: number;
@@ -2697,134 +3075,211 @@ async function replayForCognitive(
       }
     }
   } else {
-    for (const session of c.haystack) {
-      const sessionTag = `${BENCH_SESSION_TAG_PREFIX}${session.sessionId}`;
-      // Session-level context summary — same as the observe branch
-      // above. Generated once per session; the date goes first, then the
-      // summary, then the chunk, so the final chunk shape is:
-      //   `[<session date>] [Session context] <summary>\n<chunk text>`
-      let sessionContext = '';
-      if (sessionSummarizer) {
-        const text = sessionAsText(session);
-        if (text.length > 0) {
-          sessionContext = await sessionSummarizer.summarize(
-            `${c.id}:${session.sessionId}`,
-            text,
-          );
-          if (sessionContext) sessionsContextualized += 1;
-          // Step 2: index the summary in the per-run SessionSummaryStore
-          // so SessionRetriever's Stage 1 can find it. Cheap: embedding
-          // call only, cached via the shared embedder's cache.
-          if (sessionSummaryStore && sessionContext) {
-            await sessionSummaryStore.indexSession({
-              scope: 'user',
-              scopeId: 'bench',
-              sessionId: session.sessionId,
-              summary: sessionContext,
-              sessionDate: session.date,
-            });
-          }
+    const canUseEncodeBatch =
+      typeof (handle.manager as unknown as { encodeBatch?: unknown }).encodeBatch ===
+        'function' &&
+      !observerReflectorReplaceEnabled &&
+      !sessionSummarizer;
+
+    if (canUseEncodeBatch) {
+      const batched = await executeForwardCompatibleBatchIngest({
+        benchCase: c,
+        handle,
+        hybridBm25,
+        graphActivationEnabled,
+        batchOpts,
+      });
+      turns = batched.turnsReplayed;
+      encodeCalls = batched.encodeCalls;
+      if (batched.encodeCalls > 0) {
+        const perItemMs = batched.encodeDurationMs / batched.encodeCalls;
+        for (let k = 0; k < batched.encodeCalls; k += 1) {
+          encodeMsSamples.push(perItemMs);
         }
       }
-      const chunks = chunkSessionTurnsWithRefs(session.turns);
-      turns += session.turns.length;
-      // Step 8: skip raw chunk encoding in REPLACEMENT mode.
-      if (!observerReflectorReplaceEnabled) {
-        for (const chunk of chunks) {
-          if (!chunk.text.trim()) continue;
-          // Prepend order matters: context summary first, then date,
-          // then chunk text. The date prefix stays canonical for the
-          // reader's temporal-reasoning scratchpad.
-          const contextualized = sessionContext
-            ? `[Session context] ${sessionContext}\n${chunk.text}`
-            : chunk.text;
-          const dated = session.date
-            ? `[${session.date}] ${contextualized}`
-            : contextualized;
-          // Each piece names the dataset turns whose lines it overlaps.
-          for (const { piece, turns: pieceTurns } of splitChunkWithTurns(dated, chunk)) {
-            const traceId = await timedEncode(piece, [sessionTag], pieceTurns);
-            // Step 3: also index into BM25 when hybrid retrieval is active.
-            if (hybridBm25) {
-              hybridBm25.addDocument(traceId, piece, { tag: sessionTag });
+      for (const [tid, sid] of batched.traceIdToSessionId.entries()) {
+        traceIdToSessionId.set(tid, sid);
+      }
+      for (const [tid, tIdxs] of batched.traceIdToTurns.entries()) {
+        traceIdToTurns.set(tid, tIdxs);
+      }
+
+      for (const session of c.haystack) {
+        if (observerReflectorEnabled) {
+          for (const turn of session.turns) {
+            if (!turn.content.trim()) continue;
+            const role = turn.role as 'user' | 'assistant' | 'system' | 'tool';
+            if (role !== 'user' && role !== 'assistant' && role !== 'system' && role !== 'tool') {
+              continue;
+            }
+            try {
+              await handle.manager.observe(role, turn.content, neutralMood);
+            } catch {
+              // Non-critical.
             }
           }
         }
-      }
-      // Step 7: feed original per-turn role+content into Observer.
-      // Observer wants the conversational structure, not chunked text.
-      if (observerReflectorEnabled) {
-        for (const turn of session.turns) {
-          if (!turn.content.trim()) continue;
-          const role = turn.role as 'user' | 'assistant' | 'system' | 'tool';
-          if (role !== 'user' && role !== 'assistant' && role !== 'system' && role !== 'tool') continue;
+        if (factGraphIngestEnabled && handle.factExtractor && handle.factStore) {
           try {
-            await handle.manager.observe(role, turn.content, neutralMood);
+            const facts = await handle.factExtractor.extract({
+              sessionId: session.sessionId,
+              date: session.date,
+              turns: session.turns.map(({ role, content }) => ({ role, content })),
+            });
+            if (facts.length > 0) {
+              handle.factStore.upsert('user', 'bench', facts);
+            }
           } catch {
-            // Observer errors are non-critical; continue ingest.
+            // Non-critical.
+          }
+        }
+        if (handle.typedNetworkObserver && handle.typedNetworkStore) {
+          try {
+            const sessionText = sessionAsText(session);
+            if (sessionText.length > 0) {
+              const facts = await handle.typedNetworkObserver.extract(
+                sessionText,
+                session.sessionId,
+              );
+              for (const fact of facts) {
+                handle.typedNetworkStore.addFact(fact);
+              }
+            }
+          } catch {
+            // Non-critical.
           }
         }
       }
-      // Step 8: REPLACEMENT mode session boundary. Force reflection over
-      // accumulated pending notes; encode reflection-derived traces;
-      // index them into BM25 so sparse retrieval sees them too.
-      if (observerReflectorReplaceEnabled) {
-        try {
-          const flush = await handle.manager.flushReflection(
-            neutralMood,
-            { scope: 'user', scopeId: 'bench' },
-          );
-          if (hybridBm25 && flush.encodedTraceIds.length > 0) {
-            const store = handle.manager.getStore();
-            for (const id of flush.encodedTraceIds) {
-              const trace = store.getTrace?.(id);
-              if (trace && trace.content) {
-                hybridBm25.addDocument(id, trace.content, { tag: sessionTag });
+    } else {
+      for (const session of c.haystack) {
+        const sessionTag = `${BENCH_SESSION_TAG_PREFIX}${session.sessionId}`;
+        // Session-level context summary — same as the observe branch
+        // above. Generated once per session; the date goes first, then the
+        // summary, then the chunk, so the final chunk shape is:
+        //   `[<session date>] [Session context] <summary>\n<chunk text>`
+        let sessionContext = '';
+        if (sessionSummarizer) {
+          const text = sessionAsText(session);
+          if (text.length > 0) {
+            sessionContext = await sessionSummarizer.summarize(
+              `${c.id}:${session.sessionId}`,
+              text,
+            );
+            if (sessionContext) sessionsContextualized += 1;
+            // Step 2: index the summary in the per-run SessionSummaryStore
+            // so SessionRetriever's Stage 1 can find it. Cheap: embedding
+            // call only, cached via the shared embedder's cache.
+            if (sessionSummaryStore && sessionContext) {
+              await sessionSummaryStore.indexSession({
+                scope: 'user',
+                scopeId: 'bench',
+                sessionId: session.sessionId,
+                summary: sessionContext,
+                sessionDate: session.date,
+              });
+            }
+          }
+        }
+        const chunks = chunkSessionTurnsWithRefs(session.turns);
+        turns += session.turns.length;
+        // Step 8: skip raw chunk encoding in REPLACEMENT mode.
+        if (!observerReflectorReplaceEnabled) {
+          for (const chunk of chunks) {
+            if (!chunk.text.trim()) continue;
+            // Prepend order matters: context summary first, then date,
+            // then chunk text. The date prefix stays canonical for the
+            // reader's temporal-reasoning scratchpad.
+            const contextualized = sessionContext
+              ? `[Session context] ${sessionContext}\n${chunk.text}`
+              : chunk.text;
+            const dated = session.date
+              ? `[${session.date}] ${contextualized}`
+              : contextualized;
+            // Each piece names the dataset turns whose lines it overlaps.
+            for (const { piece, turns: pieceTurns } of splitChunkWithTurns(dated, chunk)) {
+              const traceId = await timedEncode(piece, [sessionTag], pieceTurns);
+              // Step 3: also index into BM25 when hybrid retrieval is active.
+              if (hybridBm25) {
+                hybridBm25.addDocument(traceId, piece, { tag: sessionTag });
               }
             }
           }
-        } catch {
-          // Flush errors non-critical; next session can still produce reflections.
         }
-      }
-      // Step 9: fact-graph session boundary (ingest branch). Mirrors
-      // the observe branch — extract tuples, upsert into the per-case
-      // FactStore. Errors non-critical; retrieval falls back to raw
-      // chunks + dense + BM25.
-      if (factGraphIngestEnabled && handle.factExtractor && handle.factStore) {
-        try {
-          const facts = await handle.factExtractor.extract({
-            sessionId: session.sessionId,
-            date: session.date,
-            // Role and content alone: a turn's dataset labels (hasAnswer) never reach the extractor's model.
-            turns: session.turns.map(({ role, content }) => ({ role, content })),
-          });
-          if (facts.length > 0) {
-            handle.factStore.upsert('user', 'bench', facts);
-          }
-        } catch {
-          // Fact-graph extraction errors non-critical.
-        }
-      }
-      // Stage E: typed-network session boundary (ingest branch). Mirrors
-      // the observe branch — call the 6-step LLM observer over the
-      // session text, addFact each typed fact into the per-case
-      // TypedNetworkStore. Errors non-critical; the canonical retrieval
-      // pool stays in place as the primary source.
-      if (handle.typedNetworkObserver && handle.typedNetworkStore) {
-        try {
-          const sessionText = sessionAsText(session);
-          if (sessionText.length > 0) {
-            const facts = await handle.typedNetworkObserver.extract(
-              sessionText,
-              session.sessionId,
-            );
-            for (const fact of facts) {
-              handle.typedNetworkStore.addFact(fact);
+        // Step 7: feed original per-turn role+content into Observer.
+        // Observer wants the conversational structure, not chunked text.
+        if (observerReflectorEnabled) {
+          for (const turn of session.turns) {
+            if (!turn.content.trim()) continue;
+            const role = turn.role as 'user' | 'assistant' | 'system' | 'tool';
+            if (role !== 'user' && role !== 'assistant' && role !== 'system' && role !== 'tool') continue;
+            try {
+              await handle.manager.observe(role, turn.content, neutralMood);
+            } catch {
+              // Observer errors are non-critical; continue ingest.
             }
           }
-        } catch {
-          // Typed-network extraction errors non-critical.
+        }
+        // Step 8: REPLACEMENT mode session boundary. Force reflection over
+        // accumulated pending notes; encode reflection-derived traces;
+        // index them into BM25 so sparse retrieval sees them too.
+        if (observerReflectorReplaceEnabled) {
+          try {
+            const flush = await handle.manager.flushReflection(
+              neutralMood,
+              { scope: 'user', scopeId: 'bench' },
+            );
+            if (hybridBm25 && flush.encodedTraceIds.length > 0) {
+              const store = handle.manager.getStore();
+              for (const id of flush.encodedTraceIds) {
+                const trace = store.getTrace?.(id);
+                if (trace && trace.content) {
+                  hybridBm25.addDocument(id, trace.content, { tag: sessionTag });
+                }
+              }
+            }
+          } catch {
+            // Flush errors non-critical; next session can still produce reflections.
+          }
+        }
+        // Step 9: fact-graph session boundary (ingest branch). Mirrors
+        // the observe branch — extract tuples, upsert into the per-case
+        // FactStore. Errors non-critical; retrieval falls back to raw
+        // chunks + dense + BM25.
+        if (factGraphIngestEnabled && handle.factExtractor && handle.factStore) {
+          try {
+            const facts = await handle.factExtractor.extract({
+              sessionId: session.sessionId,
+              date: session.date,
+              // Role and content alone: a turn's dataset labels (hasAnswer) never reach the extractor's model.
+              turns: session.turns.map(({ role, content }) => ({ role, content })),
+            });
+            if (facts.length > 0) {
+              handle.factStore.upsert('user', 'bench', facts);
+            }
+          } catch {
+            // Fact-graph extraction errors non-critical.
+          }
+        }
+        // Stage E: typed-network session boundary (ingest branch). Mirrors
+        // the observe branch — call the 6-step LLM observer over the
+        // session text, addFact each typed fact into the per-case
+        // TypedNetworkStore. Errors non-critical; the canonical retrieval
+        // pool stays in place as the primary source.
+        if (handle.typedNetworkObserver && handle.typedNetworkStore) {
+          try {
+            const sessionText = sessionAsText(session);
+            if (sessionText.length > 0) {
+              const facts = await handle.typedNetworkObserver.extract(
+                sessionText,
+                session.sessionId,
+              );
+              for (const fact of facts) {
+                handle.typedNetworkStore.addFact(fact);
+              }
+            }
+          } catch {
+            // Typed-network extraction errors non-critical.
+          }
         }
       }
     }

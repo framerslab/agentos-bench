@@ -73,7 +73,8 @@ import { parseTurnDates, turnDatesAgentosProblem, turnDatesOf, type TurnDatesMod
 import { TURN_DATES_AGENTOS_VERSION } from './drivers/constants.js';
 import { parseMemoryFraming, type MemoryFraming } from './drivers/memoryFraming.js';
 import { parseStoreRecallMode, type StoreRecallMode } from './drivers/storeProvider.js';
-import { agentMemoryControlProblem } from './core/BenchmarkRunner.js';
+import { agentMemoryControlProblem, parseShardSpec } from './core/BenchmarkRunner.js';
+import { disposeSharedLocalRerankers } from './cognitive/createCognitiveManager.js';
 
 /** The recall options a souled agent's cognitive memory takes (`--souled-mode gmi-memory`), by attribute name. */
 const SOULED_RECALL_OPTIONS: ReadonlySet<string> = new Set([
@@ -148,6 +149,9 @@ const GMI_DRIVER_OPTIONS: ReadonlySet<string> = new Set([
   'judgeAdversarial',
   'judgeAdversarialMaxProbes',
   'judgeAdversarialSynthModel',
+  'offset',
+  'shard',
+  'output',
 ]);
 
 interface BenchEntry {
@@ -881,7 +885,7 @@ export function buildCli(): Command {
     )
     .option(
       '--rerank <provider>',
-      'Enable neural reranker. Only "cohere" is wired today. Needs COHERE_API_KEY (or --rerank-api-key). With --driver gmi or --driver souled --souled-mode gmi-memory: memory.recall.rerank, none | local:<model>@<revision> (a cross-encoder in this process; <revision> a whole commit id of the model\'s Hugging Face repository). Unset: the library default.'
+      'Enable neural reranker ("cohere" remote API using COHERE_API_KEY, or "local" $0 in-process / worker-pooled MiniLM-L6 ONNX cross-encoder). With --driver gmi or --driver souled --souled-mode gmi-memory: memory.recall.rerank, none | local:<model>@<revision> (a cross-encoder in this process; <revision> a whole commit id of the model\'s Hugging Face repository). Unset: the library default.'
     )
     .option(
       '--rerank-max-candidates <n>',
@@ -1256,6 +1260,38 @@ export function buildCli(): Command {
       'Deterministic seed for bootstrap resampling (and any future RNG-dependent pipeline). Use for reproducible findings-doc CIs.',
       parseInteger
     )
+    .option(
+      '--offset <n>',
+      '0-based case offset applied before --sample and --shard.',
+      (value: string) => {
+        const n = parseInteger(value);
+        if (n < 0) throw new Error(`--offset must be >= 0, got '${value}'`);
+        return n;
+      }
+    )
+    .option(
+      '--shard <spec>',
+      "1-based contiguous shard selector '<index>/<total>' (e.g. '1/10') for parallel CI matrix jobs.",
+      parseShardSpec
+    )
+    .option(
+      '--neighbor-window <n>',
+      'Explicit +/-1 neighbor turn expansion window (0 or 1). When omitted, auto-activates on @framers/agentos >= 0.27.3 / 0.28.0.',
+      (value: string) => {
+        if (value !== '0' && value !== '1') {
+          throw new Error(`--neighbor-window must be '0' or '1', got '${value}'`);
+        }
+        return Number(value) as 0 | 1;
+      }
+    )
+    .option(
+      '--temporal-headers',
+      'Explicitly enable relative-date temporal header expansion at ingest (auto-enabled when @framers/agentos exports resolveRelativeDates).'
+    )
+    .option(
+      '--output <path>',
+      'Optional explicit JSON path where the completed BenchResult is written in addition to ResultStore.'
+    )
     .option('--dry-run', 'Use MockReader / mock judge (no API calls)')
     .action(async (benchmarkId: string, opts, command: Command) => {
       const entry = BENCHMARKS.find((b) => b.id === benchmarkId);
@@ -1471,33 +1507,38 @@ export function buildCli(): Command {
         return;
       }
 
-      // Resolve rerank config from CLI flags. Only "cohere" is wired
-      // today; any other provider string aborts the run with a clear
-      // error so typos don't silently disable reranking. Under the driver
-      // `--rerank` was read above as the agent's memory reranker.
+      // Resolve rerank config from CLI flags ("cohere" or "$0" "local"
+      // MiniLM-L6 ONNX cross-encoder). Under `--driver`, `--rerank` was
+      // read above as the agent's memory reranker.
       let rerank: RunConfig['rerank'];
       if (opts.rerank && !opts.driver) {
         const provider = String(opts.rerank).toLowerCase();
-        if (provider !== 'cohere') {
-           
+        if (provider !== 'cohere' && provider !== 'local') {
           console.error(
-            `Unknown rerank provider '${opts.rerank}'. Only 'cohere' is currently supported.`
+            `Unknown rerank provider '${opts.rerank}'. Supported providers: 'cohere', 'local'.`
           );
           process.exitCode = 1;
           return;
         }
-        rerank = {
-          provider: 'cohere',
-          model: opts.rerankModel as string | undefined,
-          apiKey: (opts.rerankApiKey as string | undefined) ?? process.env.COHERE_API_KEY,
-          candidateMultiplier: opts.rerankCandidateMultiplier as number | undefined,
-        };
-        if (!rerank.apiKey) {
-           
-          console.warn(
-            '[cli] --rerank cohere supplied but no Cohere API key resolved. ' +
-              'Set COHERE_API_KEY or pass --rerank-api-key. Bench will fall back to cognitive-only scoring.'
-          );
+        if (provider === 'local') {
+          rerank = {
+            provider: 'local',
+            model: opts.rerankModel as string | undefined,
+            candidateMultiplier: opts.rerankCandidateMultiplier as number | undefined,
+          };
+        } else {
+          rerank = {
+            provider: 'cohere',
+            model: opts.rerankModel as string | undefined,
+            apiKey: (opts.rerankApiKey as string | undefined) ?? process.env.COHERE_API_KEY,
+            candidateMultiplier: opts.rerankCandidateMultiplier as number | undefined,
+          };
+          if (!rerank.apiKey) {
+            console.warn(
+              '[cli] --rerank cohere supplied but no Cohere API key resolved. ' +
+                'Set COHERE_API_KEY or pass --rerank-api-key. Bench will fall back to cognitive-only scoring.'
+            );
+          }
         }
       }
 
@@ -1660,6 +1701,11 @@ export function buildCli(): Command {
         gmiUpstream: opts.driver ? gmiUpstreamEndpoint() : undefined,
         caseIdsFile: opts.caseIds as string | undefined,
         readerSnapshot: opts.readerSnapshot as string | undefined,
+        offset: opts.offset as number | undefined,
+        shard: opts.shard as { index: number; total: number } | undefined,
+        neighborWindow: opts.neighborWindow as 0 | 1 | undefined,
+        temporalHeaders: opts.temporalHeaders === true ? true : undefined,
+        outputPath: typeof opts.output === 'string' ? path.resolve(opts.output) : undefined,
       };
 
       // Tier 3 policy router validation: mutually exclusive with the v10
@@ -1703,12 +1749,21 @@ export function buildCli(): Command {
         // below that), so the projection prices the cases that will run.
         const listedCases =
           typeof opts.caseIds === 'string' ? (await readCaseIds(opts.caseIds)).length : undefined;
-        const caseCount = listedCases ?? opts.sample ?? defaultCaseCountForBenchmark(entry.id);
+        const rawPool = listedCases ?? defaultCaseCountForBenchmark(entry.id);
+        const afterOffset =
+          typeof opts.offset === 'number' ? Math.max(0, rawPool - opts.offset) : rawPool;
+        const afterSample =
+          typeof opts.sample === 'number' ? Math.min(afterOffset, opts.sample) : afterOffset;
+        const shardSpec = opts.shard as { index: number; total: number } | undefined;
+        const caseCount = shardSpec
+          ? Math.floor((shardSpec.index * afterSample) / shardSpec.total) -
+            Math.floor(((shardSpec.index - 1) * afterSample) / shardSpec.total)
+          : afterSample;
         const estimate = estimateRunCost({
           benchmarkId: entry.id,
           family: 'external',
           caseCount,
-          sampleN: opts.sample,
+          sampleN: shardSpec ? caseCount : opts.sample,
           reader: opts.reader as ReaderModel,
           judgeModel: opts.judgeModel as ReaderModel,
           memoryMode: opts.memory as MemoryMode,
@@ -1861,7 +1916,7 @@ export function buildCli(): Command {
         await summaryVectorStore.initialize({
           id: 'bench-session-summaries',
           type: 'in_memory',
-          defaultEmbeddingDimension: embedder.getEmbeddingDimension(),
+          defaultEmbeddingDimension: await Promise.resolve(embedder.getEmbeddingDimension()),
           similarityMetric: 'cosine',
         } as import('@framers/agentos/core/vector-store/IVectorStore').VectorStoreProviderConfig);
         const { SessionSummaryStore } = await import('@framers/agentos/memory');
@@ -1900,9 +1955,12 @@ export function buildCli(): Command {
         graphActivationEnabled: runConfig.graphActivation,
         observationalMemoryEnabled: runConfig.observationalMemory,
       });
-      const result = await runner.run(benchmark, runConfig);
-
-      printRunSummary(result);
+      try {
+        const result = await runner.run(benchmark, runConfig);
+        printRunSummary(result);
+      } finally {
+        await disposeSharedLocalRerankers();
+      }
     });
 
   program

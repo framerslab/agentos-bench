@@ -115,6 +115,11 @@ const SAMPLES: Record<(typeof OPTIONAL_RUN_CONFIG_KEYS)[number], unknown> = {
   storeRecallLimit: 12,
   storeRecallMode: 'dense',
   agentMemoryBudget: 3000,
+  offset: 10,
+  shard: { index: 2, total: 10 },
+  neighborWindow: 1,
+  temporalHeaders: true,
+  outputPath: '/tmp/bench-shard-out.json',
 };
 
 describe('resolveRunConfig contract: every OPTIONAL_RUN_CONFIG_KEY round-trips', () => {
