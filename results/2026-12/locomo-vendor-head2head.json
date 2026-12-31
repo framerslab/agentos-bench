@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "agentos-bench-receipt/2026-12.3",
+  "schemaVersion": "agentos-bench-receipt/2026-12.5",
   "benchmark": "locomo-vendor-head2head",
   "dataset": {
     "name": "LoCoMo (Stratified 100-question 10-conversation slice)",
@@ -14,10 +14,10 @@
     "perCategoryTarget": 20,
     "seed": 20261228,
     "categoryCounts": {
-      "single-hop": 20,
       "multi-hop": 20,
       "temporal": 20,
       "open-domain": 20,
+      "single-hop": 20,
       "adversarial": 20
     },
     "conversationCounts": {
@@ -136,21 +136,32 @@
     ]
   },
   "evaluationProtocol": {
-    "startedAt": "2026-12-30T04:08:57.385Z",
-    "evaluatedAt": "2026-12-30T04:11:54.975Z",
+    "startedAt": "2026-12-31T07:35:29.738Z",
+    "evaluatedAt": "2026-12-31T10:01:54.947Z",
     "readerModel": "gpt-4o-2024-08-06",
-    "fastReaderModel": "gpt-4o-mini-2024-07-18",
+    "fastReaderModel": null,
     "embedderModel": "text-embedding-3-small",
     "recallTopK": 20,
+    "retrievalUnitsByVendor": {
+      "agentos_cognitive_hybrid": "20 two-turn exchanges (<= 40 turns)",
+      "mastra_semantic_recall": "20 semantic seeds with messageRange={before:0,after:1} (<= 40 turns)",
+      "elizaos_memory_runtime": "20 single-turn memories",
+      "mem0_oss_memory": "20 LLM-extracted fact memories",
+      "agentmemory_rohitg00": "20 expanded single-turn memories"
+    },
     "strictJudgeModel": "gpt-4o-2024-08-06",
     "lenientJudgeModel": "gpt-4o-mini-2024-07-18",
     "judgeRubricVersion": "2026-11-15.1",
-    "readerPromptVersion": "v11",
+    "readerPromptVersion": "v13",
+    "readerPromptRev": "v13-unscored-omit-1",
+    "abstentionExplanationFormat": "locomo-abstention-v2",
+    "caseExecutionOrder": "shuffled-mulberry32-seed-xor-convIdx",
+    "rejudgeOnly": false,
     "fprProbes": 50,
     "concurrency": 5,
-    "maxUsdCap": 8,
-    "totalRunUsd": 2.2563,
-    "isolationPolicy": "Each conversationId is ingested once per vendor into a fresh, isolated per-(vendor, conversationId) store; all selected QA pairs for that conversation execute strictly read-only against that store without writing QA questions or answers back into memory, and the store is closed and destroyed immediately after that conversation finishes. Every vendor shares the identical v11 reader prompt, reader model, text-embedding-3-small embedder, top-K budget, and dual strict/lenient judge rubrics.",
+    "maxUsdCap": 5,
+    "totalRunUsd": 2.795,
+    "isolationPolicy": "Each conversationId is ingested once per vendor into a fresh, isolated per-(vendor, conversationId) store; all selected QA pairs for that conversation execute strictly read-only against that store without writing QA questions or answers back into memory, and the store is closed and destroyed immediately after that conversation finishes. Every vendor shares the identical v13 reader prompt, gpt-4o-2024-08-06 reader model, text-embedding-3-small embedder, and dual strict/lenient judge rubrics, with native per-vendor retrieval units at recallTopK=20 (agentos_cognitive_hybrid: 20 two-turn exchanges (<= 40 turns); mastra_semantic_recall: 20 semantic seeds with messageRange={before:0,after:1} (<= 40 turns); elizaos_memory_runtime: 20 single-turn memories; mem0_oss_memory: 20 LLM-extracted fact memories; agentmemory_rohitg00: 20 expanded single-turn memories).",
     "runnerPath": "vendors/run-locomo-vendors.mjs"
   },
   "penfieldAuditContext": {
@@ -162,56 +173,36 @@
   "judgeAdversarialProbe": {
     "synthModel": "gpt-4o-mini-2024-07-18",
     "synthTemperature": 0.7,
-    "synthVersion": "v1-2026-04-20",
+    "synthVersion": "v2-2026-12-31",
     "samplesProbed": 50,
-    "synthUsd": 0.001445,
+    "synthUsd": 0.001554,
     "judges": {
       "strict": {
         "judgeModel": "gpt-4o-2024-08-06",
         "rubricVersion": "2026-11-15.1",
         "samplesProbed": 50,
-        "falsePositives": 0,
-        "fpr": 0,
-        "fprPct": 0,
+        "falsePositives": 1,
+        "fpr": 0.02,
+        "fprPct": 2,
         "wilson95Ci": {
-          "lower": 0,
-          "upper": 0.071348
+          "lower": 0.003539,
+          "upper": 0.104954
         },
         "wilson95CiPct": [
-          0,
-          7.13
+          0.35,
+          10.5
         ],
         "bootstrap95Ci": {
-          "value": 0,
+          "value": 0.02,
           "ciLo": 0,
-          "ciHi": 0,
+          "ciHi": 0.06,
           "resamples": 10000
         },
         "bootstrap95CiPct": [
           0,
-          0
+          6
         ],
         "byCategory": {
-          "single-hop": {
-            "n": 10,
-            "falsePositives": 0,
-            "fpr": 0,
-            "fprPct": 0,
-            "wilson95Ci": {
-              "lower": 0,
-              "upper": 0.277533
-            },
-            "wilson95CiPct": [
-              0,
-              27.75
-            ],
-            "bootstrap95Ci": {
-              "value": 0,
-              "ciLo": 0,
-              "ciHi": 0,
-              "resamples": 10000
-            }
-          },
           "multi-hop": {
             "n": 10,
             "falsePositives": 0,
@@ -234,6 +225,26 @@
           },
           "temporal": {
             "n": 10,
+            "falsePositives": 1,
+            "fpr": 0.1,
+            "fprPct": 10,
+            "wilson95Ci": {
+              "lower": 0.017876,
+              "upper": 0.40415
+            },
+            "wilson95CiPct": [
+              1.79,
+              40.42
+            ],
+            "bootstrap95Ci": {
+              "value": 0.1,
+              "ciLo": 0,
+              "ciHi": 0.3,
+              "resamples": 10000
+            }
+          },
+          "open-domain": {
+            "n": 10,
             "falsePositives": 0,
             "fpr": 0,
             "fprPct": 0,
@@ -252,7 +263,7 @@
               "resamples": 10000
             }
           },
-          "open-domain": {
+          "single-hop": {
             "n": 10,
             "falsePositives": 0,
             "fpr": 0,
@@ -293,7 +304,7 @@
             }
           }
         },
-        "judgeUsd": 0.018515
+        "judgeUsd": 0.019688
       },
       "lenient": {
         "judgeModel": "gpt-4o-mini-2024-07-18",
@@ -321,26 +332,6 @@
           0
         ],
         "byCategory": {
-          "single-hop": {
-            "n": 10,
-            "falsePositives": 0,
-            "fpr": 0,
-            "fprPct": 0,
-            "wilson95Ci": {
-              "lower": 0,
-              "upper": 0.277533
-            },
-            "wilson95CiPct": [
-              0,
-              27.75
-            ],
-            "bootstrap95Ci": {
-              "value": 0,
-              "ciLo": 0,
-              "ciHi": 0,
-              "resamples": 10000
-            }
-          },
           "multi-hop": {
             "n": 10,
             "falsePositives": 0,
@@ -401,6 +392,26 @@
               "resamples": 10000
             }
           },
+          "single-hop": {
+            "n": 10,
+            "falsePositives": 0,
+            "fpr": 0,
+            "fprPct": 0,
+            "wilson95Ci": {
+              "lower": 0,
+              "upper": 0.277533
+            },
+            "wilson95CiPct": [
+              0,
+              27.75
+            ],
+            "bootstrap95Ci": {
+              "value": 0,
+              "ciLo": 0,
+              "ciHi": 0,
+              "resamples": 10000
+            }
+          },
           "adversarial": {
             "n": 10,
             "falsePositives": 0,
@@ -422,16 +433,82 @@
             }
           }
         },
-        "judgeUsd": 0.001096
+        "judgeUsd": 0.001172
+      }
+    },
+    "abstentionFalseNegativeProbe": {
+      "probeVersion": "v1-2026-12-30",
+      "samplesProbed": 10,
+      "judges": {
+        "strict": {
+          "judgeModel": "gpt-4o-2024-08-06",
+          "rubricVersion": "2026-11-15.1",
+          "samplesProbed": 10,
+          "passedCount": 10,
+          "falseNegatives": 0,
+          "passRate": 1,
+          "passRatePct": 100,
+          "fnr": 0,
+          "fnrPct": 0,
+          "wilson95Ci": {
+            "lower": 0,
+            "upper": 0.277533
+          },
+          "wilson95CiPct": [
+            0,
+            27.75
+          ],
+          "bootstrap95Ci": {
+            "value": 0,
+            "ciLo": 0,
+            "ciHi": 0,
+            "resamples": 10000
+          },
+          "bootstrap95CiPct": [
+            0,
+            0
+          ],
+          "judgeUsd": 0.00422
+        },
+        "lenient": {
+          "judgeModel": "gpt-4o-mini-2024-07-18",
+          "rubricVersion": "2026-11-15.1",
+          "samplesProbed": 10,
+          "passedCount": 10,
+          "falseNegatives": 0,
+          "passRate": 1,
+          "passRatePct": 100,
+          "fnr": 0,
+          "fnrPct": 0,
+          "wilson95Ci": {
+            "lower": 0,
+            "upper": 0.277533
+          },
+          "wilson95CiPct": [
+            0,
+            27.75
+          ],
+          "bootstrap95Ci": {
+            "value": 0,
+            "ciLo": 0,
+            "ciHi": 0,
+            "resamples": 10000
+          },
+          "bootstrap95CiPct": [
+            0,
+            0
+          ],
+          "judgeUsd": 0.000248
+        }
       }
     }
   },
   "systems": {
     "agentos_cognitive_hybrid": {
       "vendorId": "agentos_cognitive_hybrid",
-      "publicName": "AgentOS Cognitive Memory (Hybrid BM25 + Dense RRF)",
+      "publicName": "AgentOS Cognitive Memory (Hybrid BM25 + Dense RRF + Local MiniLM-L6 Rerank)",
       "vendorSource": "https://github.com/framerslab/agentos",
-      "mode": "cognitive-memory-hybrid-rrf",
+      "mode": "cognitive-memory-hybrid-rrf-local-rerank",
       "sdkVersions": {
         "@framers/agentos": "0.27.1",
         "better-sqlite3": "12.11.1",
@@ -440,16 +517,592 @@
       "readerModel": "gpt-4o-2024-08-06",
       "embedderModel": "text-embedding-3-small",
       "topK": 20,
+      "retrievalUnit": "20 two-turn exchanges (<= 40 turns)",
       "strictJudgeModel": "gpt-4o-2024-08-06",
       "lenientJudgeModel": "gpt-4o-mini-2024-07-18",
       "conversationsIngested": 10,
       "totalQuestions": 100,
       "errorCases": 0,
-      "meanDeliveredTokens": 1434,
+      "meanDeliveredTokens": 1434.7,
+      "meanDeliveredTurns": 39.2,
       "localRerankAppliedCount": 100,
       "localRerankStatusCounts": {
         "applied": 100
       },
+      "workerDiagnostics": {
+        "configuredWorkerPoolSize": 1,
+        "configuredIntraOpThreads": null,
+        "configuredMaxCandidates": 48,
+        "configuredMode": "always",
+        "samplesCount": 0,
+        "maxHostRssBytes": 288919552
+      },
+      "strictPassed": 63,
+      "strictAccuracy": 0.63,
+      "strictAccuracyPct": 63,
+      "strictWilson95Ci": {
+        "lower": 0.532205,
+        "upper": 0.718176
+      },
+      "strictWilson95CiPct": [
+        53.22,
+        71.82
+      ],
+      "strictBootstrap95Ci": {
+        "value": 0.63,
+        "ciLo": 0.53,
+        "ciHi": 0.72,
+        "resamples": 10000
+      },
+      "strictBootstrap95CiPct": [
+        53,
+        72
+      ],
+      "lenientPassed": 62,
+      "lenientAccuracy": 0.62,
+      "lenientAccuracyPct": 62,
+      "lenientWilson95Ci": {
+        "lower": 0.522098,
+        "upper": 0.709024
+      },
+      "lenientWilson95CiPct": [
+        52.21,
+        70.9
+      ],
+      "lenientBootstrap95Ci": {
+        "value": 0.62,
+        "ciLo": 0.52,
+        "ciHi": 0.72,
+        "resamples": 10000
+      },
+      "lenientBootstrap95CiPct": [
+        52,
+        72
+      ],
+      "judgeInflationDeltaPct": -1,
+      "byCategory": {
+        "multi-hop": {
+          "n": 20,
+          "strictPassed": 10,
+          "strictAccuracy": 0.5,
+          "strictAccuracyPct": 50,
+          "strictWilson95Ci": {
+            "lower": 0.299298,
+            "upper": 0.700702
+          },
+          "strictWilson95CiPct": [
+            29.93,
+            70.07
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.5,
+            "ciLo": 0.3,
+            "ciHi": 0.7,
+            "resamples": 10000
+          },
+          "lenientPassed": 11,
+          "lenientAccuracy": 0.55,
+          "lenientAccuracyPct": 55,
+          "lenientWilson95Ci": {
+            "lower": 0.342085,
+            "upper": 0.741802
+          },
+          "lenientWilson95CiPct": [
+            34.21,
+            74.18
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.55,
+            "ciLo": 0.35,
+            "ciHi": 0.75,
+            "resamples": 10000
+          }
+        },
+        "temporal": {
+          "n": 20,
+          "strictPassed": 16,
+          "strictAccuracy": 0.8,
+          "strictAccuracyPct": 80,
+          "strictWilson95Ci": {
+            "lower": 0.583983,
+            "upper": 0.919342
+          },
+          "strictWilson95CiPct": [
+            58.4,
+            91.93
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.8,
+            "ciLo": 0.6,
+            "ciHi": 0.95,
+            "resamples": 10000
+          },
+          "lenientPassed": 14,
+          "lenientAccuracy": 0.7,
+          "lenientAccuracyPct": 70,
+          "lenientWilson95Ci": {
+            "lower": 0.481027,
+            "upper": 0.854523
+          },
+          "lenientWilson95CiPct": [
+            48.1,
+            85.45
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.7,
+            "ciLo": 0.5,
+            "ciHi": 0.9,
+            "resamples": 10000
+          }
+        },
+        "open-domain": {
+          "n": 20,
+          "strictPassed": 7,
+          "strictAccuracy": 0.35,
+          "strictAccuracyPct": 35,
+          "strictWilson95Ci": {
+            "lower": 0.181192,
+            "upper": 0.567146
+          },
+          "strictWilson95CiPct": [
+            18.12,
+            56.71
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.35,
+            "ciLo": 0.15,
+            "ciHi": 0.55,
+            "resamples": 10000
+          },
+          "lenientPassed": 7,
+          "lenientAccuracy": 0.35,
+          "lenientAccuracyPct": 35,
+          "lenientWilson95Ci": {
+            "lower": 0.181192,
+            "upper": 0.567146
+          },
+          "lenientWilson95CiPct": [
+            18.12,
+            56.71
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.35,
+            "ciLo": 0.15,
+            "ciHi": 0.55,
+            "resamples": 10000
+          }
+        },
+        "single-hop": {
+          "n": 20,
+          "strictPassed": 14,
+          "strictAccuracy": 0.7,
+          "strictAccuracyPct": 70,
+          "strictWilson95Ci": {
+            "lower": 0.481027,
+            "upper": 0.854523
+          },
+          "strictWilson95CiPct": [
+            48.1,
+            85.45
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.7,
+            "ciLo": 0.5,
+            "ciHi": 0.9,
+            "resamples": 10000
+          },
+          "lenientPassed": 14,
+          "lenientAccuracy": 0.7,
+          "lenientAccuracyPct": 70,
+          "lenientWilson95Ci": {
+            "lower": 0.481027,
+            "upper": 0.854523
+          },
+          "lenientWilson95CiPct": [
+            48.1,
+            85.45
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.7,
+            "ciLo": 0.5,
+            "ciHi": 0.9,
+            "resamples": 10000
+          }
+        },
+        "adversarial": {
+          "n": 20,
+          "strictPassed": 16,
+          "strictAccuracy": 0.8,
+          "strictAccuracyPct": 80,
+          "strictWilson95Ci": {
+            "lower": 0.583983,
+            "upper": 0.919342
+          },
+          "strictWilson95CiPct": [
+            58.4,
+            91.93
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.8,
+            "ciLo": 0.6,
+            "ciHi": 0.95,
+            "resamples": 10000
+          },
+          "lenientPassed": 16,
+          "lenientAccuracy": 0.8,
+          "lenientAccuracyPct": 80,
+          "lenientWilson95Ci": {
+            "lower": 0.583983,
+            "upper": 0.919342
+          },
+          "lenientWilson95CiPct": [
+            58.4,
+            91.93
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.8,
+            "ciLo": 0.6,
+            "ciHi": 0.95,
+            "resamples": 10000
+          }
+        }
+      },
+      "ingestLatencyMs": 29179,
+      "meanConversationIngestLatencyMs": 2918,
+      "p50ConversationIngestLatencyMs": 2819,
+      "p95ConversationIngestLatencyMs": 3873,
+      "meanRetrieveLatencyMs": 1750,
+      "retrieveP50Ms": 1585,
+      "retrieveP95Ms": 3328,
+      "meanReaderLatencyMs": 1031,
+      "readerP50Ms": 966,
+      "readerP95Ms": 1422,
+      "meanQueryLatencyMs": 2781,
+      "p50QueryLatencyMs": 2704,
+      "p95QueryLatencyMs": 4264,
+      "ingestUsd": 0.004461,
+      "queryUsd": 0.522489,
+      "totalUsd": 0.526951,
+      "judgeUsd": 0.046666,
+      "totalWithJudgesUsd": 0.573617,
+      "costPerQuestionUsd": 0.00527,
+      "costPerCorrectUsd": 0.008364,
+      "lenientCostPerCorrectUsd": 0.008499,
+      "localReranker": {
+        "model": "cross-encoder/ms-marco-MiniLM-L6-v2",
+        "revision": "233902d25c440f23af6f7d6e94d2946bac0bee0a",
+        "mode": "always",
+        "maxCandidates": 48,
+        "workerPoolSize": 1,
+        "intraOpThreads": null,
+        "timeoutMs": 15000,
+        "rerankBlendBase": "rrf-normalized",
+        "rerankWeight": null,
+        "overFetchMultiplier": 4,
+        "denseWeight": 0.72,
+        "sparseWeight": 0.28,
+        "neighborWindow": 0,
+        "temporalHeaders": false
+      }
+    },
+    "mastra_semantic_recall": {
+      "vendorId": "mastra_semantic_recall",
+      "publicName": "Mastra Memory (semanticRecall over LibSQLVector)",
+      "vendorSource": "https://github.com/mastra-ai/mastra",
+      "mode": "semantic-recall-resource-scope",
+      "sdkVersions": {
+        "@mastra/core": "1.91.0",
+        "@mastra/memory": "1.45.0",
+        "@mastra/libsql": "1.35.1",
+        "openai": "4.104.0"
+      },
+      "readerModel": "gpt-4o-2024-08-06",
+      "embedderModel": "text-embedding-3-small",
+      "topK": 20,
+      "retrievalUnit": "20 semantic seeds with messageRange={before:0,after:1} (<= 40 turns)",
+      "strictJudgeModel": "gpt-4o-2024-08-06",
+      "lenientJudgeModel": "gpt-4o-mini-2024-07-18",
+      "conversationsIngested": 10,
+      "totalQuestions": 100,
+      "errorCases": 0,
+      "meanDeliveredTokens": 1665.8,
+      "meanDeliveredTurns": 36.6,
+      "strictPassed": 68,
+      "strictAccuracy": 0.68,
+      "strictAccuracyPct": 68,
+      "strictWilson95Ci": {
+        "lower": 0.583374,
+        "upper": 0.763309
+      },
+      "strictWilson95CiPct": [
+        58.34,
+        76.33
+      ],
+      "strictBootstrap95Ci": {
+        "value": 0.68,
+        "ciLo": 0.59,
+        "ciHi": 0.77,
+        "resamples": 10000
+      },
+      "strictBootstrap95CiPct": [
+        59,
+        77
+      ],
+      "lenientPassed": 68,
+      "lenientAccuracy": 0.68,
+      "lenientAccuracyPct": 68,
+      "lenientWilson95Ci": {
+        "lower": 0.583374,
+        "upper": 0.763309
+      },
+      "lenientWilson95CiPct": [
+        58.34,
+        76.33
+      ],
+      "lenientBootstrap95Ci": {
+        "value": 0.68,
+        "ciLo": 0.58,
+        "ciHi": 0.77,
+        "resamples": 10000
+      },
+      "lenientBootstrap95CiPct": [
+        58,
+        77
+      ],
+      "judgeInflationDeltaPct": 0,
+      "byCategory": {
+        "multi-hop": {
+          "n": 20,
+          "strictPassed": 14,
+          "strictAccuracy": 0.7,
+          "strictAccuracyPct": 70,
+          "strictWilson95Ci": {
+            "lower": 0.481027,
+            "upper": 0.854523
+          },
+          "strictWilson95CiPct": [
+            48.1,
+            85.45
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.7,
+            "ciLo": 0.5,
+            "ciHi": 0.9,
+            "resamples": 10000
+          },
+          "lenientPassed": 15,
+          "lenientAccuracy": 0.75,
+          "lenientAccuracyPct": 75,
+          "lenientWilson95Ci": {
+            "lower": 0.531299,
+            "upper": 0.888138
+          },
+          "lenientWilson95CiPct": [
+            53.13,
+            88.81
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.75,
+            "ciLo": 0.55,
+            "ciHi": 0.9,
+            "resamples": 10000
+          }
+        },
+        "temporal": {
+          "n": 20,
+          "strictPassed": 17,
+          "strictAccuracy": 0.85,
+          "strictAccuracyPct": 85,
+          "strictWilson95Ci": {
+            "lower": 0.639581,
+            "upper": 0.947631
+          },
+          "strictWilson95CiPct": [
+            63.96,
+            94.76
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.85,
+            "ciLo": 0.7,
+            "ciHi": 1,
+            "resamples": 10000
+          },
+          "lenientPassed": 16,
+          "lenientAccuracy": 0.8,
+          "lenientAccuracyPct": 80,
+          "lenientWilson95Ci": {
+            "lower": 0.583983,
+            "upper": 0.919342
+          },
+          "lenientWilson95CiPct": [
+            58.4,
+            91.93
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.8,
+            "ciLo": 0.6,
+            "ciHi": 0.95,
+            "resamples": 10000
+          }
+        },
+        "open-domain": {
+          "n": 20,
+          "strictPassed": 9,
+          "strictAccuracy": 0.45,
+          "strictAccuracyPct": 45,
+          "strictWilson95Ci": {
+            "lower": 0.258198,
+            "upper": 0.657915
+          },
+          "strictWilson95CiPct": [
+            25.82,
+            65.79
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.45,
+            "ciLo": 0.25,
+            "ciHi": 0.65,
+            "resamples": 10000
+          },
+          "lenientPassed": 9,
+          "lenientAccuracy": 0.45,
+          "lenientAccuracyPct": 45,
+          "lenientWilson95Ci": {
+            "lower": 0.258198,
+            "upper": 0.657915
+          },
+          "lenientWilson95CiPct": [
+            25.82,
+            65.79
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.45,
+            "ciLo": 0.25,
+            "ciHi": 0.65,
+            "resamples": 10000
+          }
+        },
+        "single-hop": {
+          "n": 20,
+          "strictPassed": 14,
+          "strictAccuracy": 0.7,
+          "strictAccuracyPct": 70,
+          "strictWilson95Ci": {
+            "lower": 0.481027,
+            "upper": 0.854523
+          },
+          "strictWilson95CiPct": [
+            48.1,
+            85.45
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.7,
+            "ciLo": 0.5,
+            "ciHi": 0.9,
+            "resamples": 10000
+          },
+          "lenientPassed": 15,
+          "lenientAccuracy": 0.75,
+          "lenientAccuracyPct": 75,
+          "lenientWilson95Ci": {
+            "lower": 0.531299,
+            "upper": 0.888138
+          },
+          "lenientWilson95CiPct": [
+            53.13,
+            88.81
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.75,
+            "ciLo": 0.55,
+            "ciHi": 0.95,
+            "resamples": 10000
+          }
+        },
+        "adversarial": {
+          "n": 20,
+          "strictPassed": 14,
+          "strictAccuracy": 0.7,
+          "strictAccuracyPct": 70,
+          "strictWilson95Ci": {
+            "lower": 0.481027,
+            "upper": 0.854523
+          },
+          "strictWilson95CiPct": [
+            48.1,
+            85.45
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.7,
+            "ciLo": 0.5,
+            "ciHi": 0.9,
+            "resamples": 10000
+          },
+          "lenientPassed": 13,
+          "lenientAccuracy": 0.65,
+          "lenientAccuracyPct": 65,
+          "lenientWilson95Ci": {
+            "lower": 0.432854,
+            "upper": 0.818808
+          },
+          "lenientWilson95CiPct": [
+            43.29,
+            81.88
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.65,
+            "ciLo": 0.45,
+            "ciHi": 0.85,
+            "resamples": 10000
+          }
+        }
+      },
+      "ingestLatencyMs": 517957,
+      "meanConversationIngestLatencyMs": 51796,
+      "p50ConversationIngestLatencyMs": 56595,
+      "p95ConversationIngestLatencyMs": 62615,
+      "meanRetrieveLatencyMs": 277,
+      "retrieveP50Ms": 261,
+      "retrieveP95Ms": 374,
+      "meanReaderLatencyMs": 1223,
+      "readerP50Ms": 1142,
+      "readerP95Ms": 1733,
+      "meanQueryLatencyMs": 1499,
+      "p50QueryLatencyMs": 1430,
+      "p95QueryLatencyMs": 2018,
+      "ingestUsd": 0.005215,
+      "queryUsd": 0.556372,
+      "totalUsd": 0.561587,
+      "judgeUsd": 0.047629,
+      "totalWithJudgesUsd": 0.609216,
+      "costPerQuestionUsd": 0.005616,
+      "costPerCorrectUsd": 0.008259,
+      "lenientCostPerCorrectUsd": 0.008259,
+      "messageRange": {
+        "before": 0,
+        "after": 1
+      }
+    },
+    "elizaos_memory_runtime": {
+      "vendorId": "elizaos_memory_runtime",
+      "publicName": "ElizaOS AgentRuntime Memory",
+      "vendorSource": "https://github.com/elizaOS/eliza",
+      "mode": "agent-runtime-search-memories",
+      "sdkVersions": {
+        "@elizaos/core": "1.7.2",
+        "openai": "4.77.0"
+      },
+      "readerModel": "gpt-4o-2024-08-06",
+      "embedderModel": "text-embedding-3-small",
+      "topK": 20,
+      "retrievalUnit": "20 single-turn memories",
+      "strictJudgeModel": "gpt-4o-2024-08-06",
+      "lenientJudgeModel": "gpt-4o-mini-2024-07-18",
+      "conversationsIngested": 10,
+      "totalQuestions": 100,
+      "errorCases": 0,
+      "meanDeliveredTokens": 931.3,
+      "meanDeliveredTurns": 20,
       "strictPassed": 62,
       "strictAccuracy": 0.62,
       "strictAccuracyPct": 62,
@@ -471,807 +1124,6 @@
         52,
         71
       ],
-      "lenientPassed": 60,
-      "lenientAccuracy": 0.6,
-      "lenientAccuracyPct": 60,
-      "lenientWilson95Ci": {
-        "lower": 0.502003,
-        "upper": 0.690599
-      },
-      "lenientWilson95CiPct": [
-        50.2,
-        69.06
-      ],
-      "lenientBootstrap95Ci": {
-        "value": 0.6,
-        "ciLo": 0.5,
-        "ciHi": 0.69,
-        "resamples": 10000
-      },
-      "lenientBootstrap95CiPct": [
-        50,
-        69
-      ],
-      "judgeInflationDeltaPct": -2,
-      "byCategory": {
-        "single-hop": {
-          "n": 20,
-          "strictPassed": 10,
-          "strictAccuracy": 0.5,
-          "strictAccuracyPct": 50,
-          "strictWilson95Ci": {
-            "lower": 0.299298,
-            "upper": 0.700702
-          },
-          "strictWilson95CiPct": [
-            29.93,
-            70.07
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.5,
-            "ciLo": 0.3,
-            "ciHi": 0.7,
-            "resamples": 10000
-          },
-          "lenientPassed": 11,
-          "lenientAccuracy": 0.55,
-          "lenientAccuracyPct": 55,
-          "lenientWilson95Ci": {
-            "lower": 0.342085,
-            "upper": 0.741802
-          },
-          "lenientWilson95CiPct": [
-            34.21,
-            74.18
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.55,
-            "ciLo": 0.35,
-            "ciHi": 0.75,
-            "resamples": 10000
-          }
-        },
-        "multi-hop": {
-          "n": 20,
-          "strictPassed": 15,
-          "strictAccuracy": 0.75,
-          "strictAccuracyPct": 75,
-          "strictWilson95Ci": {
-            "lower": 0.531299,
-            "upper": 0.888138
-          },
-          "strictWilson95CiPct": [
-            53.13,
-            88.81
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.75,
-            "ciLo": 0.55,
-            "ciHi": 0.9,
-            "resamples": 10000
-          },
-          "lenientPassed": 13,
-          "lenientAccuracy": 0.65,
-          "lenientAccuracyPct": 65,
-          "lenientWilson95Ci": {
-            "lower": 0.432854,
-            "upper": 0.818808
-          },
-          "lenientWilson95CiPct": [
-            43.29,
-            81.88
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.65,
-            "ciLo": 0.45,
-            "ciHi": 0.85,
-            "resamples": 10000
-          }
-        },
-        "temporal": {
-          "n": 20,
-          "strictPassed": 8,
-          "strictAccuracy": 0.4,
-          "strictAccuracyPct": 40,
-          "strictWilson95Ci": {
-            "lower": 0.218807,
-            "upper": 0.613418
-          },
-          "strictWilson95CiPct": [
-            21.88,
-            61.34
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.4,
-            "ciLo": 0.2,
-            "ciHi": 0.6,
-            "resamples": 10000
-          },
-          "lenientPassed": 8,
-          "lenientAccuracy": 0.4,
-          "lenientAccuracyPct": 40,
-          "lenientWilson95Ci": {
-            "lower": 0.218807,
-            "upper": 0.613418
-          },
-          "lenientWilson95CiPct": [
-            21.88,
-            61.34
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.4,
-            "ciLo": 0.2,
-            "ciHi": 0.6,
-            "resamples": 10000
-          }
-        },
-        "open-domain": {
-          "n": 20,
-          "strictPassed": 14,
-          "strictAccuracy": 0.7,
-          "strictAccuracyPct": 70,
-          "strictWilson95Ci": {
-            "lower": 0.481027,
-            "upper": 0.854523
-          },
-          "strictWilson95CiPct": [
-            48.1,
-            85.45
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.7,
-            "ciLo": 0.5,
-            "ciHi": 0.9,
-            "resamples": 10000
-          },
-          "lenientPassed": 14,
-          "lenientAccuracy": 0.7,
-          "lenientAccuracyPct": 70,
-          "lenientWilson95Ci": {
-            "lower": 0.481027,
-            "upper": 0.854523
-          },
-          "lenientWilson95CiPct": [
-            48.1,
-            85.45
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.7,
-            "ciLo": 0.5,
-            "ciHi": 0.9,
-            "resamples": 10000
-          }
-        },
-        "adversarial": {
-          "n": 20,
-          "strictPassed": 15,
-          "strictAccuracy": 0.75,
-          "strictAccuracyPct": 75,
-          "strictWilson95Ci": {
-            "lower": 0.531299,
-            "upper": 0.888138
-          },
-          "strictWilson95CiPct": [
-            53.13,
-            88.81
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.75,
-            "ciLo": 0.55,
-            "ciHi": 0.9,
-            "resamples": 10000
-          },
-          "lenientPassed": 14,
-          "lenientAccuracy": 0.7,
-          "lenientAccuracyPct": 70,
-          "lenientWilson95Ci": {
-            "lower": 0.481027,
-            "upper": 0.854523
-          },
-          "lenientWilson95CiPct": [
-            48.1,
-            85.45
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.7,
-            "ciLo": 0.5,
-            "ciHi": 0.9,
-            "resamples": 10000
-          }
-        }
-      },
-      "ingestLatencyMs": 23205,
-      "meanConversationIngestLatencyMs": 2321,
-      "p50ConversationIngestLatencyMs": 2338,
-      "p95ConversationIngestLatencyMs": 3142,
-      "meanQueryLatencyMs": 2307,
-      "p50QueryLatencyMs": 2071,
-      "p95QueryLatencyMs": 3690,
-      "ingestUsd": 0.004461,
-      "queryUsd": 0.524437,
-      "totalUsd": 0.528898,
-      "judgeUsd": 0.044792,
-      "totalWithJudgesUsd": 0.57369,
-      "costPerQuestionUsd": 0.005289,
-      "costPerCorrectUsd": 0.008531,
-      "lenientCostPerCorrectUsd": 0.008815,
-      "additionalSlices": {
-        "fastReader": {
-          "vendorId": "agentos_cognitive_hybrid_fast_reader",
-          "publicName": "AgentOS Cognitive Memory (Hybrid RRF, gpt-4o-mini-2024-07-18 reader)",
-          "vendorSource": "https://github.com/framerslab/agentos",
-          "mode": "cognitive-memory-hybrid-rrf-fast-reader",
-          "sdkVersions": {
-            "@framers/agentos": "0.27.1",
-            "better-sqlite3": "12.11.1",
-            "@huggingface/transformers": "4.4.0"
-          },
-          "readerModel": "gpt-4o-mini-2024-07-18",
-          "embedderModel": "text-embedding-3-small",
-          "topK": 20,
-          "strictJudgeModel": "gpt-4o-2024-08-06",
-          "lenientJudgeModel": "gpt-4o-mini-2024-07-18",
-          "conversationsIngested": 10,
-          "totalQuestions": 100,
-          "errorCases": 0,
-          "meanDeliveredTokens": 1434,
-          "localRerankAppliedCount": 100,
-          "localRerankStatusCounts": {
-            "applied": 100
-          },
-          "strictPassed": 54,
-          "strictAccuracy": 0.54,
-          "strictAccuracyPct": 54,
-          "strictWilson95Ci": {
-            "lower": 0.442649,
-            "upper": 0.634392
-          },
-          "strictWilson95CiPct": [
-            44.26,
-            63.44
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.54,
-            "ciLo": 0.44,
-            "ciHi": 0.64,
-            "resamples": 10000
-          },
-          "strictBootstrap95CiPct": [
-            44,
-            64
-          ],
-          "lenientPassed": 52,
-          "lenientAccuracy": 0.52,
-          "lenientAccuracyPct": 52,
-          "lenientWilson95Ci": {
-            "lower": 0.423166,
-            "upper": 0.615354
-          },
-          "lenientWilson95CiPct": [
-            42.32,
-            61.54
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.52,
-            "ciLo": 0.42,
-            "ciHi": 0.62,
-            "resamples": 10000
-          },
-          "lenientBootstrap95CiPct": [
-            42,
-            62
-          ],
-          "judgeInflationDeltaPct": -2,
-          "byCategory": {
-            "single-hop": {
-              "n": 20,
-              "strictPassed": 11,
-              "strictAccuracy": 0.55,
-              "strictAccuracyPct": 55,
-              "strictWilson95Ci": {
-                "lower": 0.342085,
-                "upper": 0.741802
-              },
-              "strictWilson95CiPct": [
-                34.21,
-                74.18
-              ],
-              "strictBootstrap95Ci": {
-                "value": 0.55,
-                "ciLo": 0.35,
-                "ciHi": 0.75,
-                "resamples": 10000
-              },
-              "lenientPassed": 11,
-              "lenientAccuracy": 0.55,
-              "lenientAccuracyPct": 55,
-              "lenientWilson95Ci": {
-                "lower": 0.342085,
-                "upper": 0.741802
-              },
-              "lenientWilson95CiPct": [
-                34.21,
-                74.18
-              ],
-              "lenientBootstrap95Ci": {
-                "value": 0.55,
-                "ciLo": 0.35,
-                "ciHi": 0.75,
-                "resamples": 10000
-              }
-            },
-            "multi-hop": {
-              "n": 20,
-              "strictPassed": 10,
-              "strictAccuracy": 0.5,
-              "strictAccuracyPct": 50,
-              "strictWilson95Ci": {
-                "lower": 0.299298,
-                "upper": 0.700702
-              },
-              "strictWilson95CiPct": [
-                29.93,
-                70.07
-              ],
-              "strictBootstrap95Ci": {
-                "value": 0.5,
-                "ciLo": 0.3,
-                "ciHi": 0.7,
-                "resamples": 10000
-              },
-              "lenientPassed": 9,
-              "lenientAccuracy": 0.45,
-              "lenientAccuracyPct": 45,
-              "lenientWilson95Ci": {
-                "lower": 0.258198,
-                "upper": 0.657915
-              },
-              "lenientWilson95CiPct": [
-                25.82,
-                65.79
-              ],
-              "lenientBootstrap95Ci": {
-                "value": 0.45,
-                "ciLo": 0.25,
-                "ciHi": 0.65,
-                "resamples": 10000
-              }
-            },
-            "temporal": {
-              "n": 20,
-              "strictPassed": 5,
-              "strictAccuracy": 0.25,
-              "strictAccuracyPct": 25,
-              "strictWilson95Ci": {
-                "lower": 0.111862,
-                "upper": 0.468701
-              },
-              "strictWilson95CiPct": [
-                11.19,
-                46.87
-              ],
-              "strictBootstrap95Ci": {
-                "value": 0.25,
-                "ciLo": 0.05,
-                "ciHi": 0.45,
-                "resamples": 10000
-              },
-              "lenientPassed": 4,
-              "lenientAccuracy": 0.2,
-              "lenientAccuracyPct": 20,
-              "lenientWilson95Ci": {
-                "lower": 0.080658,
-                "upper": 0.416017
-              },
-              "lenientWilson95CiPct": [
-                8.07,
-                41.6
-              ],
-              "lenientBootstrap95Ci": {
-                "value": 0.2,
-                "ciLo": 0.05,
-                "ciHi": 0.4,
-                "resamples": 10000
-              }
-            },
-            "open-domain": {
-              "n": 20,
-              "strictPassed": 15,
-              "strictAccuracy": 0.75,
-              "strictAccuracyPct": 75,
-              "strictWilson95Ci": {
-                "lower": 0.531299,
-                "upper": 0.888138
-              },
-              "strictWilson95CiPct": [
-                53.13,
-                88.81
-              ],
-              "strictBootstrap95Ci": {
-                "value": 0.75,
-                "ciLo": 0.55,
-                "ciHi": 0.9,
-                "resamples": 10000
-              },
-              "lenientPassed": 14,
-              "lenientAccuracy": 0.7,
-              "lenientAccuracyPct": 70,
-              "lenientWilson95Ci": {
-                "lower": 0.481027,
-                "upper": 0.854523
-              },
-              "lenientWilson95CiPct": [
-                48.1,
-                85.45
-              ],
-              "lenientBootstrap95Ci": {
-                "value": 0.7,
-                "ciLo": 0.5,
-                "ciHi": 0.9,
-                "resamples": 10000
-              }
-            },
-            "adversarial": {
-              "n": 20,
-              "strictPassed": 13,
-              "strictAccuracy": 0.65,
-              "strictAccuracyPct": 65,
-              "strictWilson95Ci": {
-                "lower": 0.432854,
-                "upper": 0.818808
-              },
-              "strictWilson95CiPct": [
-                43.29,
-                81.88
-              ],
-              "strictBootstrap95Ci": {
-                "value": 0.65,
-                "ciLo": 0.45,
-                "ciHi": 0.85,
-                "resamples": 10000
-              },
-              "lenientPassed": 14,
-              "lenientAccuracy": 0.7,
-              "lenientAccuracyPct": 70,
-              "lenientWilson95Ci": {
-                "lower": 0.481027,
-                "upper": 0.854523
-              },
-              "lenientWilson95CiPct": [
-                48.1,
-                85.45
-              ],
-              "lenientBootstrap95Ci": {
-                "value": 0.7,
-                "ciLo": 0.5,
-                "ciHi": 0.9,
-                "resamples": 10000
-              }
-            }
-          },
-          "ingestLatencyMs": 23205,
-          "meanConversationIngestLatencyMs": 2321,
-          "p50ConversationIngestLatencyMs": 2338,
-          "p95ConversationIngestLatencyMs": 3142,
-          "meanQueryLatencyMs": 2398,
-          "p50QueryLatencyMs": 2244,
-          "p95QueryLatencyMs": 3682,
-          "ingestUsd": 0.004461,
-          "queryUsd": 0.031423,
-          "totalUsd": 0.035884,
-          "judgeUsd": 0.044367,
-          "totalWithJudgesUsd": 0.080251,
-          "costPerQuestionUsd": 0.000359,
-          "costPerCorrectUsd": 0.000665,
-          "lenientCostPerCorrectUsd": 0.00069
-        }
-      }
-    },
-    "mastra_semantic_recall": {
-      "vendorId": "mastra_semantic_recall",
-      "publicName": "Mastra Memory (semanticRecall over LibSQLVector)",
-      "vendorSource": "https://github.com/mastra-ai/mastra",
-      "mode": "semantic-recall-resource-scope",
-      "sdkVersions": {
-        "@mastra/core": "1.91.0",
-        "@mastra/memory": "1.45.0",
-        "@mastra/libsql": "1.35.1",
-        "openai": "4.104.0"
-      },
-      "readerModel": "gpt-4o-2024-08-06",
-      "embedderModel": "text-embedding-3-small",
-      "topK": 20,
-      "strictJudgeModel": "gpt-4o-2024-08-06",
-      "lenientJudgeModel": "gpt-4o-mini-2024-07-18",
-      "conversationsIngested": 10,
-      "totalQuestions": 100,
-      "errorCases": 0,
-      "meanDeliveredTokens": 939.2,
-      "strictPassed": 43,
-      "strictAccuracy": 0.43,
-      "strictAccuracyPct": 43,
-      "strictWilson95Ci": {
-        "lower": 0.337333,
-        "upper": 0.527846
-      },
-      "strictWilson95CiPct": [
-        33.73,
-        52.78
-      ],
-      "strictBootstrap95Ci": {
-        "value": 0.43,
-        "ciLo": 0.33,
-        "ciHi": 0.53,
-        "resamples": 10000
-      },
-      "strictBootstrap95CiPct": [
-        33,
-        53
-      ],
-      "lenientPassed": 44,
-      "lenientAccuracy": 0.44,
-      "lenientAccuracyPct": 44,
-      "lenientWilson95Ci": {
-        "lower": 0.34672,
-        "upper": 0.537719
-      },
-      "lenientWilson95CiPct": [
-        34.67,
-        53.77
-      ],
-      "lenientBootstrap95Ci": {
-        "value": 0.44,
-        "ciLo": 0.34,
-        "ciHi": 0.54,
-        "resamples": 10000
-      },
-      "lenientBootstrap95CiPct": [
-        34,
-        54
-      ],
-      "judgeInflationDeltaPct": 1,
-      "byCategory": {
-        "single-hop": {
-          "n": 20,
-          "strictPassed": 6,
-          "strictAccuracy": 0.3,
-          "strictAccuracyPct": 30,
-          "strictWilson95Ci": {
-            "lower": 0.145477,
-            "upper": 0.518973
-          },
-          "strictWilson95CiPct": [
-            14.55,
-            51.9
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.3,
-            "ciLo": 0.1,
-            "ciHi": 0.5,
-            "resamples": 10000
-          },
-          "lenientPassed": 7,
-          "lenientAccuracy": 0.35,
-          "lenientAccuracyPct": 35,
-          "lenientWilson95Ci": {
-            "lower": 0.181192,
-            "upper": 0.567146
-          },
-          "lenientWilson95CiPct": [
-            18.12,
-            56.71
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.35,
-            "ciLo": 0.15,
-            "ciHi": 0.55,
-            "resamples": 10000
-          }
-        },
-        "multi-hop": {
-          "n": 20,
-          "strictPassed": 9,
-          "strictAccuracy": 0.45,
-          "strictAccuracyPct": 45,
-          "strictWilson95Ci": {
-            "lower": 0.258198,
-            "upper": 0.657915
-          },
-          "strictWilson95CiPct": [
-            25.82,
-            65.79
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.45,
-            "ciLo": 0.25,
-            "ciHi": 0.65,
-            "resamples": 10000
-          },
-          "lenientPassed": 6,
-          "lenientAccuracy": 0.3,
-          "lenientAccuracyPct": 30,
-          "lenientWilson95Ci": {
-            "lower": 0.145477,
-            "upper": 0.518973
-          },
-          "lenientWilson95CiPct": [
-            14.55,
-            51.9
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.3,
-            "ciLo": 0.1,
-            "ciHi": 0.5,
-            "resamples": 10000
-          }
-        },
-        "temporal": {
-          "n": 20,
-          "strictPassed": 5,
-          "strictAccuracy": 0.25,
-          "strictAccuracyPct": 25,
-          "strictWilson95Ci": {
-            "lower": 0.111862,
-            "upper": 0.468701
-          },
-          "strictWilson95CiPct": [
-            11.19,
-            46.87
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.25,
-            "ciLo": 0.1,
-            "ciHi": 0.45,
-            "resamples": 10000
-          },
-          "lenientPassed": 6,
-          "lenientAccuracy": 0.3,
-          "lenientAccuracyPct": 30,
-          "lenientWilson95Ci": {
-            "lower": 0.145477,
-            "upper": 0.518973
-          },
-          "lenientWilson95CiPct": [
-            14.55,
-            51.9
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.3,
-            "ciLo": 0.1,
-            "ciHi": 0.5,
-            "resamples": 10000
-          }
-        },
-        "open-domain": {
-          "n": 20,
-          "strictPassed": 6,
-          "strictAccuracy": 0.3,
-          "strictAccuracyPct": 30,
-          "strictWilson95Ci": {
-            "lower": 0.145477,
-            "upper": 0.518973
-          },
-          "strictWilson95CiPct": [
-            14.55,
-            51.9
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.3,
-            "ciLo": 0.1,
-            "ciHi": 0.5,
-            "resamples": 10000
-          },
-          "lenientPassed": 7,
-          "lenientAccuracy": 0.35,
-          "lenientAccuracyPct": 35,
-          "lenientWilson95Ci": {
-            "lower": 0.181192,
-            "upper": 0.567146
-          },
-          "lenientWilson95CiPct": [
-            18.12,
-            56.71
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.35,
-            "ciLo": 0.15,
-            "ciHi": 0.55,
-            "resamples": 10000
-          }
-        },
-        "adversarial": {
-          "n": 20,
-          "strictPassed": 17,
-          "strictAccuracy": 0.85,
-          "strictAccuracyPct": 85,
-          "strictWilson95Ci": {
-            "lower": 0.639581,
-            "upper": 0.947631
-          },
-          "strictWilson95CiPct": [
-            63.96,
-            94.76
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.85,
-            "ciLo": 0.7,
-            "ciHi": 1,
-            "resamples": 10000
-          },
-          "lenientPassed": 18,
-          "lenientAccuracy": 0.9,
-          "lenientAccuracyPct": 90,
-          "lenientWilson95Ci": {
-            "lower": 0.698966,
-            "upper": 0.972134
-          },
-          "lenientWilson95CiPct": [
-            69.9,
-            97.21
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.9,
-            "ciLo": 0.75,
-            "ciHi": 1,
-            "resamples": 10000
-          }
-        }
-      },
-      "ingestLatencyMs": 613510,
-      "meanConversationIngestLatencyMs": 61351,
-      "p50ConversationIngestLatencyMs": 69713,
-      "p95ConversationIngestLatencyMs": 73101,
-      "meanQueryLatencyMs": 1253,
-      "p50QueryLatencyMs": 1204,
-      "p95QueryLatencyMs": 1681,
-      "ingestUsd": 0.005451,
-      "queryUsd": 0.398074,
-      "totalUsd": 0.403525,
-      "judgeUsd": 0.044027,
-      "totalWithJudgesUsd": 0.447552,
-      "costPerQuestionUsd": 0.004035,
-      "costPerCorrectUsd": 0.009384,
-      "lenientCostPerCorrectUsd": 0.009171
-    },
-    "elizaos_memory_runtime": {
-      "vendorId": "elizaos_memory_runtime",
-      "publicName": "ElizaOS AgentRuntime Memory",
-      "vendorSource": "https://github.com/elizaOS/eliza",
-      "mode": "agent-runtime-search-memories",
-      "sdkVersions": {
-        "@elizaos/core": "1.7.2",
-        "openai": "4.77.0"
-      },
-      "readerModel": "gpt-4o-2024-08-06",
-      "embedderModel": "text-embedding-3-small",
-      "topK": 20,
-      "strictJudgeModel": "gpt-4o-2024-08-06",
-      "lenientJudgeModel": "gpt-4o-mini-2024-07-18",
-      "conversationsIngested": 10,
-      "totalQuestions": 100,
-      "errorCases": 0,
-      "meanDeliveredTokens": 961,
-      "strictPassed": 60,
-      "strictAccuracy": 0.6,
-      "strictAccuracyPct": 60,
-      "strictWilson95Ci": {
-        "lower": 0.502003,
-        "upper": 0.690599
-      },
-      "strictWilson95CiPct": [
-        50.2,
-        69.06
-      ],
-      "strictBootstrap95Ci": {
-        "value": 0.6,
-        "ciLo": 0.5,
-        "ciHi": 0.69,
-        "resamples": 10000
-      },
-      "strictBootstrap95CiPct": [
-        50,
-        69
-      ],
       "lenientPassed": 63,
       "lenientAccuracy": 0.63,
       "lenientAccuracyPct": 63,
@@ -1285,54 +1137,54 @@
       ],
       "lenientBootstrap95Ci": {
         "value": 0.63,
-        "ciLo": 0.54,
+        "ciLo": 0.53,
         "ciHi": 0.72,
         "resamples": 10000
       },
       "lenientBootstrap95CiPct": [
-        54,
+        53,
         72
       ],
-      "judgeInflationDeltaPct": 3,
+      "judgeInflationDeltaPct": 1,
       "byCategory": {
-        "single-hop": {
+        "multi-hop": {
           "n": 20,
-          "strictPassed": 10,
-          "strictAccuracy": 0.5,
-          "strictAccuracyPct": 50,
+          "strictPassed": 11,
+          "strictAccuracy": 0.55,
+          "strictAccuracyPct": 55,
           "strictWilson95Ci": {
-            "lower": 0.299298,
-            "upper": 0.700702
-          },
-          "strictWilson95CiPct": [
-            29.93,
-            70.07
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.5,
-            "ciLo": 0.3,
-            "ciHi": 0.7,
-            "resamples": 10000
-          },
-          "lenientPassed": 11,
-          "lenientAccuracy": 0.55,
-          "lenientAccuracyPct": 55,
-          "lenientWilson95Ci": {
             "lower": 0.342085,
             "upper": 0.741802
           },
-          "lenientWilson95CiPct": [
+          "strictWilson95CiPct": [
             34.21,
             74.18
           ],
-          "lenientBootstrap95Ci": {
+          "strictBootstrap95Ci": {
             "value": 0.55,
             "ciLo": 0.35,
             "ciHi": 0.75,
             "resamples": 10000
+          },
+          "lenientPassed": 12,
+          "lenientAccuracy": 0.6,
+          "lenientAccuracyPct": 60,
+          "lenientWilson95Ci": {
+            "lower": 0.386582,
+            "upper": 0.781193
+          },
+          "lenientWilson95CiPct": [
+            38.66,
+            78.12
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.6,
+            "ciLo": 0.4,
+            "ciHi": 0.8,
+            "resamples": 10000
           }
         },
-        "multi-hop": {
+        "temporal": {
           "n": 20,
           "strictPassed": 15,
           "strictAccuracy": 0.75,
@@ -1351,25 +1203,25 @@
             "ciHi": 0.9,
             "resamples": 10000
           },
-          "lenientPassed": 15,
-          "lenientAccuracy": 0.75,
-          "lenientAccuracyPct": 75,
+          "lenientPassed": 14,
+          "lenientAccuracy": 0.7,
+          "lenientAccuracyPct": 70,
           "lenientWilson95Ci": {
-            "lower": 0.531299,
-            "upper": 0.888138
+            "lower": 0.481027,
+            "upper": 0.854523
           },
           "lenientWilson95CiPct": [
-            53.13,
-            88.81
+            48.1,
+            85.45
           ],
           "lenientBootstrap95Ci": {
-            "value": 0.75,
-            "ciLo": 0.55,
+            "value": 0.7,
+            "ciLo": 0.5,
             "ciHi": 0.9,
             "resamples": 10000
           }
         },
-        "temporal": {
+        "open-domain": {
           "n": 20,
           "strictPassed": 8,
           "strictAccuracy": 0.4,
@@ -1406,7 +1258,7 @@
             "resamples": 10000
           }
         },
-        "open-domain": {
+        "single-hop": {
           "n": 20,
           "strictPassed": 13,
           "strictAccuracy": 0.65,
@@ -1425,43 +1277,6 @@
             "ciHi": 0.85,
             "resamples": 10000
           },
-          "lenientPassed": 15,
-          "lenientAccuracy": 0.75,
-          "lenientAccuracyPct": 75,
-          "lenientWilson95Ci": {
-            "lower": 0.531299,
-            "upper": 0.888138
-          },
-          "lenientWilson95CiPct": [
-            53.13,
-            88.81
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.75,
-            "ciLo": 0.55,
-            "ciHi": 0.9,
-            "resamples": 10000
-          }
-        },
-        "adversarial": {
-          "n": 20,
-          "strictPassed": 14,
-          "strictAccuracy": 0.7,
-          "strictAccuracyPct": 70,
-          "strictWilson95Ci": {
-            "lower": 0.481027,
-            "upper": 0.854523
-          },
-          "strictWilson95CiPct": [
-            48.1,
-            85.45
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.7,
-            "ciLo": 0.5,
-            "ciHi": 0.9,
-            "resamples": 10000
-          },
           "lenientPassed": 14,
           "lenientAccuracy": 0.7,
           "lenientAccuracyPct": 70,
@@ -1479,23 +1294,66 @@
             "ciHi": 0.9,
             "resamples": 10000
           }
+        },
+        "adversarial": {
+          "n": 20,
+          "strictPassed": 15,
+          "strictAccuracy": 0.75,
+          "strictAccuracyPct": 75,
+          "strictWilson95Ci": {
+            "lower": 0.531299,
+            "upper": 0.888138
+          },
+          "strictWilson95CiPct": [
+            53.13,
+            88.81
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.75,
+            "ciLo": 0.55,
+            "ciHi": 0.9,
+            "resamples": 10000
+          },
+          "lenientPassed": 15,
+          "lenientAccuracy": 0.75,
+          "lenientAccuracyPct": 75,
+          "lenientWilson95Ci": {
+            "lower": 0.531299,
+            "upper": 0.888138
+          },
+          "lenientWilson95CiPct": [
+            53.13,
+            88.81
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.75,
+            "ciLo": 0.55,
+            "ciHi": 0.9,
+            "resamples": 10000
+          }
         }
       },
-      "ingestLatencyMs": 77701,
-      "meanConversationIngestLatencyMs": 7770,
-      "p50ConversationIngestLatencyMs": 8084,
-      "p95ConversationIngestLatencyMs": 9375,
-      "meanQueryLatencyMs": 1185,
-      "p50QueryLatencyMs": 1115,
-      "p95QueryLatencyMs": 1589,
-      "ingestUsd": 0.005455,
-      "queryUsd": 0.404282,
-      "totalUsd": 0.409737,
-      "judgeUsd": 0.044239,
-      "totalWithJudgesUsd": 0.453975,
-      "costPerQuestionUsd": 0.004097,
-      "costPerCorrectUsd": 0.006829,
-      "lenientCostPerCorrectUsd": 0.006504
+      "ingestLatencyMs": 108402,
+      "meanConversationIngestLatencyMs": 10840,
+      "p50ConversationIngestLatencyMs": 9902,
+      "p95ConversationIngestLatencyMs": 16843,
+      "meanRetrieveLatencyMs": 237,
+      "retrieveP50Ms": 228,
+      "retrieveP95Ms": 322,
+      "meanReaderLatencyMs": 1022,
+      "readerP50Ms": 988,
+      "readerP95Ms": 1271,
+      "meanQueryLatencyMs": 1259,
+      "p50QueryLatencyMs": 1212,
+      "p95QueryLatencyMs": 1539,
+      "ingestUsd": 0.005218,
+      "queryUsd": 0.398087,
+      "totalUsd": 0.403305,
+      "judgeUsd": 0.046987,
+      "totalWithJudgesUsd": 0.450291,
+      "costPerQuestionUsd": 0.004033,
+      "costPerCorrectUsd": 0.006505,
+      "lenientCostPerCorrectUsd": 0.006402
     },
     "mem0_oss_memory": {
       "vendorId": "mem0_oss_memory",
@@ -1509,12 +1367,14 @@
       "readerModel": "gpt-4o-2024-08-06",
       "embedderModel": "text-embedding-3-small",
       "topK": 20,
+      "retrievalUnit": "20 LLM-extracted fact memories",
       "strictJudgeModel": "gpt-4o-2024-08-06",
       "lenientJudgeModel": "gpt-4o-mini-2024-07-18",
       "conversationsIngested": 10,
       "totalQuestions": 100,
       "errorCases": 0,
-      "meanDeliveredTokens": 459.5,
+      "meanDeliveredTokens": 462.6,
+      "meanDeliveredTurns": 20,
       "strictPassed": 44,
       "strictAccuracy": 0.44,
       "strictAccuracyPct": 44,
@@ -1536,29 +1396,140 @@
         34,
         54
       ],
-      "lenientPassed": 42,
-      "lenientAccuracy": 0.42,
-      "lenientAccuracyPct": 42,
+      "lenientPassed": 40,
+      "lenientAccuracy": 0.4,
+      "lenientAccuracyPct": 40,
       "lenientWilson95Ci": {
-        "lower": 0.327984,
-        "upper": 0.517935
+        "lower": 0.309401,
+        "upper": 0.497997
       },
       "lenientWilson95CiPct": [
-        32.8,
-        51.79
+        30.94,
+        49.8
       ],
       "lenientBootstrap95Ci": {
-        "value": 0.42,
-        "ciLo": 0.32,
-        "ciHi": 0.52,
+        "value": 0.4,
+        "ciLo": 0.3,
+        "ciHi": 0.5,
         "resamples": 10000
       },
       "lenientBootstrap95CiPct": [
-        32,
-        52
+        30,
+        50
       ],
-      "judgeInflationDeltaPct": -2,
+      "judgeInflationDeltaPct": -4,
       "byCategory": {
+        "multi-hop": {
+          "n": 20,
+          "strictPassed": 7,
+          "strictAccuracy": 0.35,
+          "strictAccuracyPct": 35,
+          "strictWilson95Ci": {
+            "lower": 0.181192,
+            "upper": 0.567146
+          },
+          "strictWilson95CiPct": [
+            18.12,
+            56.71
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.35,
+            "ciLo": 0.15,
+            "ciHi": 0.55,
+            "resamples": 10000
+          },
+          "lenientPassed": 7,
+          "lenientAccuracy": 0.35,
+          "lenientAccuracyPct": 35,
+          "lenientWilson95Ci": {
+            "lower": 0.181192,
+            "upper": 0.567146
+          },
+          "lenientWilson95CiPct": [
+            18.12,
+            56.71
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.35,
+            "ciLo": 0.15,
+            "ciHi": 0.55,
+            "resamples": 10000
+          }
+        },
+        "temporal": {
+          "n": 20,
+          "strictPassed": 10,
+          "strictAccuracy": 0.5,
+          "strictAccuracyPct": 50,
+          "strictWilson95Ci": {
+            "lower": 0.299298,
+            "upper": 0.700702
+          },
+          "strictWilson95CiPct": [
+            29.93,
+            70.07
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.5,
+            "ciLo": 0.3,
+            "ciHi": 0.7,
+            "resamples": 10000
+          },
+          "lenientPassed": 6,
+          "lenientAccuracy": 0.3,
+          "lenientAccuracyPct": 30,
+          "lenientWilson95Ci": {
+            "lower": 0.145477,
+            "upper": 0.518973
+          },
+          "lenientWilson95CiPct": [
+            14.55,
+            51.9
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.3,
+            "ciLo": 0.1,
+            "ciHi": 0.5,
+            "resamples": 10000
+          }
+        },
+        "open-domain": {
+          "n": 20,
+          "strictPassed": 6,
+          "strictAccuracy": 0.3,
+          "strictAccuracyPct": 30,
+          "strictWilson95Ci": {
+            "lower": 0.145477,
+            "upper": 0.518973
+          },
+          "strictWilson95CiPct": [
+            14.55,
+            51.9
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.3,
+            "ciLo": 0.1,
+            "ciHi": 0.5,
+            "resamples": 10000
+          },
+          "lenientPassed": 7,
+          "lenientAccuracy": 0.35,
+          "lenientAccuracyPct": 35,
+          "lenientWilson95Ci": {
+            "lower": 0.181192,
+            "upper": 0.567146
+          },
+          "lenientWilson95CiPct": [
+            18.12,
+            56.71
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.35,
+            "ciLo": 0.15,
+            "ciHi": 0.55,
+            "resamples": 10000
+          }
+        },
         "single-hop": {
           "n": 20,
           "strictPassed": 5,
@@ -1596,134 +1567,23 @@
             "resamples": 10000
           }
         },
-        "multi-hop": {
-          "n": 20,
-          "strictPassed": 8,
-          "strictAccuracy": 0.4,
-          "strictAccuracyPct": 40,
-          "strictWilson95Ci": {
-            "lower": 0.218807,
-            "upper": 0.613418
-          },
-          "strictWilson95CiPct": [
-            21.88,
-            61.34
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.4,
-            "ciLo": 0.2,
-            "ciHi": 0.6,
-            "resamples": 10000
-          },
-          "lenientPassed": 6,
-          "lenientAccuracy": 0.3,
-          "lenientAccuracyPct": 30,
-          "lenientWilson95Ci": {
-            "lower": 0.145477,
-            "upper": 0.518973
-          },
-          "lenientWilson95CiPct": [
-            14.55,
-            51.9
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.3,
-            "ciLo": 0.1,
-            "ciHi": 0.5,
-            "resamples": 10000
-          }
-        },
-        "temporal": {
-          "n": 20,
-          "strictPassed": 7,
-          "strictAccuracy": 0.35,
-          "strictAccuracyPct": 35,
-          "strictWilson95Ci": {
-            "lower": 0.181192,
-            "upper": 0.567146
-          },
-          "strictWilson95CiPct": [
-            18.12,
-            56.71
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.35,
-            "ciLo": 0.15,
-            "ciHi": 0.55,
-            "resamples": 10000
-          },
-          "lenientPassed": 7,
-          "lenientAccuracy": 0.35,
-          "lenientAccuracyPct": 35,
-          "lenientWilson95Ci": {
-            "lower": 0.181192,
-            "upper": 0.567146
-          },
-          "lenientWilson95CiPct": [
-            18.12,
-            56.71
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.35,
-            "ciLo": 0.15,
-            "ciHi": 0.55,
-            "resamples": 10000
-          }
-        },
-        "open-domain": {
-          "n": 20,
-          "strictPassed": 9,
-          "strictAccuracy": 0.45,
-          "strictAccuracyPct": 45,
-          "strictWilson95Ci": {
-            "lower": 0.258198,
-            "upper": 0.657915
-          },
-          "strictWilson95CiPct": [
-            25.82,
-            65.79
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.45,
-            "ciLo": 0.25,
-            "ciHi": 0.65,
-            "resamples": 10000
-          },
-          "lenientPassed": 9,
-          "lenientAccuracy": 0.45,
-          "lenientAccuracyPct": 45,
-          "lenientWilson95Ci": {
-            "lower": 0.258198,
-            "upper": 0.657915
-          },
-          "lenientWilson95CiPct": [
-            25.82,
-            65.79
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.45,
-            "ciLo": 0.25,
-            "ciHi": 0.65,
-            "resamples": 10000
-          }
-        },
         "adversarial": {
           "n": 20,
-          "strictPassed": 15,
-          "strictAccuracy": 0.75,
-          "strictAccuracyPct": 75,
+          "strictPassed": 16,
+          "strictAccuracy": 0.8,
+          "strictAccuracyPct": 80,
           "strictWilson95Ci": {
-            "lower": 0.531299,
-            "upper": 0.888138
+            "lower": 0.583983,
+            "upper": 0.919342
           },
           "strictWilson95CiPct": [
-            53.13,
-            88.81
+            58.4,
+            91.93
           ],
           "strictBootstrap95Ci": {
-            "value": 0.75,
-            "ciLo": 0.55,
-            "ciHi": 0.9,
+            "value": 0.8,
+            "ciLo": 0.6,
+            "ciHi": 0.95,
             "resamples": 10000
           },
           "lenientPassed": 15,
@@ -1745,92 +1605,92 @@
           }
         }
       },
-      "ingestLatencyMs": 5318246,
-      "meanConversationIngestLatencyMs": 531825,
-      "p50ConversationIngestLatencyMs": 549594,
-      "p95ConversationIngestLatencyMs": 659223,
-      "meanQueryLatencyMs": 1244,
-      "p50QueryLatencyMs": 1154,
-      "p95QueryLatencyMs": 1806,
-      "ingestUsd": 0.358261,
-      "queryUsd": 0.282204,
-      "totalUsd": 0.640465,
-      "judgeUsd": 0.043793,
-      "totalWithJudgesUsd": 0.684258,
-      "costPerQuestionUsd": 0.006405,
-      "costPerCorrectUsd": 0.014556,
-      "lenientCostPerCorrectUsd": 0.015249
-    }
-  },
-  "additionalSlices": {
-    "agentos_cognitive_hybrid_fast_reader": {
-      "vendorId": "agentos_cognitive_hybrid_fast_reader",
-      "publicName": "AgentOS Cognitive Memory (Hybrid RRF, gpt-4o-mini-2024-07-18 reader)",
-      "vendorSource": "https://github.com/framerslab/agentos",
-      "mode": "cognitive-memory-hybrid-rrf-fast-reader",
+      "ingestLatencyMs": 6209119,
+      "meanConversationIngestLatencyMs": 620912,
+      "p50ConversationIngestLatencyMs": 673613,
+      "p95ConversationIngestLatencyMs": 762678,
+      "meanRetrieveLatencyMs": 423,
+      "retrieveP50Ms": 428,
+      "retrieveP95Ms": 609,
+      "meanReaderLatencyMs": 1158,
+      "readerP50Ms": 1066,
+      "readerP95Ms": 1961,
+      "meanQueryLatencyMs": 1582,
+      "p50QueryLatencyMs": 1468,
+      "p95QueryLatencyMs": 2303,
+      "ingestUsd": 0.351811,
+      "queryUsd": 0.283449,
+      "totalUsd": 0.63526,
+      "judgeUsd": 0.046391,
+      "totalWithJudgesUsd": 0.681651,
+      "costPerQuestionUsd": 0.006353,
+      "costPerCorrectUsd": 0.014438,
+      "lenientCostPerCorrectUsd": 0.015882
+    },
+    "agentmemory_rohitg00": {
+      "vendorId": "agentmemory_rohitg00",
+      "publicName": "agentmemory (rohitg00)",
+      "vendorSource": "https://github.com/rohitg00/agentmemory",
+      "mode": "remember-smart-search-expanded",
       "sdkVersions": {
-        "@framers/agentos": "0.27.1",
-        "better-sqlite3": "12.11.1",
-        "@huggingface/transformers": "4.4.0"
+        "@agentmemory/agentmemory": "0.9.40"
       },
-      "readerModel": "gpt-4o-mini-2024-07-18",
+      "readerModel": "gpt-4o-2024-08-06",
       "embedderModel": "text-embedding-3-small",
       "topK": 20,
+      "retrievalUnit": "20 expanded single-turn memories",
       "strictJudgeModel": "gpt-4o-2024-08-06",
       "lenientJudgeModel": "gpt-4o-mini-2024-07-18",
       "conversationsIngested": 10,
       "totalQuestions": 100,
       "errorCases": 0,
-      "meanDeliveredTokens": 1434,
-      "localRerankAppliedCount": 100,
-      "localRerankStatusCounts": {
-        "applied": 100
-      },
-      "strictPassed": 54,
-      "strictAccuracy": 0.54,
-      "strictAccuracyPct": 54,
+      "meanDeliveredTokens": 931.5,
+      "meanDeliveredTurns": 20,
+      "strictPassed": 60,
+      "strictAccuracy": 0.6,
+      "strictAccuracyPct": 60,
       "strictWilson95Ci": {
-        "lower": 0.442649,
-        "upper": 0.634392
+        "lower": 0.502003,
+        "upper": 0.690599
       },
       "strictWilson95CiPct": [
-        44.26,
-        63.44
+        50.2,
+        69.06
       ],
       "strictBootstrap95Ci": {
-        "value": 0.54,
-        "ciLo": 0.44,
-        "ciHi": 0.64,
+        "value": 0.6,
+        "ciLo": 0.5,
+        "ciHi": 0.69,
         "resamples": 10000
       },
       "strictBootstrap95CiPct": [
-        44,
-        64
+        50,
+        69
       ],
-      "lenientPassed": 52,
-      "lenientAccuracy": 0.52,
-      "lenientAccuracyPct": 52,
+      "lenientPassed": 58,
+      "lenientAccuracy": 0.58,
+      "lenientAccuracyPct": 58,
       "lenientWilson95Ci": {
-        "lower": 0.423166,
-        "upper": 0.615354
+        "lower": 0.482065,
+        "upper": 0.672016
       },
       "lenientWilson95CiPct": [
-        42.32,
-        61.54
+        48.21,
+        67.2
       ],
       "lenientBootstrap95Ci": {
-        "value": 0.52,
-        "ciLo": 0.42,
-        "ciHi": 0.62,
+        "value": 0.58,
+        "ciLo": 0.48,
+        "ciHi": 0.68,
         "resamples": 10000
       },
       "lenientBootstrap95CiPct": [
-        42,
-        62
+        48,
+        68
       ],
       "judgeInflationDeltaPct": -2,
       "byCategory": {
-        "single-hop": {
+        "multi-hop": {
           "n": 20,
           "strictPassed": 11,
           "strictAccuracy": 0.55,
@@ -1867,118 +1727,81 @@
             "resamples": 10000
           }
         },
-        "multi-hop": {
-          "n": 20,
-          "strictPassed": 10,
-          "strictAccuracy": 0.5,
-          "strictAccuracyPct": 50,
-          "strictWilson95Ci": {
-            "lower": 0.299298,
-            "upper": 0.700702
-          },
-          "strictWilson95CiPct": [
-            29.93,
-            70.07
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.5,
-            "ciLo": 0.3,
-            "ciHi": 0.7,
-            "resamples": 10000
-          },
-          "lenientPassed": 9,
-          "lenientAccuracy": 0.45,
-          "lenientAccuracyPct": 45,
-          "lenientWilson95Ci": {
-            "lower": 0.258198,
-            "upper": 0.657915
-          },
-          "lenientWilson95CiPct": [
-            25.82,
-            65.79
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.45,
-            "ciLo": 0.25,
-            "ciHi": 0.65,
-            "resamples": 10000
-          }
-        },
         "temporal": {
           "n": 20,
-          "strictPassed": 5,
-          "strictAccuracy": 0.25,
-          "strictAccuracyPct": 25,
+          "strictPassed": 14,
+          "strictAccuracy": 0.7,
+          "strictAccuracyPct": 70,
           "strictWilson95Ci": {
-            "lower": 0.111862,
-            "upper": 0.468701
+            "lower": 0.481027,
+            "upper": 0.854523
           },
           "strictWilson95CiPct": [
-            11.19,
-            46.87
+            48.1,
+            85.45
           ],
           "strictBootstrap95Ci": {
-            "value": 0.25,
-            "ciLo": 0.05,
-            "ciHi": 0.45,
+            "value": 0.7,
+            "ciLo": 0.5,
+            "ciHi": 0.9,
             "resamples": 10000
           },
-          "lenientPassed": 4,
-          "lenientAccuracy": 0.2,
-          "lenientAccuracyPct": 20,
+          "lenientPassed": 12,
+          "lenientAccuracy": 0.6,
+          "lenientAccuracyPct": 60,
           "lenientWilson95Ci": {
-            "lower": 0.080658,
-            "upper": 0.416017
+            "lower": 0.386582,
+            "upper": 0.781193
           },
           "lenientWilson95CiPct": [
-            8.07,
-            41.6
+            38.66,
+            78.12
           ],
           "lenientBootstrap95Ci": {
-            "value": 0.2,
-            "ciLo": 0.05,
-            "ciHi": 0.4,
+            "value": 0.6,
+            "ciLo": 0.4,
+            "ciHi": 0.8,
             "resamples": 10000
           }
         },
         "open-domain": {
           "n": 20,
-          "strictPassed": 15,
-          "strictAccuracy": 0.75,
-          "strictAccuracyPct": 75,
+          "strictPassed": 7,
+          "strictAccuracy": 0.35,
+          "strictAccuracyPct": 35,
           "strictWilson95Ci": {
-            "lower": 0.531299,
-            "upper": 0.888138
+            "lower": 0.181192,
+            "upper": 0.567146
           },
           "strictWilson95CiPct": [
-            53.13,
-            88.81
+            18.12,
+            56.71
           ],
           "strictBootstrap95Ci": {
-            "value": 0.75,
-            "ciLo": 0.55,
-            "ciHi": 0.9,
+            "value": 0.35,
+            "ciLo": 0.15,
+            "ciHi": 0.55,
             "resamples": 10000
           },
-          "lenientPassed": 14,
-          "lenientAccuracy": 0.7,
-          "lenientAccuracyPct": 70,
+          "lenientPassed": 7,
+          "lenientAccuracy": 0.35,
+          "lenientAccuracyPct": 35,
           "lenientWilson95Ci": {
-            "lower": 0.481027,
-            "upper": 0.854523
+            "lower": 0.181192,
+            "upper": 0.567146
           },
           "lenientWilson95CiPct": [
-            48.1,
-            85.45
+            18.12,
+            56.71
           ],
           "lenientBootstrap95Ci": {
-            "value": 0.7,
-            "ciLo": 0.5,
-            "ciHi": 0.9,
+            "value": 0.35,
+            "ciLo": 0.15,
+            "ciHi": 0.55,
             "resamples": 10000
           }
         },
-        "adversarial": {
+        "single-hop": {
           "n": 20,
           "strictPassed": 13,
           "strictAccuracy": 0.65,
@@ -2014,126 +1837,251 @@
             "ciHi": 0.9,
             "resamples": 10000
           }
+        },
+        "adversarial": {
+          "n": 20,
+          "strictPassed": 15,
+          "strictAccuracy": 0.75,
+          "strictAccuracyPct": 75,
+          "strictWilson95Ci": {
+            "lower": 0.531299,
+            "upper": 0.888138
+          },
+          "strictWilson95CiPct": [
+            53.13,
+            88.81
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.75,
+            "ciLo": 0.55,
+            "ciHi": 0.9,
+            "resamples": 10000
+          },
+          "lenientPassed": 14,
+          "lenientAccuracy": 0.7,
+          "lenientAccuracyPct": 70,
+          "lenientWilson95Ci": {
+            "lower": 0.481027,
+            "upper": 0.854523
+          },
+          "lenientWilson95CiPct": [
+            48.1,
+            85.45
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.7,
+            "ciLo": 0.5,
+            "ciHi": 0.9,
+            "resamples": 10000
+          }
         }
       },
-      "ingestLatencyMs": 23205,
-      "meanConversationIngestLatencyMs": 2321,
-      "p50ConversationIngestLatencyMs": 2338,
-      "p95ConversationIngestLatencyMs": 3142,
-      "meanQueryLatencyMs": 2398,
-      "p50QueryLatencyMs": 2244,
-      "p95QueryLatencyMs": 3682,
-      "ingestUsd": 0.004461,
-      "queryUsd": 0.031423,
-      "totalUsd": 0.035884,
-      "judgeUsd": 0.044367,
-      "totalWithJudgesUsd": 0.080251,
-      "costPerQuestionUsd": 0.000359,
-      "costPerCorrectUsd": 0.000665,
-      "lenientCostPerCorrectUsd": 0.00069
+      "ingestLatencyMs": 1405125,
+      "meanConversationIngestLatencyMs": 140512,
+      "p50ConversationIngestLatencyMs": 155247,
+      "p95ConversationIngestLatencyMs": 162858,
+      "meanRetrieveLatencyMs": 287,
+      "retrieveP50Ms": 272,
+      "retrieveP95Ms": 387,
+      "meanReaderLatencyMs": 1057,
+      "readerP50Ms": 1012,
+      "readerP95Ms": 1479,
+      "meanQueryLatencyMs": 1344,
+      "p50QueryLatencyMs": 1325,
+      "p95QueryLatencyMs": 1748,
+      "ingestUsd": 0.008402,
+      "queryUsd": 0.398042,
+      "totalUsd": 0.406444,
+      "judgeUsd": 0.046934,
+      "totalWithJudgesUsd": 0.453378,
+      "costPerQuestionUsd": 0.004064,
+      "costPerCorrectUsd": 0.006774,
+      "lenientCostPerCorrectUsd": 0.007008,
+      "agentmemory": {
+        "ingest": "POST /agentmemory/remember",
+        "search": "POST /agentmemory/smart-search",
+        "readiness": [
+          "GET /agentmemory/livez",
+          "GET /agentmemory/health",
+          "GET /agentmemory/config/flags"
+        ],
+        "isolation": "Fresh home, data directory and loopback server per conversation",
+        "embeddingProvider": "openai",
+        "embeddingModel": "text-embedding-3-small",
+        "embeddingTransport": "EMBEDDING_PROVIDER and OPENAI_EMBEDDING_MODEL via a metered loopback OPENAI_EMBEDDING_BASE_URL",
+        "input": "One dated speaker turn per write. Only the current query goes to search.",
+        "limit": 20,
+        "retrieval": "Native weighted reciprocal rank fusion. Expand each top-K ID for the full dated turn in original rank order.",
+        "timing": "Ingestion excludes native engine download and startup.",
+        "defaultsSource": "Source 03e50c64. Runtime provider and feature flags checked via /config/flags.",
+        "defaults": {
+          "stateBackend": "file",
+          "memoryType": "fact",
+          "targetLayer": "all",
+          "includeLessons": true,
+          "bm25Weight": 0.4,
+          "vectorWeight": 0.6,
+          "graphWeight": 0.3,
+          "rrfK": 60,
+          "agreementBonus": 0.05,
+          "rerank": false,
+          "llmProvider": "noop",
+          "autoCompress": false,
+          "consolidation": false,
+          "graphAutoExtract": true,
+          "graphExtraction": false,
+          "injectContext": false
+        }
+      }
     }
   },
   "pairwiseVsAgentos": {
     "mastra_semantic_recall": {
       "competitor": "mastra_semantic_recall",
+      "controlledSharedBudget": true,
+      "agentosRetrievalUnit": "20 two-turn exchanges (<= 40 turns)",
+      "competitorRetrievalUnit": "20 semantic seeds with messageRange={before:0,after:1} (<= 40 turns)",
       "totalPaired": 100,
-      "agentosAccuracyPct": 62,
-      "competitorAccuracyPct": 43,
-      "agentosLeadPct": 19,
-      "agentosOnlyPassed": 26,
-      "competitorOnlyPassed": 7,
-      "concordantPass": 36,
-      "concordantFail": 31,
-      "discordantPairs": 33,
-      "exactMcNemarP": 0.001319,
-      "significantAt05": true,
-      "strictJudge": {
-        "judgeModel": "gpt-4o-2024-08-06",
-        "agentosOnlyPassed": 26,
-        "competitorOnlyPassed": 7,
-        "concordantPass": 36,
-        "concordantFail": 31,
-        "discordantPairs": 33,
-        "exactMcNemarP": 0.001319,
-        "significantAt05": true
-      },
-      "lenientJudge": {
-        "judgeModel": "gpt-4o-mini-2024-07-18",
-        "agentosOnlyPassed": 24,
-        "competitorOnlyPassed": 8,
-        "concordantPass": 36,
-        "concordantFail": 32,
-        "discordantPairs": 32,
-        "exactMcNemarP": 0.007,
-        "significantAt05": true
-      }
-    },
-    "elizaos_memory_runtime": {
-      "competitor": "elizaos_memory_runtime",
-      "totalPaired": 100,
-      "agentosAccuracyPct": 62,
-      "competitorAccuracyPct": 60,
-      "agentosLeadPct": 2,
-      "agentosOnlyPassed": 7,
-      "competitorOnlyPassed": 5,
-      "concordantPass": 55,
-      "concordantFail": 33,
-      "discordantPairs": 12,
-      "exactMcNemarP": 0.774414,
+      "agentosAccuracyPct": 63,
+      "competitorAccuracyPct": 68,
+      "agentosLeadPct": -5,
+      "agentosOnlyPassed": 3,
+      "competitorOnlyPassed": 8,
+      "concordantPass": 60,
+      "concordantFail": 29,
+      "discordantPairs": 11,
+      "exactMcNemarP": 0.226563,
       "significantAt05": false,
       "strictJudge": {
         "judgeModel": "gpt-4o-2024-08-06",
-        "agentosOnlyPassed": 7,
-        "competitorOnlyPassed": 5,
-        "concordantPass": 55,
-        "concordantFail": 33,
-        "discordantPairs": 12,
-        "exactMcNemarP": 0.774414,
+        "agentosOnlyPassed": 3,
+        "competitorOnlyPassed": 8,
+        "concordantPass": 60,
+        "concordantFail": 29,
+        "discordantPairs": 11,
+        "exactMcNemarP": 0.226563,
         "significantAt05": false
       },
       "lenientJudge": {
         "judgeModel": "gpt-4o-mini-2024-07-18",
-        "agentosOnlyPassed": 6,
+        "agentosOnlyPassed": 3,
         "competitorOnlyPassed": 9,
-        "concordantPass": 54,
-        "concordantFail": 31,
-        "discordantPairs": 15,
-        "exactMcNemarP": 0.607239,
+        "concordantPass": 59,
+        "concordantFail": 29,
+        "discordantPairs": 12,
+        "exactMcNemarP": 0.145996,
+        "significantAt05": false
+      }
+    },
+    "elizaos_memory_runtime": {
+      "competitor": "elizaos_memory_runtime",
+      "controlledSharedBudget": true,
+      "agentosRetrievalUnit": "20 two-turn exchanges (<= 40 turns)",
+      "competitorRetrievalUnit": "20 single-turn memories",
+      "totalPaired": 100,
+      "agentosAccuracyPct": 63,
+      "competitorAccuracyPct": 62,
+      "agentosLeadPct": 1,
+      "agentosOnlyPassed": 6,
+      "competitorOnlyPassed": 5,
+      "concordantPass": 57,
+      "concordantFail": 32,
+      "discordantPairs": 11,
+      "exactMcNemarP": 1,
+      "significantAt05": false,
+      "strictJudge": {
+        "judgeModel": "gpt-4o-2024-08-06",
+        "agentosOnlyPassed": 6,
+        "competitorOnlyPassed": 5,
+        "concordantPass": 57,
+        "concordantFail": 32,
+        "discordantPairs": 11,
+        "exactMcNemarP": 1,
+        "significantAt05": false
+      },
+      "lenientJudge": {
+        "judgeModel": "gpt-4o-mini-2024-07-18",
+        "agentosOnlyPassed": 4,
+        "competitorOnlyPassed": 5,
+        "concordantPass": 58,
+        "concordantFail": 33,
+        "discordantPairs": 9,
+        "exactMcNemarP": 1,
         "significantAt05": false
       }
     },
     "mem0_oss_memory": {
       "competitor": "mem0_oss_memory",
+      "controlledSharedBudget": true,
+      "agentosRetrievalUnit": "20 two-turn exchanges (<= 40 turns)",
+      "competitorRetrievalUnit": "20 LLM-extracted fact memories",
       "totalPaired": 100,
-      "agentosAccuracyPct": 62,
+      "agentosAccuracyPct": 63,
       "competitorAccuracyPct": 44,
-      "agentosLeadPct": 18,
-      "agentosOnlyPassed": 23,
+      "agentosLeadPct": 19,
+      "agentosOnlyPassed": 24,
       "competitorOnlyPassed": 5,
       "concordantPass": 39,
-      "concordantFail": 33,
-      "discordantPairs": 28,
-      "exactMcNemarP": 0.000912,
+      "concordantFail": 32,
+      "discordantPairs": 29,
+      "exactMcNemarP": 0.000546,
       "significantAt05": true,
       "strictJudge": {
         "judgeModel": "gpt-4o-2024-08-06",
-        "agentosOnlyPassed": 23,
+        "agentosOnlyPassed": 24,
         "competitorOnlyPassed": 5,
         "concordantPass": 39,
-        "concordantFail": 33,
-        "discordantPairs": 28,
-        "exactMcNemarP": 0.000912,
+        "concordantFail": 32,
+        "discordantPairs": 29,
+        "exactMcNemarP": 0.000546,
         "significantAt05": true
       },
       "lenientJudge": {
         "judgeModel": "gpt-4o-mini-2024-07-18",
-        "agentosOnlyPassed": 25,
-        "competitorOnlyPassed": 7,
-        "concordantPass": 35,
-        "concordantFail": 33,
-        "discordantPairs": 32,
-        "exactMcNemarP": 0.002102,
+        "agentosOnlyPassed": 26,
+        "competitorOnlyPassed": 4,
+        "concordantPass": 36,
+        "concordantFail": 34,
+        "discordantPairs": 30,
+        "exactMcNemarP": 0.000059,
         "significantAt05": true
+      }
+    },
+    "agentmemory_rohitg00": {
+      "competitor": "agentmemory_rohitg00",
+      "controlledSharedBudget": true,
+      "agentosRetrievalUnit": "20 two-turn exchanges (<= 40 turns)",
+      "competitorRetrievalUnit": "20 expanded single-turn memories",
+      "totalPaired": 100,
+      "agentosAccuracyPct": 63,
+      "competitorAccuracyPct": 60,
+      "agentosLeadPct": 3,
+      "agentosOnlyPassed": 9,
+      "competitorOnlyPassed": 6,
+      "concordantPass": 54,
+      "concordantFail": 31,
+      "discordantPairs": 15,
+      "exactMcNemarP": 0.607239,
+      "significantAt05": false,
+      "strictJudge": {
+        "judgeModel": "gpt-4o-2024-08-06",
+        "agentosOnlyPassed": 9,
+        "competitorOnlyPassed": 6,
+        "concordantPass": 54,
+        "concordantFail": 31,
+        "discordantPairs": 15,
+        "exactMcNemarP": 0.607239,
+        "significantAt05": false
+      },
+      "lenientJudge": {
+        "judgeModel": "gpt-4o-mini-2024-07-18",
+        "agentosOnlyPassed": 10,
+        "competitorOnlyPassed": 6,
+        "concordantPass": 52,
+        "concordantFail": 32,
+        "discordantPairs": 16,
+        "exactMcNemarP": 0.454498,
+        "significantAt05": false
       }
     }
   }

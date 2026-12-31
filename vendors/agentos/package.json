@@ -2,7 +2,7 @@
   "name": "agentos-bench-vendor-agentos",
   "version": "1.0.0",
   "private": true,
-  "description": "Isolated @framers/agentos runtime sub-package for the matched 4-vendor LoCoMo head-to-head benchmark.",
+  "description": "Isolated @framers/agentos runtime for the LoCoMo comparison with five systems.",
   "type": "module",
   "dependencies": {
     "@framers/agentos": "0.27.1",

@@ -1,4 +1,4 @@
-name: LoCoMo 5-Vendor Head-to-Head
+name: LoCoMo with five systems
 
 on:
   workflow_dispatch:
@@ -64,7 +64,7 @@ on:
         default: 'results/2026-12/locomo-vendor-head2head.json'
         type: string
       extra_cli_args:
-        description: 'Optional whitespace-separated CLI flags for run-locomo-vendors.mjs (validated token array, no shell eval)'
+        description: 'Optional CLI flags separated by spaces. To match 31 December 2026, pass --disable-fast-reader and set max_usd to 5 above.'
         required: false
         default: ''
         type: string
@@ -79,7 +79,7 @@ permissions:
 
 jobs:
   head2head:
-    name: Run LoCoMo 5-Vendor Head-to-Head
+    name: Run LoCoMo with five systems
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -264,7 +264,7 @@ jobs:
           ls -lh results/runs/locomo-rejudge-source/
           rm -rf "${TMP_REJUDGE}"
 
-      - name: Execute 5-vendor LoCoMo head-to-head + dual-judge + FPR probe
+      - name: Run LoCoMo with five systems, both judges and the false-positive probe
         timeout-minutes: 170
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

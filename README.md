@@ -128,21 +128,25 @@ In a separate `30`-case unseen `gpt-4o-mini` experiment (which includes those `2
 
 *\*OpenAI reader, embedding, and judge spend; Cohere `rerank-v3.5` API fees excluded. Table 3 of [Wu et al., ICLR 2025](https://arxiv.org/abs/2410.10813) reports GPT-4o at `65.7%` (round Top-5), `71.4%` (session Top-5), and `72.0%` (round Top-10), while closed-source AgentBrain reports `71.7%`. Our `70.2%` score is not reader-matched with those GPT-4o rows because its reader router sent four of the six question types to `gpt-5-mini` ([full leaderboard](results/LEADERBOARD.md)).*
 
-### Matched 4-Library `LoCoMo` Head-to-Head & Judge-FPR Audit (`text-embedding-3-small`)
+### LoCoMo with five systems
 
-Our April 2026 `LoCoMo` baseline (`51.5%` across `1,986` questions) ran without real vector embeddings (`CharHashEmbedder`). In [`locomo-vendor-head2head.json`](results/2026-12/locomo-vendor-head2head.json), we ran a stratified `N = 100` slice (`20` questions per category across all `10` conversations, `seed = 20261228`) through `vendors/run-locomo-vendors.mjs` with `text-embedding-3-small`, isolated per-`(vendor, conversationId)` stores, `top_k = 20`, no paid external reranker API (AgentOS uses its built-in `$0` local `ms-marco-MiniLM-L6-v2` ONNX cross-encoder, applied on `100/100` queries), the shared `v11` `gpt-4o-2024-08-06` reader (plus a `gpt-4o-mini` AgentOS slice), dual judges, and a `50`-case judge-adversarial wrong-answer probe (`0/50 = 0.0%` false-positive rate on both `gpt-4o-2024-08-06` and `gpt-4o-mini-2024-07-18` under rubric `2026-11-15.1`, compared with `62.81%` on LoCoMo's default `gpt-4o-mini` prompt in [Penfield Labs' audit](https://github.com/dial481/locomo-audit)):
+On 31 December 2026, we asked each system the same 100 questions across 10 conversations. We sampled 20 questions per category with seed `20261228`. All systems used `text-embedding-3-small` and the `gpt-4o-2024-08-06` reader with prompt `v13`.
 
-| Library | Reader | Strict Accuracy (`N = 100`) | 95% Wilson CI | `10`-Conv Ingest | Mean Delivered Tokens | Query `p50` | Cost / Question |
-| --- | --- | ---: | :---: | ---: | ---: | ---: | ---: |
-| **AgentOS Hybrid + Local ONNX Rerank** (`@framers/agentos@0.27.1`) | `gpt-4o-2024-08-06` | **`62.0%` (`62 / 100`)** | `[52.2%, 70.9%]` | **`23.2 s`** | `1,434` | `2,071 ms` | `$0.0053` |
-| **ElizaOS Memory Runtime** (`@elizaos/core@1.7.2`) | `gpt-4o-2024-08-06` | `60.0%` (`60 / 100`) | `[50.2%, 69.1%]` | `77.7 s` | `961` | **`1,115 ms`** | `$0.0041` |
-| **AgentOS Hybrid + Local ONNX Rerank** (fast reader) | `gpt-4o-mini-2024-07-18` | `54.0%` (`54 / 100`) | `[44.3%, 63.4%]` | **`23.2 s`** | `1,434` | `2,244 ms` | **`$0.0004`** |
-| **Mem0 OSS** (`mem0ai@2.4.6`, `gpt-4o-mini` extraction) | `gpt-4o-2024-08-06` | `44.0%` (`44 / 100`) | `[34.7%, 53.8%]` | `5,318.2 s` (`88.6 min`) | `460` | `1,154 ms` | `$0.0064` |
-| **Mastra `semanticRecall`** (`@mastra/memory@1.45.0`)* | `gpt-4o-2024-08-06` | `43.0%`* (`43 / 100`) | `[33.7%, 52.8%]` | `613.5 s` | `939` | `1,204 ms` | `$0.0040` |
+| System | Strict accuracy | 95% Wilson interval | Mean ingest per conversation | Mean delivered tokens | Median query | Cost per question | Cost per correct answer |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mastra | 68% (68/100) | 58.34%–76.33% | 51.8 s | 1,665.8 | 1,430 ms | `$0.005616` | `$0.008259` |
+| AgentOS | 63% (63/100) | 53.22%–71.82% | 2.9 s | 1,434.7 | 2,704 ms | `$0.005270` | `$0.008364` |
+| ElizaOS | 62% (62/100) | 52.21%–70.90% | 10.8 s | 931.3 | 1,212 ms | `$0.004033` | `$0.006505` |
+| agentmemory (rohitg00) | 60% (60/100) | 50.20%–69.06% | 140.5 s | 931.5 | 1,325 ms | `$0.004064` | `$0.006774` |
+| Mem0 | 44% (44/100) | 34.67%–53.77% | 620.9 s | 462.6 | 1,468 ms | `$0.006353` | `$0.014438` |
 
-On this matched `N = 100` slice (`text-embedding-3-small`, zero paid reranker APIs), AgentOS `0.27.1` (`encodeBatch` + non-overlapping 2-turn speaker exchanges + factual hybrid weights + local MiniLM-L6 ONNX reranking) ranked first at **`62.0%` (`62 / 100`)** while ingesting all `10` multi-month conversations in **`23.2 s`** (`2.3 s`/conversation — `3.3x` faster than ElizaOS, `26.4x` faster than Mastra, and `229x` faster than Mem0 OSS). AgentOS beat Mem0 OSS (`44.0%`, `+18.0` points, exact McNemar `p = 0.0009`) by a statistically significant margin and finished `+2.0` points ahead of ElizaOS (`60.0%`, `7` vs. `5` discordant pairs, `p = 0.7744`, statistical tie) while tying or leading ElizaOS across all five categories (`10/20` `multi-hop`, `15/20` `temporal`, `8/20` `open-domain`, `14/20` `single-hop`, `15/20` `adversarial` under upstream `snap-research/locomo` category IDs `1..5`). On `gpt-4o-mini`, AgentOS reached `54.0%` at `$0.0004`/question (`$0.0007`/correct), outscoring Mem0 OSS (`44.0%`) running `gpt-4o` at `16x` lower spend. For unpaired historical context, April's `N = 1,986` `CharHashEmbedder` + Cohere run scored `51.5%` (`23.4%` `multi-hop`, `37.7%` `temporal`, `28.1%` `open-domain`, `51.7%` `single-hop`, `83.6%` `adversarial`).
+On 100 questions, the differences among the top four are within the run’s noise. The exact McNemar test for AgentOS against Mastra gave p = 0.227.
 
-*\*Harness audit note (`2026-12-30` receipt qualification): In the initial [`locomo-vendor-head2head.json`](results/2026-12/locomo-vendor-head2head.json) run, Mastra `semanticRecall` executed with `messageRange: { before: 1, after: 1 }` (returning `~40–60` turns sorted chronologically ascending by `createdAt`) followed by `.slice(0, 20)`, which truncated later-session turns (`15/22` accuracy in the first third of conversations vs. `3/31` in the final third), so the `+19.0`-point (`p = 0.0013`) delta against Mastra in that receipt reflects chronological neighbor truncation rather than Mastra's full-timeline `topK = 20` semantic recall. That initial run also had a cyclic `1..4` `LOCOMO_CATEGORY_NAMES` rotation (applying `temporal-reasoning` tolerance to category 3 instead of category 2) and passed raw Category-5 `adversarial_answer` distractors into `ABSTENTION_RUBRIC`. All three issues are fixed in [`vendors/run-locomo-vendors.mjs`](vendors/run-locomo-vendors.mjs) and [`src/benchmarks/locomo/dataset.ts`](src/benchmarks/locomo/dataset.ts).*
+AgentOS averaged 2.9 s per conversation at ingest. ElizaOS took 10.8 s, Mastra 51.8 s, agentmemory (rohitg00) 140.5 s and Mem0 620.9 s. AgentOS took longer to answer because it ran its local reranker on every question. Its median query time was 2.7 s, compared with 1.2 to 1.5 s for the other systems.
+
+agentmemory (rohitg00) 0.9.40 used `remember-smart-search-expanded`. Its ingest time excludes engine download and startup. Both cost columns exclude judging. The full run cost `$2.795`.
+
+The strict judge accepted 1 of 50 deliberately wrong answers (2%). The lenient judge accepted 0 of 50 (0%). See the [leaderboard, correction and judge note](results/LEADERBOARD.md#locomo-with-five-systems), [category scores](results/2026-12/README.md#2b-locomo-with-five-systems) and [receipt](results/2026-12/locomo-vendor-head2head.json).
 
 ---
 

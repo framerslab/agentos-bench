@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
  * @file run-locomo-vendors.mjs
- * @description Reproducible 5-vendor LoCoMo head-to-head benchmark runner
+ * @description LoCoMo head-to-head with five systems
  * (`agentos_cognitive_hybrid`, `mastra_semantic_recall`, `elizaos_memory_runtime`,
  * `mem0_oss_memory`, `agentmemory_rohitg00`) with isolated per-(vendor, conversationId) ingestion,
- * read-only top-K retrieval, shared v11 reader prompt, dual-judge grading
+ * read-only top-K retrieval, shared v13 reader prompt, dual-judge grading
  * (`gpt-4o-2024-08-06` strict + `gpt-4o-mini-2024-07-18` lenient), and an
  * automated Penfield Labs judge-adversarial false-positive rate (FPR) probe.
  */
@@ -157,7 +157,7 @@ Options:
   --max-usd <n>                 Hard OpenAI spend cap in USD across the entire run (default: 8.0)
   --seed <n>                    Deterministic Mulberry32 stratification seed (default: 20261228)
   --vendors <csv>               Optional subset of vendor IDs (default: all 5)
-  --allow-local-server          Allow agentmemory to download and run its native engine outside CI
+  --allow-local-server          Allow agentmemory (rohitg00) to download and run its native engine outside CI
   --rejudge-only                Reuse saved checkpoint answers/latencies and re-grade affected cases only
   --rejudge-from-dir <dir>      Load prior vendor checkpoints from <dir> and re-grade affected cases only
   --worker-pool-size <n>        AgentOS local reranker worker pool size (0.27.2+; default: runtime default)
@@ -568,7 +568,7 @@ export function parseLocomoVendorArgs(argv) {
     throw new Error('--dense-weight and --sparse-weight cannot both be 0.');
   }
   if (args.vendors.includes('agentmemory_rohitg00') && args.topK > 100) {
-    throw new Error('agentmemory supports --top-k up to 100.');
+    throw new Error('agentmemory (rohitg00) supports --top-k up to 100.');
   }
 
   return args;
@@ -5070,7 +5070,7 @@ async function main() {
   }
   const openaiKey = requireEnv(
     'OPENAI_API_KEY',
-    'LoCoMo 5-vendor head-to-head reader/embedder/judges/FPR probe',
+    'LoCoMo with five systems, reader, embedder, judges and false-positive probe',
   );
 
   const rawDatasetText = await fs.readFile(args.dataset, 'utf8');
