@@ -3759,6 +3759,12 @@ export function mergeRejudgeCheckpointSources({
       let nextFastSlice = srcCase.fastSlice;
       if (srcCase.fastSlice && typeof srcCase.fastSlice.actualOutput === 'string') {
         if (
+          typeof srcCase.fastSlice.gradedExpected !== 'string' &&
+          typeof srcCase.expected === 'string'
+        ) {
+          nextFastSlice = { ...srcCase.fastSlice, gradedExpected: srcCase.expected };
+        }
+        if (
           pCase.fastSlice &&
           pCase.fastSlice.actualOutput === srcCase.fastSlice.actualOutput &&
           typeof pCase.fastSlice.gradedExpected === 'string' &&
