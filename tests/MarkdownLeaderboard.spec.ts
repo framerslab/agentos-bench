@@ -146,9 +146,9 @@ describe('MarkdownLeaderboard', () => {
   it('bestPublished returns the highest-scoring entry per benchmark', () => {
     const best = bestPublished('longmemeval-s');
     expect(best).toBeTruthy();
-    // JordanMcCann's agentmemory has the highest published number at 96.2%.
-    expect(best!.system).toBe('agentmemory (JordanMcCann)');
-    expect(best!.accuracy).toBeGreaterThanOrEqual(0.96);
+    // ContextStream has the highest published number at 96.8%.
+    expect(best!.system).toBe('ContextStream');
+    expect(best!.accuracy).toBe(0.968);
     expect(bestPublished('totally-fake-benchmark')).toBeUndefined();
   });
 
