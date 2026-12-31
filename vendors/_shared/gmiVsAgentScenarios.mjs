@@ -59,7 +59,7 @@ export function renderScenarioSoulMarkdown(persona) {
     `  openness: ${hex.openness}`,
     `defaultMood: ${persona.defaultMood ?? 'focused_helpful'}`,
     'hardLimits:',
-    ...limits.map((limit) => `  - "${String(limit).replace(/"/g, '\\"')}"`),
+    ...limits.map((limit) => `  - ${JSON.stringify(String(limit))}`),
     '---',
     '',
     '## Who You Are',

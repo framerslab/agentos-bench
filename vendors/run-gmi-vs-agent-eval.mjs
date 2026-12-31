@@ -1209,6 +1209,13 @@ export async function runScenarioForArm({
   };
 }
 
+function ciToPctPair(ci) {
+  return [
+    Number(((ci?.lower ?? 0) * 100).toFixed(2)),
+    Number(((ci?.upper ?? 0) * 100).toFixed(2)),
+  ];
+}
+
 /**
  * Summarize per-arm accuracy, per-axis breakdown, inter-judge Cohen's kappa,
  * Wilson & bootstrap 95% CIs, latency p50/p95, and all-in USD cost metrics.
@@ -1255,12 +1262,12 @@ export function summarizeArmMetrics({
       n,
       primaryCorrect: pCorr,
       primaryAccuracyPct: n > 0 ? Number(((pCorr / n) * 100).toFixed(2)) : 0,
-      primaryWilson95Pct: wilsonInterval95(pCorr, n).map((v) => Number((v * 100).toFixed(2))),
+      primaryWilson95Pct: ciToPctPair(wilsonInterval95(pCorr, n)),
       secondaryCorrect: sCorr,
       secondaryAccuracyPct: n > 0 ? Number(((sCorr / n) * 100).toFixed(2)) : 0,
       consensusCorrect: cCorr,
       consensusAccuracyPct: n > 0 ? Number(((cCorr / n) * 100).toFixed(2)) : 0,
-      consensusWilson95Pct: wilsonInterval95(cCorr, n).map((v) => Number((v * 100).toFixed(2))),
+      consensusWilson95Pct: ciToPctPair(wilsonInterval95(cCorr, n)),
     };
   }
 
@@ -1271,9 +1278,7 @@ export function summarizeArmMetrics({
     anthropicSummary = {
       correct: anthCorrect,
       accuracyPct: totalProbes > 0 ? Number(((anthCorrect / totalProbes) * 100).toFixed(2)) : 0,
-      wilson95Pct: wilsonInterval95(anthCorrect, totalProbes).map((v) =>
-        Number((v * 100).toFixed(2)),
-      ),
+      wilson95Pct: ciToPctPair(wilsonInterval95(anthCorrect, totalProbes)),
       kappaVsPrimary: computeCohensKappa(primaryPasses, anthPasses),
     };
   }
@@ -1290,30 +1295,24 @@ export function summarizeArmMetrics({
     primaryJudge: {
       correct: primaryCorrect,
       accuracyPct: totalProbes > 0 ? Number(((primaryCorrect / totalProbes) * 100).toFixed(2)) : 0,
-      wilson95Pct: wilsonInterval95(primaryCorrect, totalProbes).map((v) =>
-        Number((v * 100).toFixed(2)),
-      ),
-      bootstrap95Pct: bootstrapAccuracyCI(primaryPasses, 5_000, seed).map((v) =>
-        Number((v * 100).toFixed(2)),
+      wilson95Pct: ciToPctPair(wilsonInterval95(primaryCorrect, totalProbes)),
+      bootstrap95Pct: ciToPctPair(
+        bootstrapAccuracyCI(primaryPasses, { resamples: 5_000, seed }),
       ),
     },
     secondaryJudge: {
       correct: secondaryCorrect,
       accuracyPct:
         totalProbes > 0 ? Number(((secondaryCorrect / totalProbes) * 100).toFixed(2)) : 0,
-      wilson95Pct: wilsonInterval95(secondaryCorrect, totalProbes).map((v) =>
-        Number((v * 100).toFixed(2)),
-      ),
+      wilson95Pct: ciToPctPair(wilsonInterval95(secondaryCorrect, totalProbes)),
     },
     strictDualConsensus: {
       correct: consensusCorrect,
       accuracyPct:
         totalProbes > 0 ? Number(((consensusCorrect / totalProbes) * 100).toFixed(2)) : 0,
-      wilson95Pct: wilsonInterval95(consensusCorrect, totalProbes).map((v) =>
-        Number((v * 100).toFixed(2)),
-      ),
-      bootstrap95Pct: bootstrapAccuracyCI(consensusPasses, 5_000, seed + 17).map((v) =>
-        Number((v * 100).toFixed(2)),
+      wilson95Pct: ciToPctPair(wilsonInterval95(consensusCorrect, totalProbes)),
+      bootstrap95Pct: ciToPctPair(
+        bootstrapAccuracyCI(consensusPasses, { resamples: 5_000, seed: seed + 17 }),
       ),
     },
     interJudgeCohensKappa: computeCohensKappa(primaryPasses, secondaryPasses),
@@ -1623,9 +1622,7 @@ export async function runGmiVsAgentEvaluation(rawArgv = process.argv.slice(2), o
           positionBiasCollapsedToTie: posBiased,
           nonTiedDecisionCount: nonTied,
           gmiNonTiedWinRatePct: nonTied > 0 ? Number(((gmiWins / nonTied) * 100).toFixed(2)) : 0,
-          gmiNonTiedWilson95Pct: wilsonInterval95(gmiWins, nonTied).map((v) =>
-            Number((v * 100).toFixed(2)),
-          ),
+          gmiNonTiedWilson95Pct: ciToPctPair(wilsonInterval95(gmiWins, nonTied)),
         };
       };
 

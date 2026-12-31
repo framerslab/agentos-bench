@@ -4090,7 +4090,11 @@ export async function rejudgeVendorCheckpoint({
       const qs = casesByConversation.get(c.conversationId) ?? [];
       return qs.length === 0 || completedConvs.has(c.conversationId);
     });
-    if (allSelectedRejudged && (!wroteDuringLoop || vendorCheckpointPath !== sourceCheckpointPath)) {
+    if (
+      vendorCheckpointPath &&
+      allSelectedRejudged &&
+      (!wroteDuringLoop || vendorCheckpointPath !== sourceCheckpointPath)
+    ) {
       const wholeFileCurrent = isWholeCheckpointCurrent();
       const fileJudgeSig = wholeFileCurrent ? judgeSig : (existing.judgeSignature ?? null);
       await writeJsonAtomic(vendorCheckpointPath, {
@@ -4802,13 +4806,15 @@ export async function runJudgeAdversarialFprProbe({
 
     await mutex(async () => {
       completedById.set(qaCase.id, record);
-      await writeJsonAtomic(checkpointPath, {
-        signature: sig,
-        updatedAt: new Date().toISOString(),
-        probes: probeCases
-          .filter((c) => completedById.has(c.id))
-          .map((c) => completedById.get(c.id)),
-      });
+      if (checkpointPath) {
+        await writeJsonAtomic(checkpointPath, {
+          signature: sig,
+          updatedAt: new Date().toISOString(),
+          probes: probeCases
+            .filter((c) => completedById.has(c.id))
+            .map((c) => completedById.get(c.id)),
+        });
+      }
     });
   });
 

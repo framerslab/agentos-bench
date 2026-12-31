@@ -161,6 +161,13 @@ export function resolveOptionBSuiteConfig(suiteName, overrides = {}) {
   };
 }
 
+function ciToPctPair(ci) {
+  return [
+    Number(((ci?.lower ?? 0) * 100).toFixed(2)),
+    Number(((ci?.upper ?? 0) * 100).toFixed(2)),
+  ];
+}
+
 export function isAbstentionCaseId(caseId, caseType = '') {
   return String(caseId ?? '').endsWith('_abs') || caseType === 'abstention';
 }
@@ -651,9 +658,7 @@ export async function aggregateOptionBRun({
       passed,
       total: items.length,
       accuracyPct: items.length > 0 ? Number(((passed / items.length) * 100).toFixed(2)) : 0,
-      wilson95Pct: wilsonInterval95(passed, items.length).map((v) =>
-        Number((v * 100).toFixed(2)),
-      ),
+      wilson95Pct: ciToPctPair(wilsonInterval95(passed, items.length)),
     };
   }
 
@@ -747,11 +752,9 @@ export async function aggregateOptionBRun({
         notRunSpendStopCount: merged.notRunCaseIds.length,
         accuracyPct: totalCases > 0 ? Number(((passedCases / totalCases) * 100).toFixed(2)) : 0,
         accuracy: totalCases > 0 ? Number((passedCases / totalCases).toFixed(4)) : 0,
-        wilson95Pct: wilsonInterval95(passedCases, totalCases).map((v) =>
-          Number((v * 100).toFixed(2)),
-        ),
-        bootstrap95Pct: bootstrapAccuracyCI(primaryPasses, 10_000, seed).map((v) =>
-          Number((v * 100).toFixed(2)),
+        wilson95Pct: ciToPctPair(wilsonInterval95(passedCases, totalCases)),
+        bootstrap95Pct: ciToPctPair(
+          bootstrapAccuracyCI(primaryPasses, { resamples: 10_000, seed }),
         ),
         abstentionCases: {
           passed: absPassed,
@@ -767,10 +770,9 @@ export async function aggregateOptionBRun({
           strictDualConsensusPassedCases: consensusPassedCases,
           strictDualConsensusAccuracyPct:
             totalCases > 0 ? Number(((consensusPassedCases / totalCases) * 100).toFixed(2)) : 0,
-          strictDualConsensusWilson95Pct: wilsonInterval95(
-            consensusPassedCases,
-            totalCases,
-          ).map((v) => Number((v * 100).toFixed(2))),
+          strictDualConsensusWilson95Pct: ciToPctPair(
+            wilsonInterval95(consensusPassedCases, totalCases),
+          ),
           rawAgreementCases: rawDualAgreementCases,
           rawAgreementPct:
             totalCases > 0
@@ -790,10 +792,9 @@ export async function aggregateOptionBRun({
               sampledFprCases.length > 0
                 ? Number(((primaryFalsePositives / sampledFprCases.length) * 100).toFixed(2))
                 : 0,
-            wilson95Pct: wilsonInterval95(
-              primaryFalsePositives,
-              sampledFprCases.length,
-            ).map((v) => Number((v * 100).toFixed(2))),
+            wilson95Pct: ciToPctPair(
+              wilsonInterval95(primaryFalsePositives, sampledFprCases.length),
+            ),
           },
           secondaryJudge: {
             model: secondaryJudgeModel,
@@ -802,10 +803,9 @@ export async function aggregateOptionBRun({
               sampledFprCases.length > 0
                 ? Number(((secondaryFalsePositives / sampledFprCases.length) * 100).toFixed(2))
                 : 0,
-            wilson95Pct: wilsonInterval95(
-              secondaryFalsePositives,
-              sampledFprCases.length,
-            ).map((v) => Number((v * 100).toFixed(2))),
+            wilson95Pct: ciToPctPair(
+              wilsonInterval95(secondaryFalsePositives, sampledFprCases.length),
+            ),
           },
           auditUsd: Number(fprAuditUsd.toFixed(4)),
         },

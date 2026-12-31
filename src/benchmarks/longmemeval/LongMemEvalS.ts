@@ -2694,7 +2694,7 @@ export async function executeForwardCompatibleBatchIngest(params: {
         const chunkTurnIndices = (ex.turnIds ?? [])
           .map((id) => idToOrigIdx.get(id))
           .filter((idx): idx is number => typeof idx === 'number');
-        const syntheticTurnChunk: TurnChunk = {
+        const syntheticTurnChunk: ChunkWithTurns = {
           text: rawText,
           turns: chunkTurnIndices.map((idx) => ({
             index: idx,
