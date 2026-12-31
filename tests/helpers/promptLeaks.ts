@@ -5,8 +5,8 @@
  * A prompt that quotes a test question, its answer or its evidence hands the model part of the answer before any
  * memory is searched. Two rules find one:
  *   1. {@link RUN_LENGTH} words in a row that at most {@link MAX_CASES_PER_RUN} test cases contain.
- *   2. A quoted example of two to eight words, such as "turbinado sugar", that at most
- *      {@link MAX_CASES_PER_EXAMPLE} test cases contain.
+ *   2. An example of two to eight words, in quotation marks or as an item in brackets, such as "turbinado sugar"
+ *      or `(Alice, Wells Fargo)`, that at most {@link MAX_CASES_PER_EXAMPLE} test cases contain.
  * Wording that more cases share is ordinary English, so it passes.
  *
  * @module agentos-bench/tests/helpers/promptLeaks
@@ -79,6 +79,18 @@ export function quotedExamples(text: string): string[][] {
   return [...quoted].map((match) => wordsOf(match[1])).filter((words) => words.length >= 2 && words.length <= 8);
 }
 
+/**
+ * Example items given in brackets without quotation marks, such as `names (Alice, Wells Fargo)`. Only items of two
+ * to eight words count; a single word is too common to say anything.
+ */
+export function bracketedExamples(text: string): string[][] {
+  const groups = text.matchAll(/\(([^()\n]{3,200})\)/g);
+  return [...groups]
+    .flatMap((group) => group[1].split(/[,;]|\s(?:or|and)\s/))
+    .map((item) => wordsOf(item.replace(/^\s*(?:e\.g\.|i\.e\.|such as|for example|like)[,:]?\s*/i, '')))
+    .filter((words) => words.length >= 2 && words.length <= 8);
+}
+
 /** The places where `prompts` quote one of `cases`, one entry for each quoted run of words. */
 export function findLeaks(prompts: readonly PromptText[], cases: readonly TestCase[]): Leak[] {
   interface Pattern {
@@ -101,7 +113,7 @@ export function findLeaks(prompts: readonly PromptText[], cases: readonly TestCa
     words.filter((word) => /[a-z]/.test(word) && !COMMON_WORDS.has(word)).length;
 
   for (const prompt of prompts) {
-    for (const words of quotedExamples(prompt.text)) {
+    for (const words of [...quotedExamples(prompt.text), ...bracketedExamples(prompt.text)]) {
       if (rareWords(words) < 2) continue;
       const start = `${words[0]} ${words[1]}`;
       const group = examples.get(start) ?? new Map<string, Pattern>();
