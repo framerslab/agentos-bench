@@ -136,14 +136,14 @@
     ]
   },
   "evaluationProtocol": {
-    "startedAt": "2026-12-31T07:35:29.738Z",
-    "evaluatedAt": "2026-12-31T10:01:54.947Z",
+    "startedAt": "2026-12-31T20:53:37.121Z",
+    "evaluatedAt": "2026-12-31T20:55:17.865Z",
     "readerModel": "gpt-4o-2024-08-06",
     "fastReaderModel": null,
     "embedderModel": "text-embedding-3-small",
     "recallTopK": 20,
     "retrievalUnitsByVendor": {
-      "agentos_cognitive_hybrid": "20 two-turn exchanges (<= 40 turns)",
+      "agentos_cognitive_hybrid": "20 two-turn exchanges (<= 40 turns, ±1 adjacent exchange expansion within top-K slot cap)",
       "mastra_semantic_recall": "20 semantic seeds with messageRange={before:0,after:1} (<= 40 turns)",
       "elizaos_memory_runtime": "20 single-turn memories",
       "mem0_oss_memory": "20 LLM-extracted fact memories",
@@ -159,9 +159,9 @@
     "rejudgeOnly": false,
     "fprProbes": 50,
     "concurrency": 5,
-    "maxUsdCap": 5,
-    "totalRunUsd": 2.795,
-    "isolationPolicy": "Each conversationId is ingested once per vendor into a fresh, isolated per-(vendor, conversationId) store; all selected QA pairs for that conversation execute strictly read-only against that store without writing QA questions or answers back into memory, and the store is closed and destroyed immediately after that conversation finishes. Every vendor shares the identical v13 reader prompt, gpt-4o-2024-08-06 reader model, text-embedding-3-small embedder, and dual strict/lenient judge rubrics, with native per-vendor retrieval units at recallTopK=20 (agentos_cognitive_hybrid: 20 two-turn exchanges (<= 40 turns); mastra_semantic_recall: 20 semantic seeds with messageRange={before:0,after:1} (<= 40 turns); elizaos_memory_runtime: 20 single-turn memories; mem0_oss_memory: 20 LLM-extracted fact memories; agentmemory_rohitg00: 20 expanded single-turn memories).",
+    "maxUsdCap": 8,
+    "totalRunUsd": 2.8164,
+    "isolationPolicy": "Each conversationId is ingested once per vendor into a fresh, isolated per-(vendor, conversationId) store; all selected QA pairs for that conversation execute strictly read-only against that store without writing QA questions or answers back into memory, and the store is closed and destroyed immediately after that conversation finishes. Every vendor shares the identical v13 reader prompt, gpt-4o-2024-08-06 reader model, text-embedding-3-small embedder, and dual strict/lenient judge rubrics, with native per-vendor retrieval units at recallTopK=20 (agentos_cognitive_hybrid: 20 two-turn exchanges (<= 40 turns, ±1 adjacent exchange expansion within top-K slot cap); mastra_semantic_recall: 20 semantic seeds with messageRange={before:0,after:1} (<= 40 turns); elizaos_memory_runtime: 20 single-turn memories; mem0_oss_memory: 20 LLM-extracted fact memories; agentmemory_rohitg00: 20 expanded single-turn memories).",
     "runnerPath": "vendors/run-locomo-vendors.mjs"
   },
   "penfieldAuditContext": {
@@ -510,242 +510,142 @@
       "vendorSource": "https://github.com/framerslab/agentos",
       "mode": "cognitive-memory-hybrid-rrf-local-rerank",
       "sdkVersions": {
-        "@framers/agentos": "0.27.1",
+        "@framers/agentos": "0.27.7",
         "better-sqlite3": "12.11.1",
         "@huggingface/transformers": "4.4.0"
       },
       "readerModel": "gpt-4o-2024-08-06",
       "embedderModel": "text-embedding-3-small",
       "topK": 20,
-      "retrievalUnit": "20 two-turn exchanges (<= 40 turns)",
+      "retrievalUnit": "20 two-turn exchanges (<= 40 turns, ±1 adjacent exchange expansion within top-K slot cap)",
       "strictJudgeModel": "gpt-4o-2024-08-06",
       "lenientJudgeModel": "gpt-4o-mini-2024-07-18",
       "conversationsIngested": 10,
       "totalQuestions": 100,
       "errorCases": 0,
-      "meanDeliveredTokens": 1434.7,
-      "meanDeliveredTurns": 39.2,
+      "meanDeliveredTokens": 1506.9,
+      "meanDeliveredTurns": 39.4,
       "localRerankAppliedCount": 100,
       "localRerankStatusCounts": {
         "applied": 100
       },
       "workerDiagnostics": {
-        "configuredWorkerPoolSize": 1,
-        "configuredIntraOpThreads": null,
+        "configuredWorkerPoolSize": 2,
+        "configuredIntraOpThreads": 1,
         "configuredMaxCandidates": 48,
         "configuredMode": "always",
-        "samplesCount": 0,
-        "maxHostRssBytes": 288919552
+        "samplesCount": 100,
+        "maxHostRssBytes": 327602176,
+        "queueP50Ms": 0.02,
+        "queueP95Ms": 976.409,
+        "tokenizeP50Ms": 9.27,
+        "tokenizeP95Ms": 15.847,
+        "inferenceP50Ms": 503.43,
+        "inferenceP95Ms": 614.9325,
+        "ipcP50Ms": 0.535,
+        "ipcP95Ms": 1.284,
+        "meanForwardPasses": 4.28,
+        "meanCandidatesScored": 48,
+        "maxWorkerRssBytes": 396124160
       },
-      "strictPassed": 63,
-      "strictAccuracy": 0.63,
-      "strictAccuracyPct": 63,
+      "strictPassed": 68,
+      "strictAccuracy": 0.68,
+      "strictAccuracyPct": 68,
       "strictWilson95Ci": {
-        "lower": 0.532205,
-        "upper": 0.718176
+        "lower": 0.583374,
+        "upper": 0.763309
       },
       "strictWilson95CiPct": [
-        53.22,
-        71.82
+        58.34,
+        76.33
       ],
       "strictBootstrap95Ci": {
-        "value": 0.63,
-        "ciLo": 0.53,
-        "ciHi": 0.72,
+        "value": 0.68,
+        "ciLo": 0.59,
+        "ciHi": 0.77,
         "resamples": 10000
       },
       "strictBootstrap95CiPct": [
-        53,
-        72
+        59,
+        77
       ],
-      "lenientPassed": 62,
-      "lenientAccuracy": 0.62,
-      "lenientAccuracyPct": 62,
+      "lenientPassed": 66,
+      "lenientAccuracy": 0.66,
+      "lenientAccuracyPct": 66,
       "lenientWilson95Ci": {
-        "lower": 0.522098,
-        "upper": 0.709024
+        "lower": 0.562777,
+        "upper": 0.745385
       },
       "lenientWilson95CiPct": [
-        52.21,
-        70.9
+        56.28,
+        74.54
       ],
       "lenientBootstrap95Ci": {
-        "value": 0.62,
-        "ciLo": 0.52,
-        "ciHi": 0.72,
+        "value": 0.66,
+        "ciLo": 0.57,
+        "ciHi": 0.75,
         "resamples": 10000
       },
       "lenientBootstrap95CiPct": [
-        52,
-        72
+        57,
+        75
       ],
-      "judgeInflationDeltaPct": -1,
+      "judgeInflationDeltaPct": -2,
       "byCategory": {
         "multi-hop": {
           "n": 20,
-          "strictPassed": 10,
-          "strictAccuracy": 0.5,
-          "strictAccuracyPct": 50,
+          "strictPassed": 12,
+          "strictAccuracy": 0.6,
+          "strictAccuracyPct": 60,
           "strictWilson95Ci": {
-            "lower": 0.299298,
-            "upper": 0.700702
+            "lower": 0.386582,
+            "upper": 0.781193
           },
           "strictWilson95CiPct": [
-            29.93,
-            70.07
+            38.66,
+            78.12
           ],
           "strictBootstrap95Ci": {
-            "value": 0.5,
-            "ciLo": 0.3,
-            "ciHi": 0.7,
+            "value": 0.6,
+            "ciLo": 0.4,
+            "ciHi": 0.8,
             "resamples": 10000
           },
-          "lenientPassed": 11,
-          "lenientAccuracy": 0.55,
-          "lenientAccuracyPct": 55,
+          "lenientPassed": 13,
+          "lenientAccuracy": 0.65,
+          "lenientAccuracyPct": 65,
           "lenientWilson95Ci": {
-            "lower": 0.342085,
-            "upper": 0.741802
+            "lower": 0.432854,
+            "upper": 0.818808
           },
           "lenientWilson95CiPct": [
-            34.21,
-            74.18
+            43.29,
+            81.88
           ],
           "lenientBootstrap95Ci": {
-            "value": 0.55,
-            "ciLo": 0.35,
-            "ciHi": 0.75,
+            "value": 0.65,
+            "ciLo": 0.45,
+            "ciHi": 0.85,
             "resamples": 10000
           }
         },
         "temporal": {
           "n": 20,
-          "strictPassed": 16,
-          "strictAccuracy": 0.8,
-          "strictAccuracyPct": 80,
+          "strictPassed": 17,
+          "strictAccuracy": 0.85,
+          "strictAccuracyPct": 85,
           "strictWilson95Ci": {
-            "lower": 0.583983,
-            "upper": 0.919342
+            "lower": 0.639581,
+            "upper": 0.947631
           },
           "strictWilson95CiPct": [
-            58.4,
-            91.93
+            63.96,
+            94.76
           ],
           "strictBootstrap95Ci": {
-            "value": 0.8,
-            "ciLo": 0.6,
-            "ciHi": 0.95,
-            "resamples": 10000
-          },
-          "lenientPassed": 14,
-          "lenientAccuracy": 0.7,
-          "lenientAccuracyPct": 70,
-          "lenientWilson95Ci": {
-            "lower": 0.481027,
-            "upper": 0.854523
-          },
-          "lenientWilson95CiPct": [
-            48.1,
-            85.45
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.7,
-            "ciLo": 0.5,
-            "ciHi": 0.9,
-            "resamples": 10000
-          }
-        },
-        "open-domain": {
-          "n": 20,
-          "strictPassed": 7,
-          "strictAccuracy": 0.35,
-          "strictAccuracyPct": 35,
-          "strictWilson95Ci": {
-            "lower": 0.181192,
-            "upper": 0.567146
-          },
-          "strictWilson95CiPct": [
-            18.12,
-            56.71
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.35,
-            "ciLo": 0.15,
-            "ciHi": 0.55,
-            "resamples": 10000
-          },
-          "lenientPassed": 7,
-          "lenientAccuracy": 0.35,
-          "lenientAccuracyPct": 35,
-          "lenientWilson95Ci": {
-            "lower": 0.181192,
-            "upper": 0.567146
-          },
-          "lenientWilson95CiPct": [
-            18.12,
-            56.71
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.35,
-            "ciLo": 0.15,
-            "ciHi": 0.55,
-            "resamples": 10000
-          }
-        },
-        "single-hop": {
-          "n": 20,
-          "strictPassed": 14,
-          "strictAccuracy": 0.7,
-          "strictAccuracyPct": 70,
-          "strictWilson95Ci": {
-            "lower": 0.481027,
-            "upper": 0.854523
-          },
-          "strictWilson95CiPct": [
-            48.1,
-            85.45
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.7,
-            "ciLo": 0.5,
-            "ciHi": 0.9,
-            "resamples": 10000
-          },
-          "lenientPassed": 14,
-          "lenientAccuracy": 0.7,
-          "lenientAccuracyPct": 70,
-          "lenientWilson95Ci": {
-            "lower": 0.481027,
-            "upper": 0.854523
-          },
-          "lenientWilson95CiPct": [
-            48.1,
-            85.45
-          ],
-          "lenientBootstrap95Ci": {
-            "value": 0.7,
-            "ciLo": 0.5,
-            "ciHi": 0.9,
-            "resamples": 10000
-          }
-        },
-        "adversarial": {
-          "n": 20,
-          "strictPassed": 16,
-          "strictAccuracy": 0.8,
-          "strictAccuracyPct": 80,
-          "strictWilson95Ci": {
-            "lower": 0.583983,
-            "upper": 0.919342
-          },
-          "strictWilson95CiPct": [
-            58.4,
-            91.93
-          ],
-          "strictBootstrap95Ci": {
-            "value": 0.8,
-            "ciLo": 0.6,
-            "ciHi": 0.95,
+            "value": 0.85,
+            "ciLo": 0.7,
+            "ciHi": 1,
             "resamples": 10000
           },
           "lenientPassed": 16,
@@ -765,44 +665,155 @@
             "ciHi": 0.95,
             "resamples": 10000
           }
+        },
+        "open-domain": {
+          "n": 20,
+          "strictPassed": 9,
+          "strictAccuracy": 0.45,
+          "strictAccuracyPct": 45,
+          "strictWilson95Ci": {
+            "lower": 0.258198,
+            "upper": 0.657915
+          },
+          "strictWilson95CiPct": [
+            25.82,
+            65.79
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.45,
+            "ciLo": 0.25,
+            "ciHi": 0.65,
+            "resamples": 10000
+          },
+          "lenientPassed": 8,
+          "lenientAccuracy": 0.4,
+          "lenientAccuracyPct": 40,
+          "lenientWilson95Ci": {
+            "lower": 0.218807,
+            "upper": 0.613418
+          },
+          "lenientWilson95CiPct": [
+            21.88,
+            61.34
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.4,
+            "ciLo": 0.2,
+            "ciHi": 0.6,
+            "resamples": 10000
+          }
+        },
+        "single-hop": {
+          "n": 20,
+          "strictPassed": 15,
+          "strictAccuracy": 0.75,
+          "strictAccuracyPct": 75,
+          "strictWilson95Ci": {
+            "lower": 0.531299,
+            "upper": 0.888138
+          },
+          "strictWilson95CiPct": [
+            53.13,
+            88.81
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.75,
+            "ciLo": 0.55,
+            "ciHi": 0.9,
+            "resamples": 10000
+          },
+          "lenientPassed": 15,
+          "lenientAccuracy": 0.75,
+          "lenientAccuracyPct": 75,
+          "lenientWilson95Ci": {
+            "lower": 0.531299,
+            "upper": 0.888138
+          },
+          "lenientWilson95CiPct": [
+            53.13,
+            88.81
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.75,
+            "ciLo": 0.55,
+            "ciHi": 0.9,
+            "resamples": 10000
+          }
+        },
+        "adversarial": {
+          "n": 20,
+          "strictPassed": 15,
+          "strictAccuracy": 0.75,
+          "strictAccuracyPct": 75,
+          "strictWilson95Ci": {
+            "lower": 0.531299,
+            "upper": 0.888138
+          },
+          "strictWilson95CiPct": [
+            53.13,
+            88.81
+          ],
+          "strictBootstrap95Ci": {
+            "value": 0.75,
+            "ciLo": 0.55,
+            "ciHi": 0.9,
+            "resamples": 10000
+          },
+          "lenientPassed": 14,
+          "lenientAccuracy": 0.7,
+          "lenientAccuracyPct": 70,
+          "lenientWilson95Ci": {
+            "lower": 0.481027,
+            "upper": 0.854523
+          },
+          "lenientWilson95CiPct": [
+            48.1,
+            85.45
+          ],
+          "lenientBootstrap95Ci": {
+            "value": 0.7,
+            "ciLo": 0.5,
+            "ciHi": 0.9,
+            "resamples": 10000
+          }
         }
       },
-      "ingestLatencyMs": 29179,
-      "meanConversationIngestLatencyMs": 2918,
-      "p50ConversationIngestLatencyMs": 2819,
-      "p95ConversationIngestLatencyMs": 3873,
-      "meanRetrieveLatencyMs": 1750,
-      "retrieveP50Ms": 1585,
-      "retrieveP95Ms": 3328,
-      "meanReaderLatencyMs": 1031,
-      "readerP50Ms": 966,
-      "readerP95Ms": 1422,
-      "meanQueryLatencyMs": 2781,
-      "p50QueryLatencyMs": 2704,
-      "p95QueryLatencyMs": 4264,
-      "ingestUsd": 0.004461,
-      "queryUsd": 0.522489,
-      "totalUsd": 0.526951,
-      "judgeUsd": 0.046666,
-      "totalWithJudgesUsd": 0.573617,
-      "costPerQuestionUsd": 0.00527,
-      "costPerCorrectUsd": 0.008364,
-      "lenientCostPerCorrectUsd": 0.008499,
+      "ingestLatencyMs": 21656,
+      "meanConversationIngestLatencyMs": 2166,
+      "p50ConversationIngestLatencyMs": 2231,
+      "p95ConversationIngestLatencyMs": 2596,
+      "meanRetrieveLatencyMs": 940,
+      "retrieveP50Ms": 775,
+      "retrieveP95Ms": 1695,
+      "meanReaderLatencyMs": 1005,
+      "readerP50Ms": 971,
+      "readerP95Ms": 1342,
+      "meanQueryLatencyMs": 1946,
+      "p50QueryLatencyMs": 1843,
+      "p95QueryLatencyMs": 2800,
+      "ingestUsd": 0.004579,
+      "queryUsd": 0.543129,
+      "totalUsd": 0.547709,
+      "judgeUsd": 0.047234,
+      "totalWithJudgesUsd": 0.594942,
+      "costPerQuestionUsd": 0.005477,
+      "costPerCorrectUsd": 0.008055,
+      "lenientCostPerCorrectUsd": 0.008299,
       "localReranker": {
         "model": "cross-encoder/ms-marco-MiniLM-L6-v2",
         "revision": "233902d25c440f23af6f7d6e94d2946bac0bee0a",
         "mode": "always",
         "maxCandidates": 48,
-        "workerPoolSize": 1,
-        "intraOpThreads": null,
+        "workerPoolSize": 2,
+        "intraOpThreads": 1,
         "timeoutMs": 15000,
         "rerankBlendBase": "rrf-normalized",
         "rerankWeight": null,
         "overFetchMultiplier": 4,
         "denseWeight": 0.72,
         "sparseWeight": 0.28,
-        "neighborWindow": 0,
-        "temporalHeaders": false
+        "neighborWindow": 1,
+        "temporalHeaders": true
       }
     },
     "mastra_semantic_recall": {
@@ -1939,148 +1950,148 @@
     "mastra_semantic_recall": {
       "competitor": "mastra_semantic_recall",
       "controlledSharedBudget": true,
-      "agentosRetrievalUnit": "20 two-turn exchanges (<= 40 turns)",
+      "agentosRetrievalUnit": "20 two-turn exchanges (<= 40 turns, ±1 adjacent exchange expansion within top-K slot cap)",
       "competitorRetrievalUnit": "20 semantic seeds with messageRange={before:0,after:1} (<= 40 turns)",
       "totalPaired": 100,
-      "agentosAccuracyPct": 63,
+      "agentosAccuracyPct": 68,
       "competitorAccuracyPct": 68,
-      "agentosLeadPct": -5,
-      "agentosOnlyPassed": 3,
-      "competitorOnlyPassed": 8,
-      "concordantPass": 60,
-      "concordantFail": 29,
-      "discordantPairs": 11,
-      "exactMcNemarP": 0.226563,
+      "agentosLeadPct": 0,
+      "agentosOnlyPassed": 6,
+      "competitorOnlyPassed": 6,
+      "concordantPass": 62,
+      "concordantFail": 26,
+      "discordantPairs": 12,
+      "exactMcNemarP": 1,
       "significantAt05": false,
       "strictJudge": {
         "judgeModel": "gpt-4o-2024-08-06",
-        "agentosOnlyPassed": 3,
-        "competitorOnlyPassed": 8,
-        "concordantPass": 60,
-        "concordantFail": 29,
-        "discordantPairs": 11,
-        "exactMcNemarP": 0.226563,
+        "agentosOnlyPassed": 6,
+        "competitorOnlyPassed": 6,
+        "concordantPass": 62,
+        "concordantFail": 26,
+        "discordantPairs": 12,
+        "exactMcNemarP": 1,
         "significantAt05": false
       },
       "lenientJudge": {
         "judgeModel": "gpt-4o-mini-2024-07-18",
-        "agentosOnlyPassed": 3,
-        "competitorOnlyPassed": 9,
-        "concordantPass": 59,
-        "concordantFail": 29,
-        "discordantPairs": 12,
-        "exactMcNemarP": 0.145996,
+        "agentosOnlyPassed": 6,
+        "competitorOnlyPassed": 8,
+        "concordantPass": 60,
+        "concordantFail": 26,
+        "discordantPairs": 14,
+        "exactMcNemarP": 0.790527,
         "significantAt05": false
       }
     },
     "elizaos_memory_runtime": {
       "competitor": "elizaos_memory_runtime",
       "controlledSharedBudget": true,
-      "agentosRetrievalUnit": "20 two-turn exchanges (<= 40 turns)",
+      "agentosRetrievalUnit": "20 two-turn exchanges (<= 40 turns, ±1 adjacent exchange expansion within top-K slot cap)",
       "competitorRetrievalUnit": "20 single-turn memories",
       "totalPaired": 100,
-      "agentosAccuracyPct": 63,
+      "agentosAccuracyPct": 68,
       "competitorAccuracyPct": 62,
-      "agentosLeadPct": 1,
-      "agentosOnlyPassed": 6,
-      "competitorOnlyPassed": 5,
-      "concordantPass": 57,
-      "concordantFail": 32,
-      "discordantPairs": 11,
-      "exactMcNemarP": 1,
+      "agentosLeadPct": 6,
+      "agentosOnlyPassed": 10,
+      "competitorOnlyPassed": 4,
+      "concordantPass": 58,
+      "concordantFail": 28,
+      "discordantPairs": 14,
+      "exactMcNemarP": 0.179565,
       "significantAt05": false,
       "strictJudge": {
         "judgeModel": "gpt-4o-2024-08-06",
-        "agentosOnlyPassed": 6,
-        "competitorOnlyPassed": 5,
-        "concordantPass": 57,
-        "concordantFail": 32,
-        "discordantPairs": 11,
-        "exactMcNemarP": 1,
+        "agentosOnlyPassed": 10,
+        "competitorOnlyPassed": 4,
+        "concordantPass": 58,
+        "concordantFail": 28,
+        "discordantPairs": 14,
+        "exactMcNemarP": 0.179565,
         "significantAt05": false
       },
       "lenientJudge": {
         "judgeModel": "gpt-4o-mini-2024-07-18",
-        "agentosOnlyPassed": 4,
-        "competitorOnlyPassed": 5,
-        "concordantPass": 58,
-        "concordantFail": 33,
-        "discordantPairs": 9,
-        "exactMcNemarP": 1,
+        "agentosOnlyPassed": 11,
+        "competitorOnlyPassed": 8,
+        "concordantPass": 55,
+        "concordantFail": 26,
+        "discordantPairs": 19,
+        "exactMcNemarP": 0.647606,
         "significantAt05": false
       }
     },
     "mem0_oss_memory": {
       "competitor": "mem0_oss_memory",
       "controlledSharedBudget": true,
-      "agentosRetrievalUnit": "20 two-turn exchanges (<= 40 turns)",
+      "agentosRetrievalUnit": "20 two-turn exchanges (<= 40 turns, ±1 adjacent exchange expansion within top-K slot cap)",
       "competitorRetrievalUnit": "20 LLM-extracted fact memories",
       "totalPaired": 100,
-      "agentosAccuracyPct": 63,
+      "agentosAccuracyPct": 68,
       "competitorAccuracyPct": 44,
-      "agentosLeadPct": 19,
-      "agentosOnlyPassed": 24,
+      "agentosLeadPct": 24,
+      "agentosOnlyPassed": 29,
       "competitorOnlyPassed": 5,
       "concordantPass": 39,
-      "concordantFail": 32,
-      "discordantPairs": 29,
-      "exactMcNemarP": 0.000546,
+      "concordantFail": 27,
+      "discordantPairs": 34,
+      "exactMcNemarP": 0.000039,
       "significantAt05": true,
       "strictJudge": {
         "judgeModel": "gpt-4o-2024-08-06",
-        "agentosOnlyPassed": 24,
+        "agentosOnlyPassed": 29,
         "competitorOnlyPassed": 5,
         "concordantPass": 39,
-        "concordantFail": 32,
-        "discordantPairs": 29,
-        "exactMcNemarP": 0.000546,
+        "concordantFail": 27,
+        "discordantPairs": 34,
+        "exactMcNemarP": 0.000039,
         "significantAt05": true
       },
       "lenientJudge": {
         "judgeModel": "gpt-4o-mini-2024-07-18",
-        "agentosOnlyPassed": 26,
-        "competitorOnlyPassed": 4,
-        "concordantPass": 36,
-        "concordantFail": 34,
-        "discordantPairs": 30,
-        "exactMcNemarP": 0.000059,
+        "agentosOnlyPassed": 33,
+        "competitorOnlyPassed": 7,
+        "concordantPass": 33,
+        "concordantFail": 27,
+        "discordantPairs": 40,
+        "exactMcNemarP": 0.000042,
         "significantAt05": true
       }
     },
     "agentmemory_rohitg00": {
       "competitor": "agentmemory_rohitg00",
       "controlledSharedBudget": true,
-      "agentosRetrievalUnit": "20 two-turn exchanges (<= 40 turns)",
+      "agentosRetrievalUnit": "20 two-turn exchanges (<= 40 turns, ±1 adjacent exchange expansion within top-K slot cap)",
       "competitorRetrievalUnit": "20 expanded single-turn memories",
       "totalPaired": 100,
-      "agentosAccuracyPct": 63,
+      "agentosAccuracyPct": 68,
       "competitorAccuracyPct": 60,
-      "agentosLeadPct": 3,
-      "agentosOnlyPassed": 9,
+      "agentosLeadPct": 8,
+      "agentosOnlyPassed": 14,
       "competitorOnlyPassed": 6,
       "concordantPass": 54,
-      "concordantFail": 31,
-      "discordantPairs": 15,
-      "exactMcNemarP": 0.607239,
+      "concordantFail": 26,
+      "discordantPairs": 20,
+      "exactMcNemarP": 0.115318,
       "significantAt05": false,
       "strictJudge": {
         "judgeModel": "gpt-4o-2024-08-06",
-        "agentosOnlyPassed": 9,
+        "agentosOnlyPassed": 14,
         "competitorOnlyPassed": 6,
         "concordantPass": 54,
-        "concordantFail": 31,
-        "discordantPairs": 15,
-        "exactMcNemarP": 0.607239,
+        "concordantFail": 26,
+        "discordantPairs": 20,
+        "exactMcNemarP": 0.115318,
         "significantAt05": false
       },
       "lenientJudge": {
         "judgeModel": "gpt-4o-mini-2024-07-18",
-        "agentosOnlyPassed": 10,
-        "competitorOnlyPassed": 6,
-        "concordantPass": 52,
-        "concordantFail": 32,
-        "discordantPairs": 16,
-        "exactMcNemarP": 0.454498,
+        "agentosOnlyPassed": 17,
+        "competitorOnlyPassed": 9,
+        "concordantPass": 49,
+        "concordantFail": 25,
+        "discordantPairs": 26,
+        "exactMcNemarP": 0.168638,
         "significantAt05": false
       }
     }

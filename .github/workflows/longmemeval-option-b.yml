@@ -208,11 +208,20 @@ jobs:
         if: ${{ inputs.agentos_version != '' }}
         env:
           INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
+          NODE_OPTIONS: '--dns-result-order=ipv4first'
         run: |
           set -euo pipefail
           CURRENT_VER="$(node -p "require('@framers/agentos/package.json').version")"
           if [ "${INPUT_AGENTOS_VERSION}" != "${CURRENT_VER}" ]; then
-            pnpm add -D "@framers/agentos@${INPUT_AGENTOS_VERSION}" "@huggingface/transformers@4.4.0"
+            for attempt in 1 2 3; do
+              if pnpm add -D "@framers/agentos@${INPUT_AGENTOS_VERSION}" "@huggingface/transformers@4.4.0"; then
+                break
+              fi
+              if [ "${attempt}" -eq 3 ]; then
+                exit 1
+              fi
+              sleep 5
+            done
           fi
           node -e "console.log('Active @framers/agentos version:', require('@framers/agentos/package.json').version)"
 

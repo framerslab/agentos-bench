@@ -25,6 +25,7 @@ import type {
   IEmbeddingManager,
 } from '@framers/agentos/core/embeddings/IEmbeddingManager';
 import type { EmbeddingModelConfig } from '@framers/agentos/core/config/EmbeddingManagerConfiguration';
+import { setupFaultOf } from '../core/setupFault.js';
 
 /**
  * Default embedding model. Includes the explicit `openai:` prefix so
@@ -66,6 +67,46 @@ export interface OpenAIEmbedderOptions {
   dimensions?: number;
   /** Optional base URL override — useful for Azure or a local proxy. */
   baseUrl?: string;
+  /** Maximum retry attempts on transient HTTP 429 TPM/RPM rate limits or 5xx/network hiccups (default: 16). */
+  maxRetries?: number;
+  /** Base backoff delay in milliseconds before exponential scaling and jitter (default: 400). */
+  retryBaseDelayMs?: number;
+}
+
+const DEFAULT_EMBED_MAX_RETRIES = 16;
+const DEFAULT_EMBED_RETRY_BASE_MS = 400;
+const MAX_EMBED_RETRY_DELAY_MS = 20_000;
+
+function parseRetryAfterHintMs(message: string): number {
+  const msMatch = /\btry again in\s+(\d+(?:\.\d+)?)\s*ms\b/i.exec(message);
+  if (msMatch) {
+    return Math.ceil(Number(msMatch[1]));
+  }
+  const secMatch = /\btry again in\s+(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?\b/i.exec(message);
+  if (secMatch) {
+    return Math.ceil(Number(secMatch[1]) * 1000);
+  }
+  return 0;
+}
+
+function isTransientEmbeddingError(err: unknown): boolean {
+  if (setupFaultOf(err) !== null) return false;
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (
+    /"code"\s*:\s*"(?:insufficient_quota|invalid_api_key|billing_hard_limit_reached)"/i.test(msg) ||
+    /\bYou exceeded your current quota\b/i.test(msg) ||
+    /\bIncorrect API key provided\b/i.test(msg) ||
+    /\b(?:401|403)\b/.test(msg)
+  ) {
+    return false;
+  }
+  return (
+    /\b429\b/.test(msg) ||
+    /\brate[ _-]?limit/i.test(msg) ||
+    /\btokens per min\b/i.test(msg) ||
+    /\b(?:500|502|503|504)\b/.test(msg) ||
+    /\b(?:ECONNRESET|ETIMEDOUT|ENETUNREACH|EAI_AGAIN|UND_ERR_SOCKET|fetch failed)\b/i.test(msg)
+  );
 }
 
 /**
@@ -78,12 +119,16 @@ export class OpenAIEmbedder implements IEmbeddingManager {
   private readonly apiKey?: string;
   private readonly baseUrl?: string;
   private readonly dimensions?: number;
+  private readonly maxRetries: number;
+  private readonly retryBaseDelayMs: number;
 
   constructor(opts: OpenAIEmbedderOptions = {}) {
     this.modelId = opts.modelId ?? DEFAULT_OPENAI_EMBED_MODEL;
     this.apiKey = opts.apiKey;
     this.baseUrl = opts.baseUrl;
     this.dimensions = opts.dimensions;
+    this.maxRetries = opts.maxRetries ?? DEFAULT_EMBED_MAX_RETRIES;
+    this.retryBaseDelayMs = opts.retryBaseDelayMs ?? DEFAULT_EMBED_RETRY_BASE_MS;
   }
 
   async initialize(): Promise<void> {
@@ -101,13 +146,32 @@ export class OpenAIEmbedder implements IEmbeddingManager {
       };
     }
 
-    const result = await embedText({
-      model: this.modelId,
-      input: texts,
-      ...(this.dimensions ? { dimensions: this.dimensions } : {}),
-      ...(this.apiKey ? { apiKey: this.apiKey } : {}),
-      ...(this.baseUrl ? { baseUrl: this.baseUrl } : {}),
-    });
+    let attempt = 0;
+    let result: Awaited<ReturnType<typeof embedText>>;
+    // eslint-disable-next-line no-constant-condition
+    while (true) {
+      try {
+        result = await embedText({
+          model: this.modelId,
+          input: texts,
+          ...(this.dimensions ? { dimensions: this.dimensions } : {}),
+          ...(this.apiKey ? { apiKey: this.apiKey } : {}),
+          ...(this.baseUrl ? { baseUrl: this.baseUrl } : {}),
+        });
+        break;
+      } catch (err) {
+        if (attempt >= this.maxRetries || !isTransientEmbeddingError(err)) {
+          throw err;
+        }
+        const msg = err instanceof Error ? err.message : String(err ?? '');
+        const hintMs = parseRetryAfterHintMs(msg);
+        const expMs = Math.round(this.retryBaseDelayMs * Math.pow(1.65, Math.min(attempt, 9)));
+        const jitterMs = Math.floor(Math.random() * Math.max(25, Math.min(350, this.retryBaseDelayMs)));
+        const waitMs = Math.min(MAX_EMBED_RETRY_DELAY_MS, Math.max(hintMs + 150, expMs) + jitterMs);
+        attempt += 1;
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+    }
 
     return {
       embeddings: result.embeddings,
