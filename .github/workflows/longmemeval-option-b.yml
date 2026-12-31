@@ -90,7 +90,8 @@ jobs:
       - name: Checkout branch
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v5
@@ -185,7 +186,8 @@ jobs:
       - name: Checkout branch
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v5
@@ -309,7 +311,8 @@ jobs:
       - name: Checkout branch
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ github.sha }}
+          persist-credentials: ${{ inputs.commit_receipt }}
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v5
@@ -433,4 +436,8 @@ jobs:
             exit 0
           fi
           git commit -m "bench(longmemeval): record option b ${INPUT_SUITE} receipt"
-          git push origin HEAD:"${PUSH_BRANCH}"
+          if ! git push origin HEAD:"${PUSH_BRANCH}"; then
+            FALLBACK_BRANCH="bench/option-b-${INPUT_SUITE}-${RUN_ID}"
+            echo "Branch ${PUSH_BRANCH} moved ahead of pinned ${GITHUB_SHA}; pushing receipt to ${FALLBACK_BRANCH}."
+            git push origin HEAD:"${FALLBACK_BRANCH}"
+          fi

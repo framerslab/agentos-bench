@@ -40,6 +40,7 @@ import {
   mean,
   percentile,
   requireEnv,
+  resolvePrice,
   writeRunJson,
 } from './_shared/harness.mjs';
 import {
@@ -1378,6 +1379,21 @@ export async function runGmiVsAgentEvaluation(rawArgv = process.argv.slice(2), o
     (anthropicKeyPresent || (args.anthropicJudge !== 'auto' && Boolean(options.runtimeOverride)));
   const anthropicJudgeModel =
     args.anthropicJudge === 'auto' ? DEFAULT_ANTHROPIC_CROSS_JUDGE : args.anthropicJudge;
+
+  const modelsToValidate = [
+    ['--model', args.model],
+    ['--embedder', args.embedder],
+    ['--primary-judge', args.primaryJudge],
+    ['--secondary-judge', args.secondaryJudge],
+    ...(anthropicJudgeEnabled ? [['--anthropic-judge', anthropicJudgeModel]] : []),
+  ];
+  for (const [flagName, modelId] of modelsToValidate) {
+    if (!resolvePrice(modelId)) {
+      throw new Error(
+        `Unpriced model '${modelId}' passed via ${flagName}; add pricing to MODEL_PRICES so spend-cap enforcement never treats paid calls as $0.`,
+      );
+    }
+  }
 
   await fs.mkdir(args.runsDir, { recursive: true });
   const runId = args.runId ?? `gmi-vs-agent-${startedAt.replace(/[:.]/g, '-')}`;

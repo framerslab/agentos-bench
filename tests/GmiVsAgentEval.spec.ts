@@ -404,6 +404,33 @@ describe('End-to-end 4-arm GMI vs agent() orchestrator & spend guard', () => {
     }
   });
 
+  it('rejects unpriced models before making paid requests', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gmi-vs-agent-unpriced-'));
+    try {
+      const mock = createMock4ArmRuntime();
+      await expect(
+        gmiEval.runGmiVsAgentEvaluation(
+          [
+            '--limit',
+            '1',
+            '--primary-judge',
+            'gpt-4.1',
+            '--output',
+            path.join(tmpDir, 'out.json'),
+            '--runs-dir',
+            path.join(tmpDir, 'runs'),
+          ],
+          {
+            runtimeOverride: mock.runtimeOverride,
+            anthropicKeyPresent: false,
+          },
+        ),
+      ).rejects.toThrow(/unpriced model 'gpt-4\.1'/i);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('enforces hardened CI workflow guards on .github/workflows/gmi-vs-agent-eval.yml', async () => {
     const wfPath = path.resolve(process.cwd(), '.github/workflows/gmi-vs-agent-eval.yml');
     const yaml = await fs.readFile(wfPath, 'utf8');

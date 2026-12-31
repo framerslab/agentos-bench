@@ -4234,8 +4234,13 @@ export async function rejudgeConversationRecord({
       let updatedFastSlice = saved.fastSlice;
       if (fastEnabledForVendor && saved.fastSlice) {
         spendLedger.add(saved.fastSlice.readerUsd ?? 0);
+        const fastExpectedBasis =
+          typeof saved.fastSlice.gradedExpected === 'string'
+            ? saved.fastSlice.gradedExpected
+            : saved.expected;
         const syntheticFastSaved = {
           ...saved,
+          expected: fastExpectedBasis,
           actualOutput: saved.fastSlice.actualOutput,
           strict: saved.fastSlice.strict,
           lenient: saved.fastSlice.lenient,
@@ -4259,11 +4264,18 @@ export async function rejudgeConversationRecord({
           });
           updatedFastSlice = {
             ...saved.fastSlice,
+            gradedExpected: qaCase.expected,
             strict: freshFastGrades.strict,
             lenient: freshFastGrades.lenient,
           };
           rejudgedFastCount += 1;
         } else {
+          if (saved.fastSlice.gradedExpected !== qaCase.expected) {
+            updatedFastSlice = {
+              ...saved.fastSlice,
+              gradedExpected: qaCase.expected,
+            };
+          }
           spendLedger.add(
             (saved.fastSlice.strict?.usd ?? 0) + (saved.fastSlice.lenient?.usd ?? 0),
           );
@@ -4287,11 +4299,16 @@ export async function rejudgeConversationRecord({
         lenient: lenientGrade,
         ...(targetJudgeSignature ? { judgeSignature: targetJudgeSignature } : {}),
       };
-      // Preserve saved.fastSlice evidence intact on disk even when --disable-fast-reader is passed.
+      // Preserve saved.fastSlice evidence intact on disk even when --disable-fast-reader is passed,
+      // stamping its `gradedExpected` basis before `nextRecord.expected` updates to `qaCase.expected`.
       if (fastEnabledForVendor && updatedFastSlice) {
         nextRecord.fastSlice = updatedFastSlice;
       } else if (saved.fastSlice !== undefined) {
-        nextRecord.fastSlice = saved.fastSlice;
+        nextRecord.fastSlice =
+          typeof saved.fastSlice.gradedExpected === 'string' ||
+          typeof saved.expected !== 'string'
+            ? saved.fastSlice
+            : { ...saved.fastSlice, gradedExpected: saved.expected };
       }
       return nextRecord;
     },
@@ -4382,6 +4399,12 @@ export function verifyCrossVendorEvidenceCompatibility(agentosCfg, competitorCfg
       `embedderModel mismatch (${agentosCfg.embedderModel ?? 'unknown'} vs ${competitorCfg.embedderModel ?? 'unknown'})`,
     );
   }
+  const agentosEffectiveTopK =
+    typeof agentosCfg.effectiveTopK === 'number' ? agentosCfg.effectiveTopK : agentosCfg.topK;
+  const competitorEffectiveTopK =
+    typeof competitorCfg.effectiveTopK === 'number'
+      ? competitorCfg.effectiveTopK
+      : competitorCfg.topK;
   if (
     typeof agentosCfg.topK !== 'number' ||
     typeof competitorCfg.topK !== 'number' ||
@@ -4390,6 +4413,21 @@ export function verifyCrossVendorEvidenceCompatibility(agentosCfg, competitorCfg
     reasons.push(
       `topK mismatch (${agentosCfg.topK ?? 'unknown'} vs ${competitorCfg.topK ?? 'unknown'})`,
     );
+  } else if (
+    typeof agentosEffectiveTopK !== 'number' ||
+    typeof competitorEffectiveTopK !== 'number' ||
+    agentosEffectiveTopK !== competitorEffectiveTopK
+  ) {
+    reasons.push(
+      `effectiveTopK mismatch (${agentosEffectiveTopK ?? 'unknown'} vs ${competitorEffectiveTopK ?? 'unknown'})`,
+    );
+  }
+  if (
+    competitorCfg.matchTurnBudget === true &&
+    agentosCfg.matchTurnBudget !== true &&
+    competitorEffectiveTopK !== agentosEffectiveTopK
+  ) {
+    reasons.push('turn-budget retrieval override mismatch');
   }
   if (
     !agentosCfg.readerPromptVersion ||
@@ -5433,6 +5471,7 @@ async function main() {
                   fastSlice = {
                     readerModel: fastReaderRes.model,
                     actualOutput: fastReaderRes.text,
+                    gradedExpected: qaCase.expected,
                     readerLatencyMs: fastReaderLatencyMs,
                     tokensIn: fastReaderRes.tokensIn,
                     tokensOut: fastReaderRes.tokensOut,

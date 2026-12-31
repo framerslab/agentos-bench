@@ -314,6 +314,7 @@ export async function getOrCreateSharedLocalRerankerService(
  * so callers fall back cleanly to `getOrCreateSharedLocalRerankerService`.
  */
 export async function getOrCreateSharedRecallReranker(options?: {
+  model?: string;
   maxCandidates?: number;
   timeoutMs?: number;
   concurrency?: number;
@@ -348,9 +349,15 @@ export async function getOrCreateSharedRecallReranker(options?: {
   const intraOpNumThreads = 1;
   const maxCandidates = options?.maxCandidates ?? 30;
   const timeoutMs = options?.timeoutMs ?? 20_000;
+  const requestedModel =
+    typeof options?.model === 'string' && options.model.trim().length > 0
+      ? options.model.trim()
+      : undefined;
+  const defaultBaseModel = String(baseSetting.model ?? 'local');
+  const effectiveModel = requestedModel ?? defaultBaseModel;
   const cacheKey = options?.memModuleOverride
     ? ''
-    : `${String(baseSetting.model ?? 'local')}:pool${workerPoolSize}:mc${maxCandidates}`;
+    : `${effectiveModel}:pool${workerPoolSize}:mc${maxCandidates}`;
 
   if (cacheKey && sharedRecallRerankers.has(cacheKey)) {
     const cached = await sharedRecallRerankers.get(cacheKey)!;
@@ -360,6 +367,9 @@ export async function getOrCreateSharedRecallReranker(options?: {
   const buildPromise = (async () => {
     const setting: Record<string, unknown> = {
       ...baseSetting,
+      ...(requestedModel && requestedModel !== defaultBaseModel
+        ? { model: requestedModel, revision: undefined }
+        : {}),
       maxCandidates,
       timeoutMs,
       maxQueuedPasses: Math.max(8, (options?.concurrency ?? 4) * 2, workerPoolSize * 2),

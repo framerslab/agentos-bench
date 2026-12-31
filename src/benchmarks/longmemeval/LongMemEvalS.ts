@@ -2033,6 +2033,7 @@ export async function runFullCognitiveCase(
   );
   const sharedRecall = canUseTieredLocalHybrid
     ? await getOrCreateSharedRecallReranker({
+        model: rerankRequest?.model,
         maxCandidates: Math.max(24, retrievalTopK),
         concurrency: ctx.config.concurrency,
         memModuleOverride: undefined,
