@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { randomInt } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -33,7 +34,7 @@ function portFree(port) {
 
 async function pickPorts() {
   for (let i = 0; i < 100; i += 1) {
-    const rest = 12000 + Math.floor(Math.random() * 6000);
+    const rest = randomInt(12000, 18000);
     const ports = [rest, rest + 2, rest + 6353, rest + 46023];
     if ((await Promise.all(ports.map(portFree))).every(Boolean)) return ports;
   }
