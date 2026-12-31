@@ -35,6 +35,13 @@ export interface CompetitorScore {
 export const COMPETITOR_NUMBERS: Record<string, CompetitorScore[]> = {
   'longmemeval-s': [
     {
+      system: 'ContextStream',
+      reader: 'Claude Opus 5.5',
+      accuracy: 0.968,
+      verifiedOn: '2026-12-30',
+      source: 'https://contextstream.io/benchmarks',
+    },
+    {
       // Two projects by different authors are called agentmemory, so each row names its GitHub owner.
       system: 'agentmemory (JordanMcCann)',
       reader: 'Claude Opus 4.6',
@@ -78,12 +85,26 @@ export const COMPETITOR_NUMBERS: Record<string, CompetitorScore[]> = {
       source: 'https://supermemory.ai/research/',
     },
     {
+      system: 'Hindsight',
+      reader: 'Gemini 3.1 Pro',
+      accuracy: 0.946,
+      verifiedOn: '2026-12-30',
+      source: 'https://benchmarks.hindsight.ai/benchmarks',
+    },
+    {
       system: 'agentmemory (rohitg00)',
       reader: 'Claude Sonnet 5.5',
       accuracy: 0.926,
       verifiedOn: '2026-12-30',
       source:
         'https://github.com/rohitg00/agentmemory/blob/03e50c6491c61261e3bdcb089bf32d4ab21e5e09/website/public/longmemeval-answers.json',
+    },
+    {
+      system: 'Honcho',
+      reader: 'Claude Haiku 4.5',
+      accuracy: 0.904,
+      verifiedOn: '2026-12-30',
+      source: 'https://honcho.dev/evals/',
     },
     {
       system: 'EmergenceMem Internal',

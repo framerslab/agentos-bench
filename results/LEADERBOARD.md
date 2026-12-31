@@ -23,7 +23,7 @@ Full JSON receipts, per-category and per-cue-family breakdowns, reproduction CLI
 **Architecture:** AgentOS router rows below are measured against the [`@framers/agentos/memory-router`](../../../packages/agentos/src/memory-router/README.md) primitive — the LLM-as-judge orchestrator that picks a memory-recall architecture per query across `{canonical-hybrid, observational-memory-v10, observational-memory-v11}` backends. The primitive ships three routing presets (`minimize-cost`, `balanced`, `maximize-accuracy`) calibrated from the Phase B N=500 per-category cost-accuracy points tabulated below. Consumers of `@framers/agentos` can import this primitive directly and get the same routing decisions we measure.
 
 ## LongMemEval-S (500 cases, ~115k-token haystacks)
-Target to beat: **96.2%** (agentmemory (JordanMcCann)).
+Target to beat: **96.8%** (ContextStream).
 | System | Reader | Memory | Replay | Cases | Accuracy | 95% CI | Avg latency | $/correct | Source |
 |---|---|---|---|---:|---:|---:|---:|---:|---|
 | **🚀 AgentOS `cognitive-memory-hybrid` + Cohere `rerank-v3.5` (single-reader, no router, Dec 2026 HEADLINE)**[^dec2026-single-reader-astra] | gpt-6.3-astra | full-cognitive + BM25/dense hybrid + RRF + Cohere `rerank-v3.5` + text-embedding-3-small (rubric `2026-11-15.1` w/ `_abs` abstention grading) | ingest | **500** | **87.8%** (439/500) | **[84.6%, 90.4%]** | **2 605 ms** query (p50 **2 310 ms**; 53 385 ms w/ ingest) | **$0.0524** ($0.0460/case, OpenAI excl. Cohere) | [receipt](./2026-12/longmemeval-s-n500-single-reader.json) |
@@ -47,9 +47,12 @@ Target to beat: **96.2%** (agentmemory (JordanMcCann)).
 | AgentOS Tier 1 canonical (`@framers/agentos`)[^canonical] | gpt-4o | full-cognitive | ingest | 500 | 73.2% | [69.2%, 77.0%] | 98072 ms | $0.0213 | — |
 | AgentOS `agentic-gmi-tool-gated` (live `observe` runtime, Dec 2026)[^dec2026-agentic-gmi-sol] | gpt-4o-2024-08-06 | `gmi()` / `souledAgent()` turn-by-turn `observe` + optional `read_memory_page` tool + hybrid + local `ms-marco-MiniLM-L6-v2` rerank | observe | 500 | 61.6% (308/500) | [57.3%, 65.8%] | 259 542 ms (p50 236 745 ms, full observe filing) | $0.0139 | [receipt](./2026-12/longmemeval-s-n500-single-reader.json) |
 | AgentOS (`@framers/agentos`) | gpt-5-mini | full-cognitive | ingest | 24 | 58.3% | [37.5%, 79.2%] | 4915 ms | $0.0052 | — |
+| ContextStream | Claude Opus 5.5 | — | — | 500 | 96.8% (484/500) | — | — | — | [link](https://contextstream.io/benchmarks) |
 | agentmemory (JordanMcCann) | Claude Opus 4.6 | — | — | — | 96.2% | — | — | — | [link](https://github.com/JordanMcCann/agentmemory) |
 | Mastra Observational Memory | GPT-5-mini | — | — | — | 94.9% | — | — | — | [link](https://mastra.ai/research/observational-memory) |
+| Hindsight | Gemini 3.1 Pro (Gemini 2.5 Flash-Lite judge) | — | — | 500 | 94.6% | — | — | — | [link](https://benchmarks.hindsight.ai/benchmarks) |
 | agentmemory (rohitg00)[^agentmemory-rohitg00] | Claude Sonnet 5.5 | — | — | 500 | 92.6% (463/500) | — | — | — | [link](https://github.com/rohitg00/agentmemory/blob/03e50c6491c61261e3bdcb089bf32d4ab21e5e09/website/public/longmemeval-answers.json) |
+| Honcho | Claude Haiku 4.5 | — | — | — | 90.4% | — | — | — | [link](https://honcho.dev/evals/) |
 | EmergenceMem Internal (closed-source) | GPT-4o | — | — | — | 86.0% | — | 5,650 ms median | not published | [link](https://www.emergence.ai/blog/sota-on-longmemeval-with-rag) |
 | **EmergenceMem Simple Fast (open-source, measured in our harness)**[^emergence-simple-fast-pb] | GPT-4o (extract + answer, 2 calls per case) | sentence-transformers MiniLM-L6 turn-level top-K=42 | ingest | 500 | 80.6% | [77.0%, 84.0%] | 4,372 ms | $0.0581 | this run |
 | Supermemory | gemini-3-pro | — | — | — | 85.2% | — | — | — | [link](https://supermemory.ai/research/) |
