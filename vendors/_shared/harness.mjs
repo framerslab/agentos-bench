@@ -16,7 +16,7 @@ export const BENCHMARK_VERSION = '1.0.0';
 export const DEFAULT_READER_MODEL = 'gpt-6.3-astra';
 export const DEFAULT_EMBEDDER_MODEL = 'text-embedding-3-small';
 export const DEFAULT_JUDGE_MODEL = 'gpt-6.3-astra';
-export const READER_PROMPT_VERSION = 'v11';
+export const READER_PROMPT_VERSION = 'v12';
 export const RUBRIC_VERSION = '2026-11-15.1';
 export const DEFAULT_BOOTSTRAP_RESAMPLES = 10_000;
 export const DEFAULT_BOOTSTRAP_SEED = 42;
@@ -1028,7 +1028,7 @@ export function parseSessionDate(dateStr, fallbackDate = new Date('2023-01-01T00
  */
 export function buildV11ReaderPrompt({ questionDate, excerpts, noAbstention = false }) {
   const header = [
-    'You answer questions from retrieved conversation excerpts. An excerpt that starts with a date in square brackets (written as the conversation records it, for example [2023/05/21 (Sun) 22:54]) starts with its session date — that is the authoritative source for time ordering, intervals, and relative-time questions.',
+    'You answer questions from retrieved conversation excerpts. An excerpt that starts with a date in square brackets (written as the conversation records it, for example [<exact session date from excerpt>]) starts with its session date — that is the authoritative source for time ordering, intervals, and relative-time questions.',
     'If facts conflict across excerpts, prefer the excerpt with the most recent session date. Earlier contradicting details are superseded; do not list both.',
     'For time-interval questions, first write a short scratchpad on separate lines:',
     '  Scratch: relevant session date(s) = <the bracketed session date(s)>',

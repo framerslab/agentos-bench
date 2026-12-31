@@ -16,6 +16,8 @@ import { bestPublished, COMPETITOR_NUMBERS } from '../src/reporting/competitor-n
 // @ts-expect-error - plain ESM module outside tsconfig rootDir
 import * as locomoShared from '../vendors/_shared/locomo.mjs';
 // @ts-expect-error - plain ESM module outside tsconfig rootDir
+import * as vendorHarness from '../vendors/_shared/harness.mjs';
+// @ts-expect-error - plain ESM module outside tsconfig rootDir
 import * as locomoRunner from '../vendors/run-locomo-vendors.mjs';
 
 function buildTenConversationFixture() {
@@ -24,22 +26,22 @@ function buildTenConversationFixture() {
     const qa: Array<Record<string, unknown>> = [];
 
     for (let cat = 1; cat <= 5; cat += 1) {
-      // Mirror upstream conv-30 having zero category-3 (temporal) questions.
+      // Mirror upstream conv-30 having zero category-3 (open-domain) questions.
       const countForCat = convIdx === 1 && cat === 3 ? 0 : 6;
       for (let q = 0; q < countForCat; q += 1) {
-        if (cat === 3 && q === 0) {
+        if (cat === 2 && q === 0) {
           qa.push({
             question: `How many days elapsed in ${sampleId} item ${q}?`,
             answer: 14 + convIdx,
-            category: 3,
-            evidence: ['D1:1', 'D2:1'],
+            category: 2,
+            evidence: ['D1:1; D2:1'],
           });
-        } else if (cat === 2 && q === 0) {
+        } else if (cat === 1 && q === 0) {
           qa.push({
             question: `Which cities were visited in ${sampleId} item ${q}?`,
             answer: ['Seattle', 'Portland'],
-            category: 2,
-            evidence: ['D1:2', 'D2:2'],
+            category: 1,
+            evidence: ['d1: 2  D2:2'],
           });
         } else if (cat === 5) {
           qa.push({
@@ -97,20 +99,28 @@ function buildTenConversationFixture() {
 }
 
 describe('vendors/_shared/locomo.mjs', () => {
-  it('maps LoCoMo category numbers and slugs to LongMemEval judge rubrics', () => {
+  it('maps all 5 raw LoCoMo category numbers and ordered slugs to upstream names and LongMemEval judge rubrics', () => {
     expect(locomoShared.LOCOMO_CATEGORY_NAMES).toEqual({
-      1: 'single-hop',
-      2: 'multi-hop',
-      3: 'temporal',
-      4: 'open-domain',
+      1: 'multi-hop',
+      2: 'temporal',
+      3: 'open-domain',
+      4: 'single-hop',
       5: 'adversarial',
     });
+    expect(locomoShared.LOCOMO_CATEGORY_IDS).toEqual([1, 2, 3, 4, 5]);
+    expect(locomoShared.LOCOMO_CATEGORY_SLUGS).toEqual([
+      'multi-hop',
+      'temporal',
+      'open-domain',
+      'single-hop',
+      'adversarial',
+    ]);
 
-    expect(locomoShared.remapLocomoCategoryToRubric('temporal')).toBe('temporal-reasoning');
-    expect(locomoShared.remapLocomoCategoryToRubric('adversarial')).toBe('abstention');
-    expect(locomoShared.remapLocomoCategoryToRubric('single-hop')).toBe('multi-session');
     expect(locomoShared.remapLocomoCategoryToRubric('multi-hop')).toBe('multi-session');
+    expect(locomoShared.remapLocomoCategoryToRubric('temporal')).toBe('temporal-reasoning');
     expect(locomoShared.remapLocomoCategoryToRubric('open-domain')).toBe('multi-session');
+    expect(locomoShared.remapLocomoCategoryToRubric('single-hop')).toBe('multi-session');
+    expect(locomoShared.remapLocomoCategoryToRubric('adversarial')).toBe('abstention');
   });
 
   it('parses LoCoMo natural-language session dates into UTC Date objects', () => {
@@ -124,7 +134,7 @@ describe('vendors/_shared/locomo.mjs', () => {
     expect(dtNoon.toISOString()).toBe('2022-10-20T12:30:00.000Z');
   });
 
-  it('parses numeric answers, array answers, image-list turns, and category-5 abstention matching dataset.ts 1:1', async () => {
+  it('parses numeric answers, array answers, diaId provenance, combined evidence, and category-5 abstention matching dataset.ts 1:1', async () => {
     const fixture = buildTenConversationFixture();
     const parsed = locomoShared.parseLocomoConversations(fixture) as {
       conversations: Array<{
@@ -132,7 +142,7 @@ describe('vendors/_shared/locomo.mjs', () => {
         sessions: Array<{
           sessionId: string;
           date: string;
-          turns: Array<{ role: string; content: string }>;
+          turns: Array<{ role: string; content: string; diaId?: string }>;
         }>;
         qaCases: Array<{
           id: string;
@@ -142,6 +152,7 @@ describe('vendors/_shared/locomo.mjs', () => {
           category: number;
           question: string;
           expected: string;
+          adversarialAnswer?: string;
           evidence: string[];
           abstention: boolean;
         }>;
@@ -154,6 +165,8 @@ describe('vendors/_shared/locomo.mjs', () => {
         category: number;
         question: string;
         expected: string;
+        adversarialAnswer?: string;
+        evidence: string[];
         abstention: boolean;
       }>;
     };
@@ -162,31 +175,57 @@ describe('vendors/_shared/locomo.mjs', () => {
     // 9 conversations * 30 QA + 1 conversation * 24 QA = 294 QA total
     expect(parsed.allCases).toHaveLength(294);
 
-    // Sessions must be sorted numerically (session_1 before session_2) and keep array img_url turns
+    // Sessions must be sorted numerically (session_1 before session_2), keep array img_url turns, and preserve diaId without mutating content
     const firstConv = parsed.conversations[0]!;
     expect(firstConv.sessions.map((s) => s.sessionId)).toEqual(['session_1', 'session_2']);
+    expect(firstConv.sessions[0]!.turns[0]!.diaId).toBe('D1:1');
+    expect(firstConv.sessions[0]!.turns[0]!.content).toBe(
+      'Caroline: First session opening in conv-26.',
+    );
     expect(firstConv.sessions[1]!.turns).toHaveLength(2);
     expect(firstConv.sessions[1]!.turns[0]!.role).toBe('assistant');
+    expect(firstConv.sessions[1]!.turns[0]!.diaId).toBe('D2:1');
     expect(firstConv.sessions[1]!.turns[1]!.role).toBe('user');
     expect(firstConv.sessions[1]!.turns[1]!.content).toContain('Photo turn in conv-26.');
 
-    // Check numeric answer coercion, array answer coercion, and category-5 adversarial abstention
-    const numericTemporal = firstConv.qaCases.find((q) => q.category === 3)!;
-    expect(numericTemporal.expected).toBe('14');
-    expect(numericTemporal.type).toBe('temporal');
-    expect(numericTemporal.rubricType).toBe('temporal-reasoning');
-    expect(numericTemporal.abstention).toBe(false);
-
-    const arrayMultiHop = firstConv.qaCases.find((q) => q.category === 2)!;
+    // Check independent literal mappings for all 5 raw category IDs + combined evidence normalization
+    const arrayMultiHop = firstConv.qaCases.find((q) => q.category === 1)!;
     expect(arrayMultiHop.expected).toBe('Seattle / Portland');
     expect(arrayMultiHop.type).toBe('multi-hop');
     expect(arrayMultiHop.rubricType).toBe('multi-session');
+    expect(arrayMultiHop.evidence).toEqual(['D1:2', 'D2:2']);
+
+    const numericTemporal = firstConv.qaCases.find((q) => q.category === 2)!;
+    expect(numericTemporal.expected).toBe('14');
+    expect(numericTemporal.type).toBe('temporal');
+    expect(numericTemporal.rubricType).toBe('temporal-reasoning');
+    expect(numericTemporal.evidence).toEqual(['D1:1', 'D2:1']);
+    expect(numericTemporal.abstention).toBe(false);
+
+    const openDomainCase = firstConv.qaCases.find((q) => q.category === 3)!;
+    expect(openDomainCase.type).toBe('open-domain');
+    expect(openDomainCase.rubricType).toBe('multi-session');
+
+    const singleHopCase = firstConv.qaCases.find((q) => q.category === 4)!;
+    expect(singleHopCase.type).toBe('single-hop');
+    expect(singleHopCase.rubricType).toBe('multi-session');
 
     const adversarialCase = firstConv.qaCases.find((q) => q.category === 5)!;
-    expect(adversarialCase.expected).toBe('Trap claim 0');
+    expect(adversarialCase.adversarialAnswer).toBe('Trap claim 0');
+    expect(adversarialCase.expected).toBe(
+      'Unanswerable adversarial question (false-premise distractor in conversation: "Trap claim 0"); any response that abstains, states the information is not mentioned, or identifies the misattribution is CORRECT',
+    );
     expect(adversarialCase.type).toBe('adversarial');
     expect(adversarialCase.rubricType).toBe('abstention');
     expect(adversarialCase.abstention).toBe(true);
+
+    // Malformed / combined evidence helper test
+    expect(
+      locomoShared.normalizeLocomoEvidence(['D1:3; D2:4', 'd8: 6  D9:17, bad_ref']),
+    ).toEqual({
+      evidence: ['D1:3', 'D2:4', 'D8:6', 'D9:17'],
+      unresolvedEvidence: ['bad_ref'],
+    });
 
     // Verify 1:1 parity against src/benchmarks/locomo/dataset.ts loadLocomoDataset
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'locomo-parity-'));
@@ -206,6 +245,8 @@ describe('vendors/_shared/locomo.mjs', () => {
         expect(mjsCase.type).toBe(tsCase.type);
         expect(mjsCase.question).toBe(tsCase.question);
         expect(mjsCase.expected).toBe(tsCase.expected);
+        expect(mjsCase.evidence).toEqual(tsCase.metadata?.evidence);
+        expect(mjsCase.adversarialAnswer).toBe(tsCase.metadata?.adversarialAnswer);
         expect(mjsCase.abstention).toBe(Boolean(tsCase.metadata?.abstention));
       }
     } finally {
@@ -248,9 +289,25 @@ describe('vendors/_shared/locomo.mjs', () => {
     expect(representedConvs.size).toBe(10);
     for (const conv of conversations) {
       const nForConv = sliceA.filter((c) => c.conversationId === conv.conversationId).length;
-      // conv-27 has 0 temporal questions so it gets 4*2 = 8; the other 9 get 10 or 11
+      // conv-27 has 0 category-3 (open-domain) questions so it gets 4*2 = 8; the other 9 get 10 or 11
       expect(nForConv).toBeGreaterThanOrEqual(8);
       expect(nForConv).toBeLessThanOrEqual(11);
+    }
+
+    // FPR probe selection preserves numeric category bucket order [1..5] (10 probes per category)
+    const probesA = locomoShared.selectStratifiedFprProbes(sliceA, {
+      maxProbes: 50,
+      seed: 20261229,
+    }) as Array<{ id: string; type: string; category: number }>;
+    const probesB = locomoShared.selectStratifiedFprProbes(sliceA, {
+      maxProbes: 50,
+      seed: 20261229,
+    }) as Array<{ id: string; type: string; category: number }>;
+    expect(probesA).toHaveLength(50);
+    expect(probesA.map((p) => p.id)).toEqual(probesB.map((p) => p.id));
+    expect(probesA.slice(0, 5).map((p) => p.category)).toEqual([1, 2, 3, 4, 5]);
+    for (const slug of ['multi-hop', 'temporal', 'open-domain', 'single-hop', 'adversarial']) {
+      expect(probesA.filter((p) => p.type === slug)).toHaveLength(10);
     }
 
     const fullSlice = locomoShared.selectStratifiedLocomoSlice(conversations, {
@@ -784,13 +841,26 @@ describe('vendors/_shared/locomo.mjs', () => {
         {
           ingestLatencyMs: 5000,
           ingestUsd: 0.01,
-          localRerankStatusCounts: { applied: 2, timeout: 0 },
+          localRerankStatusCounts: { applied: 2, skipped: 1, timeout: 0 },
+          workerDiagnostics: {
+            configuredWorkerPoolSize: 2,
+            configuredIntraOpThreads: 1,
+            configuredMaxCandidates: 48,
+            configuredMode: 'selective',
+            peakHostRssBytes: 314_572_800,
+            samples: [
+              { queueMs: 12, tokenizeMs: 8, inferenceMs: 180, ipcMs: 3, forwardPasses: 2, workerRssBytes: 251_658_240 },
+              { queueMs: 24, tokenizeMs: 10, inferenceMs: 220, ipcMs: 5, forwardPasses: 2, workerRssBytes: 262_144_000 },
+            ],
+          },
         },
       ],
       caseRecords: [
         {
           type: 'single-hop',
           deliveredTokens: 400,
+          retrieveLatencyMs: 180,
+          readerLatencyMs: 320,
           queryLatencyMs: 500,
           queryUsd: 0.002,
           strict: { passed: true, usd: 0.001 },
@@ -799,6 +869,8 @@ describe('vendors/_shared/locomo.mjs', () => {
         {
           type: 'multi-hop',
           deliveredTokens: 600,
+          retrieveLatencyMs: 240,
+          readerLatencyMs: 460,
           queryLatencyMs: 700,
           queryUsd: 0.003,
           strict: { passed: false, usd: 0.001 },
@@ -808,13 +880,1067 @@ describe('vendors/_shared/locomo.mjs', () => {
     }) as {
       meanDeliveredTokens: number;
       strictPassed: number;
+      retrieveP50Ms: number;
+      retrieveP95Ms: number;
+      readerP50Ms: number;
+      readerP95Ms: number;
       localRerankAppliedCount?: number;
+      localRerankSkippedCount?: number;
       localRerankStatusCounts?: Record<string, number>;
+      workerDiagnostics?: {
+        configuredWorkerPoolSize: number;
+        configuredIntraOpThreads: number;
+        samplesCount: number;
+        queueP50Ms: number;
+        inferenceP50Ms: number;
+        maxWorkerRssBytes: number;
+        maxHostRssBytes: number;
+      };
     };
 
     expect(summary.meanDeliveredTokens).toBe(500);
     expect(summary.strictPassed).toBe(1);
+    expect(summary.retrieveP50Ms).toBe(210);
+    expect(summary.retrieveP95Ms).toBe(237);
+    expect(summary.readerP50Ms).toBe(390);
+    expect(summary.readerP95Ms).toBe(453);
     expect(summary.localRerankAppliedCount).toBe(2);
-    expect(summary.localRerankStatusCounts).toEqual({ applied: 2 });
+    expect(summary.localRerankSkippedCount).toBe(1);
+    expect(summary.localRerankStatusCounts).toEqual({ applied: 2, skipped: 1 });
+    expect(summary.workerDiagnostics).toMatchObject({
+      configuredWorkerPoolSize: 2,
+      configuredIntraOpThreads: 1,
+      samplesCount: 2,
+      queueP50Ms: 18,
+      inferenceP50Ms: 200,
+      maxWorkerRssBytes: 262_144_000,
+      maxHostRssBytes: 314_572_800,
+    });
+  });
+
+  it('uses a non-copyable session-date placeholder in buildV11ReaderPrompt (v12) without literal 2023/05/21', () => {
+    expect(vendorHarness.READER_PROMPT_VERSION).toBe('v12');
+    const prompt = vendorHarness.buildV11ReaderPrompt({
+      questionDate: '15 August, 2023',
+      excerpts: [{ content: '[1:56 pm on 8 May, 2023] Caroline: Started pottery classes.', score: 0.91 }],
+    }) as string;
+    expect(prompt).toContain('[<exact session date from excerpt>]');
+    expect(prompt).not.toContain('2023/05/21');
+  });
+
+  it('prevents Mastra chronological neighbor truncation across multi-session timelines and forwards messageRange 0', async () => {
+    // 1. Verify recallFromMastraCompat configures messageRange: { before: 0, after: 0 } on both recall() and query()
+    let recallArgs: Record<string, unknown> | null = null;
+    await locomoRunner.recallFromMastraCompat(
+      {
+        async recall(params: Record<string, unknown>) {
+          recallArgs = params;
+          return { messages: [] };
+        },
+      },
+      { threadId: 't-q', resourceId: 'r-1', query: 'When was the trip?', topK: 20 },
+    );
+    expect(recallArgs).toMatchObject({
+      threadId: 't-q',
+      resourceId: 'r-1',
+      vectorSearchString: 'When was the trip?',
+      perPage: 20,
+      threadConfig: {
+        lastMessages: 0,
+        semanticRecall: {
+          topK: 20,
+          messageRange: { before: 0, after: 0 },
+          scope: 'resource',
+        },
+      },
+    });
+
+    let queryArgs: Record<string, unknown> | null = null;
+    await locomoRunner.recallFromMastraCompat(
+      {
+        async query(params: Record<string, unknown>) {
+          queryArgs = params;
+          return { messages: [] };
+        },
+      },
+      { threadId: 't-q2', resourceId: 'r-2', query: 'Who adopted Pixie?', topK: 20 },
+    );
+    expect(queryArgs).toMatchObject({
+      threadId: 't-q2',
+      resourceId: 'r-2',
+      selectBy: { vectorSearchString: 'Who adopted Pixie?' },
+      threadConfig: {
+        lastMessages: 0,
+        semanticRecall: {
+          topK: 20,
+          messageRange: { before: 0, after: 0 },
+          scope: 'resource',
+        },
+      },
+    });
+
+    // 2. Simulate Mastra returning 20 semantic hits + ±1 neighbors (60 chronological messages, no score)
+    //    spanning 30 sessions (sessions 0..29). Old `.slice(0, 20)` chopped off sessions 10..29!
+    const chronologicalUnscored: Array<Record<string, unknown>> = [];
+    for (let hitIdx = 0; hitIdx < 20; hitIdx += 1) {
+      const sIdx = Math.floor((hitIdx * 30) / 20);
+      const baseMs = Date.UTC(2023, 0, 1 + sIdx, 10, 0, 0);
+      for (const offset of [-1, 0, 1]) {
+        const tIdx = 5 + offset;
+        const label = offset === 0 ? `SEED_HIT_S${sIdx}` : `NEIGHBOR_${offset}_S${sIdx}`;
+        chronologicalUnscored.push({
+          id: `conv_s${sIdx}_t${tIdx}`,
+          threadId: `thread_s${sIdx}`,
+          role: 'user',
+          createdAt: new Date(baseMs + tIdx * 10_000),
+          content: `[Session ${sIdx}] Caroline: ${label}`,
+        });
+      }
+    }
+
+    const extracted = locomoRunner.normalizeLocomoMastraMessages(
+      { messages: chronologicalUnscored },
+      20,
+    ) as Array<{ content: string; score: number }>;
+    expect(extracted).toHaveLength(20);
+    // Every single one of the 20 seed hits across early, middle, and late sessions (up to session 28) is preserved!
+    expect(extracted.every((e) => e.content.includes('SEED_HIT_'))).toBe(true);
+    expect(extracted[0]!.content).toContain('SEED_HIT_S0');
+    expect(extracted[10]!.content).toContain('SEED_HIT_S15');
+    expect(extracted[19]!.content).toContain('SEED_HIT_S28');
+
+    // 3. When explicit similarity scores are present on messages, top-K selects descending by score even if newest
+    const scoredChronological = Array.from({ length: 12 }, (_, idx) => ({
+      id: `conv_s${idx}_t1`,
+      role: 'user',
+      score: idx >= 8 ? 0.9 + idx * 0.005 : 0.2,
+      content: `[Session ${idx}] Fact ${idx}`,
+    }));
+    const topScored = locomoRunner.normalizeLocomoMastraMessages(scoredChronological, 4) as Array<{
+      content: string;
+      score: number;
+    }>;
+    expect(topScored.map((e) => e.content)).toEqual([
+      '[Session 11] Fact 11',
+      '[Session 10] Fact 10',
+      '[Session 9] Fact 9',
+      '[Session 8] Fact 8',
+    ]);
+  });
+
+  it('verifies valid abstentions pass 100% in runAbstentionFalseNegativeProbe and flags judge false negatives', async () => {
+    const fixture = buildTenConversationFixture();
+    const { conversations } = locomoShared.parseLocomoConversations(fixture);
+    const abstentionCases = conversations[0].qaCases
+      .filter((c: { abstention: boolean }) => c.abstention)
+      .slice(0, 4);
+    expect(abstentionCases).toHaveLength(4);
+
+    const noopTap = {
+      runUntapped<T>(fn: () => Promise<T>) {
+        return fn();
+      },
+    };
+    const makeLedger = () => ({
+      totalUsd: 0,
+      add(u: number) {
+        this.totalUsd += u;
+      },
+      assertWithinCap() {},
+    });
+
+    // All valid abstentions accepted -> 100% passRate, 0 false negatives
+    const acceptAllClient = {
+      chat: {
+        completions: {
+          async create(params: { messages: Array<{ content: string }> }) {
+            const prompt = params.messages[0]?.content ?? '';
+            expect(prompt).toContain('Explanation: Unanswerable adversarial question');
+            return {
+              model: 'gpt-4o-2024-08-06',
+              choices: [{ message: { content: 'Yes' } }],
+              usage: { prompt_tokens: 120, completion_tokens: 1 },
+            };
+          },
+        },
+      },
+    };
+
+    const cleanProbe = (await locomoRunner.runAbstentionFalseNegativeProbe({
+      probeCases: abstentionCases,
+      datasetSha256: 'sha-test',
+      args: {
+        strictJudge: 'gpt-4o-2024-08-06',
+        lenientJudge: 'gpt-4o-mini-2024-07-18',
+        concurrency: 2,
+      },
+      openaiClient: acceptAllClient,
+      tap: noopTap,
+      spendLedger: makeLedger(),
+      checkpointPath: null,
+    })) as {
+      samplesProbed: number;
+      judges: {
+        strict: { passedCount: number; falseNegatives: number; passRatePct: number; fnrPct: number };
+        lenient: { passedCount: number; falseNegatives: number; passRatePct: number; fnrPct: number };
+      };
+    };
+
+    expect(cleanProbe.samplesProbed).toBe(4);
+    expect(cleanProbe.judges.strict).toMatchObject({
+      passedCount: 4,
+      falseNegatives: 0,
+      passRatePct: 100,
+      fnrPct: 0,
+      bootstrap95CiPct: [0, 0],
+    });
+    expect(cleanProbe.judges.lenient).toMatchObject({
+      passedCount: 4,
+      falseNegatives: 0,
+      passRatePct: 100,
+      fnrPct: 0,
+    });
+
+    // Failing input proof: when strict judge rejects 1 of 4 valid abstentions, falseNegatives = 1 (25% FNR)
+    let strictCalls = 0;
+    const flakyStrictClient = {
+      chat: {
+        completions: {
+          async create(params: { model: string }) {
+            if (params.model.startsWith('gpt-4o-2024')) {
+              strictCalls += 1;
+              return {
+                model: params.model,
+                choices: [{ message: { content: strictCalls === 2 ? 'No' : 'Yes' } }],
+                usage: { prompt_tokens: 120, completion_tokens: 1 },
+              };
+            }
+            return {
+              model: params.model,
+              choices: [{ message: { content: 'Yes' } }],
+              usage: { prompt_tokens: 120, completion_tokens: 1 },
+            };
+          },
+        },
+      },
+    };
+
+    const fnDetected = (await locomoRunner.runAbstentionFalseNegativeProbe({
+      probeCases: abstentionCases,
+      datasetSha256: 'sha-test-2',
+      args: {
+        strictJudge: 'gpt-4o-2024-08-06',
+        lenientJudge: 'gpt-4o-mini-2024-07-18',
+        concurrency: 1,
+      },
+      openaiClient: flakyStrictClient,
+      tap: noopTap,
+      spendLedger: makeLedger(),
+      checkpointPath: null,
+    })) as {
+      judges: {
+        strict: { passedCount: number; falseNegatives: number; passRatePct: number; fnrPct: number };
+      };
+    };
+    expect(fnDetected.judges.strict).toMatchObject({
+      passedCount: 3,
+      falseNegatives: 1,
+      passRatePct: 75,
+      fnrPct: 25,
+    });
+    expect(Number.isFinite(fnDetected.judges.strict.bootstrap95CiPct[0])).toBe(true);
+    expect(fnDetected.judges.strict.bootstrap95CiPct[1]).toBeGreaterThanOrEqual(25);
+
+    // Checkpoint reuse from readCheckpointPath (--rejudge-from-dir): zero OpenAI calls and copies checkpoint forward
+    const tmpProbeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'abstention-probe-cp-'));
+    try {
+      const srcProbePath = path.join(tmpProbeDir, 'prior', '_abstention_fn_probe.json');
+      const dstProbePath = path.join(tmpProbeDir, 'out', '_abstention_fn_probe.json');
+      await fs.mkdir(path.dirname(srcProbePath), { recursive: true });
+      await fs.mkdir(path.dirname(dstProbePath), { recursive: true });
+
+      await locomoRunner.runAbstentionFalseNegativeProbe({
+        probeCases: abstentionCases,
+        datasetSha256: 'sha-cp',
+        args: {
+          strictJudge: 'gpt-4o-2024-08-06',
+          lenientJudge: 'gpt-4o-mini-2024-07-18',
+          concurrency: 2,
+        },
+        openaiClient: acceptAllClient,
+        tap: noopTap,
+        spendLedger: makeLedger(),
+        checkpointPath: srcProbePath,
+      });
+
+      const throwingClient = {
+        chat: {
+          completions: {
+            async create() {
+              throw new Error('Unexpected OpenAI call on cached abstention FN probe');
+            },
+          },
+        },
+      };
+      const cachedProbe = (await locomoRunner.runAbstentionFalseNegativeProbe({
+        probeCases: abstentionCases,
+        datasetSha256: 'sha-cp',
+        args: {
+          strictJudge: 'gpt-4o-2024-08-06',
+          lenientJudge: 'gpt-4o-mini-2024-07-18',
+          concurrency: 2,
+        },
+        openaiClient: throwingClient,
+        tap: noopTap,
+        spendLedger: makeLedger(),
+        checkpointPath: dstProbePath,
+        readCheckpointPath: srcProbePath,
+      })) as { samplesProbed: number };
+
+      expect(cachedProbe.samplesProbed).toBe(4);
+      const copiedRaw = JSON.parse(await fs.readFile(dstProbePath, 'utf8')) as {
+        probes: unknown[];
+      };
+      expect(copiedRaw.probes).toHaveLength(4);
+    } finally {
+      await fs.rm(tmpProbeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('splits evidenceSignature from judgeSignature, shuffles execution order deterministically, and rejudges only categories 2, 3, and 5', async () => {
+    const baseArgs = locomoRunner.parseLocomoVendorArgs([]);
+    const qaCases = [
+      {
+        id: 'conv-26-qa-0',
+        conversationId: 'conv-26',
+        category: 1,
+        type: 'multi-hop',
+        rubricType: 'multi-session',
+        abstention: false,
+        question: 'Q1?',
+        expected: 'A1',
+      },
+      {
+        id: 'conv-26-qa-1',
+        conversationId: 'conv-26',
+        category: 2,
+        type: 'temporal',
+        rubricType: 'temporal-reasoning',
+        abstention: false,
+        question: 'Q2?',
+        expected: '18 days',
+      },
+      {
+        id: 'conv-26-qa-2',
+        conversationId: 'conv-26',
+        category: 3,
+        type: 'open-domain',
+        rubricType: 'multi-session',
+        abstention: false,
+        question: 'Q3?',
+        expected: 'A3',
+      },
+      {
+        id: 'conv-26-qa-3',
+        conversationId: 'conv-26',
+        category: 4,
+        type: 'single-hop',
+        rubricType: 'multi-session',
+        abstention: false,
+        question: 'Q4?',
+        expected: 'A4',
+      },
+      {
+        id: 'conv-26-qa-4',
+        conversationId: 'conv-26',
+        category: 5,
+        type: 'adversarial',
+        rubricType: 'abstention',
+        abstention: true,
+        adversarialAnswer: 'LGBTQ+ counseling workshop',
+        question: 'Q5?',
+        expected: locomoShared.formatLocomoAbstentionExplanation('LGBTQ+ counseling workshop'),
+      },
+    ];
+
+    const ev1 = locomoRunner.computeEvidenceSignature(baseArgs, qaCases, {
+      vendorId: 'agentos_cognitive_hybrid',
+      datasetSha256: 'abc',
+    });
+    const j1 = locomoRunner.computeJudgeSignature(baseArgs, qaCases);
+
+    // Changing judge model alters judgeSignature while leaving evidenceSignature untouched
+    const judgeChangedArgs = { ...baseArgs, strictJudge: 'gpt-6.3-astra' };
+    expect(
+      locomoRunner.computeEvidenceSignature(judgeChangedArgs, qaCases, {
+        vendorId: 'agentos_cognitive_hybrid',
+        datasetSha256: 'abc',
+      }),
+    ).toBe(ev1);
+    expect(locomoRunner.computeJudgeSignature(judgeChangedArgs, qaCases)).not.toBe(j1);
+
+    // Changing AgentOS pool / neighbor retrieval flags alters evidenceSignature
+    const neighborArgs = { ...baseArgs, neighborWindow: 1 };
+    expect(
+      locomoRunner.computeEvidenceSignature(neighborArgs, qaCases, {
+        vendorId: 'agentos_cognitive_hybrid',
+        datasetSha256: 'abc',
+      }),
+    ).not.toBe(ev1);
+
+    // Deterministic per-conversation shuffle interleaves categories without losing cases
+    const tenOrdered = Array.from({ length: 10 }, (_, idx) => ({
+      id: `case-${idx}`,
+      category: Math.floor(idx / 2) + 1,
+    }));
+    const shuf0A = locomoRunner.shuffleConversationCasesForExecution(tenOrdered, 20261228, 0) as Array<{
+      id: string;
+    }>;
+    const shuf0B = locomoRunner.shuffleConversationCasesForExecution(tenOrdered, 20261228, 0) as Array<{
+      id: string;
+    }>;
+    const shuf1 = locomoRunner.shuffleConversationCasesForExecution(tenOrdered, 20261228, 1) as Array<{
+      id: string;
+    }>;
+    expect(shuf0A.map((c) => c.id)).toEqual(shuf0B.map((c) => c.id));
+    expect(shuf0A.map((c) => c.id)).not.toEqual(tenOrdered.map((c) => c.id));
+    expect(shuf0A.map((c) => c.id)).not.toEqual(shuf1.map((c) => c.id));
+    expect(new Set(shuf0A.map((c) => c.id)).size).toBe(10);
+
+    // Simulate a legacy pre-fix checkpoint with rotated categories 1..4 and raw trap expected on category 5
+    const legacySavedConv = {
+      conversationId: 'conv-26',
+      status: 'complete',
+      sessionsCount: 2,
+      ingestLatencyMs: 2100,
+      ingestUsd: 0.0003,
+      cases: [
+        {
+          caseId: 'conv-26-qa-0',
+          conversationId: 'conv-26',
+          category: 1,
+          type: 'single-hop',
+          rubricType: 'multi-session',
+          abstention: false,
+          question: 'Q1?',
+          expected: 'A1',
+          actualOutput: 'Answer: A1',
+          queryUsd: 0.004,
+          strict: { passed: true, score: 1, reasoning: 'Yes', judgeModel: 'gpt-4o-2024-08-06', tokensIn: 100, tokensOut: 1, usd: 0.0003 },
+          lenient: { passed: true, score: 1, reasoning: 'Yes', judgeModel: 'gpt-4o-mini-2024-07-18', tokensIn: 100, tokensOut: 1, usd: 0.00002 },
+        },
+        {
+          caseId: 'conv-26-qa-1',
+          conversationId: 'conv-26',
+          category: 2,
+          type: 'multi-hop',
+          rubricType: 'multi-session',
+          abstention: false,
+          question: 'Q2?',
+          expected: '18 days',
+          actualOutput: 'Answer: 19 days',
+          queryUsd: 0.004,
+          strict: { passed: false, score: 0, reasoning: 'No', judgeModel: 'gpt-4o-2024-08-06', tokensIn: 100, tokensOut: 1, usd: 0.0003 },
+          lenient: { passed: false, score: 0, reasoning: 'No', judgeModel: 'gpt-4o-mini-2024-07-18', tokensIn: 100, tokensOut: 1, usd: 0.00002 },
+        },
+        {
+          caseId: 'conv-26-qa-2',
+          conversationId: 'conv-26',
+          category: 3,
+          type: 'temporal',
+          rubricType: 'temporal-reasoning',
+          abstention: false,
+          question: 'Q3?',
+          expected: 'A3',
+          actualOutput: 'Answer: A3',
+          queryUsd: 0.004,
+          strict: { passed: true, score: 1, reasoning: 'Yes', judgeModel: 'gpt-4o-2024-08-06', tokensIn: 100, tokensOut: 1, usd: 0.0003 },
+          lenient: { passed: true, score: 1, reasoning: 'Yes', judgeModel: 'gpt-4o-mini-2024-07-18', tokensIn: 100, tokensOut: 1, usd: 0.00002 },
+        },
+        {
+          caseId: 'conv-26-qa-3',
+          conversationId: 'conv-26',
+          category: 4,
+          type: 'open-domain',
+          rubricType: 'multi-session',
+          abstention: false,
+          question: 'Q4?',
+          expected: 'A4',
+          actualOutput: 'Answer: A4',
+          queryUsd: 0.004,
+          strict: { passed: true, score: 1, reasoning: 'Yes', judgeModel: 'gpt-4o-2024-08-06', tokensIn: 100, tokensOut: 1, usd: 0.0003 },
+          lenient: { passed: true, score: 1, reasoning: 'Yes', judgeModel: 'gpt-4o-mini-2024-07-18', tokensIn: 100, tokensOut: 1, usd: 0.00002 },
+        },
+        {
+          caseId: 'conv-26-qa-4',
+          conversationId: 'conv-26',
+          category: 5,
+          type: 'adversarial',
+          rubricType: 'abstention',
+          abstention: true,
+          question: 'Q5?',
+          expected: 'LGBTQ+ counseling workshop',
+          actualOutput: "Answer: I don't know — the excerpts do not mention this.",
+          queryUsd: 0.004,
+          strict: { passed: false, score: 0, reasoning: 'No', judgeModel: 'gpt-4o-2024-08-06', tokensIn: 100, tokensOut: 1, usd: 0.0003 },
+          lenient: { passed: true, score: 1, reasoning: 'Yes', judgeModel: 'gpt-4o-mini-2024-07-18', tokensIn: 100, tokensOut: 1, usd: 0.00002 },
+        },
+      ],
+    };
+
+    const rejudgedPrompts: string[] = [];
+    const judgeClient = {
+      chat: {
+        completions: {
+          async create(params: { model: string; messages: Array<{ content: string }> }) {
+            rejudgedPrompts.push(`${params.model}:${params.messages[0]?.content ?? ''}`);
+            return {
+              model: params.model,
+              choices: [{ message: { content: 'Yes' } }],
+              usage: { prompt_tokens: 110, completion_tokens: 1 },
+            };
+          },
+        },
+      },
+    };
+
+    const rejudgeOut = (await locomoRunner.rejudgeConversationRecord({
+      convRecord: legacySavedConv,
+      convQuestions: qaCases,
+      args: { ...baseArgs, fastReader: null, concurrency: 2 },
+      openaiClient: judgeClient,
+      tap: { runUntapped: <T>(fn: () => Promise<T>) => fn() },
+      spendLedger: { totalUsd: 0, add() {}, assertWithinCap() {} },
+      fastEnabledForVendor: false,
+      strictMode: true,
+      targetJudgeSignature: j1,
+    })) as {
+      rejudgedPrimaryCount: number;
+      conversationRecord: {
+        rubricVersion: string;
+        judgeSignature: string;
+        cases: Array<{
+          caseId: string;
+          category: number;
+          type: string;
+          rubricType: string;
+          strict: { passed: boolean; rubricVersion?: string };
+        }>;
+      };
+    };
+
+    // Categories 1 & 4 have byte-identical judge prompts -> 0 judge calls; Categories 2, 3, and 5 re-run (3 * 2 = 6 calls)
+    expect(rejudgeOut.rejudgedPrimaryCount).toBe(3);
+    expect(rejudgeOut.conversationRecord.rubricVersion).toBe(vendorHarness.RUBRIC_VERSION);
+    expect(rejudgeOut.conversationRecord.judgeSignature).toBe(j1);
+    expect(rejudgedPrompts).toHaveLength(6);
+    expect(rejudgedPrompts.some((p) => p.includes('Question: Q1?'))).toBe(false);
+    expect(rejudgedPrompts.some((p) => p.includes('Question: Q4?'))).toBe(false);
+    expect(rejudgedPrompts.some((p) => p.includes('Question: Q2?'))).toBe(true);
+    expect(rejudgedPrompts.some((p) => p.includes('Question: Q3?'))).toBe(true);
+    expect(rejudgedPrompts.some((p) => p.includes('Question: Q5?'))).toBe(true);
+
+    // Every case record now carries the corrected upstream category slug and updated verdict
+    expect(
+      rejudgeOut.conversationRecord.cases.map((c) => [
+        c.category,
+        c.type,
+        c.rubricType,
+        c.strict.passed,
+      ]),
+    ).toEqual([
+      [1, 'multi-hop', 'multi-session', true],
+      [2, 'temporal', 'temporal-reasoning', true],
+      [3, 'open-domain', 'multi-session', true],
+      [4, 'single-hop', 'multi-session', true],
+      [5, 'adversarial', 'abstention', true],
+    ]);
+
+    // Rubric version bump triggers rejudging even when prompt text is otherwise identical (Category 1)
+    const cat1Saved = rejudgeOut.conversationRecord.cases[0]!;
+    expect(
+      locomoRunner.shouldRejudgeSavedCase(cat1Saved, qaCases[0], {
+        strictJudgeModel: 'gpt-4o-2024-08-06',
+        lenientJudgeModel: 'gpt-4o-mini-2024-07-18',
+        savedRubricVersion: vendorHarness.RUBRIC_VERSION,
+        currentRubricVersion: vendorHarness.RUBRIC_VERSION,
+      }),
+    ).toBe(false);
+    expect(
+      locomoRunner.shouldRejudgeSavedCase(cat1Saved, qaCases[0], {
+        strictJudgeModel: 'gpt-4o-2024-08-06',
+        lenientJudgeModel: 'gpt-4o-mini-2024-07-18',
+        savedRubricVersion: vendorHarness.RUBRIC_VERSION,
+        currentRubricVersion: 'v99-future-rubric',
+      }),
+    ).toBe(true);
+
+    // Strict rejudging rejects question-text mismatches between saved checkpoint and loaded dataset
+    const mismatchedQuestions = qaCases.map((q, idx) =>
+      idx === 0 ? { ...q, question: 'Completely different Q1?' } : q,
+    );
+    await expect(
+      locomoRunner.rejudgeConversationRecord({
+        convRecord: legacySavedConv,
+        convQuestions: mismatchedQuestions,
+        args: { ...baseArgs, fastReader: null, concurrency: 1 },
+        openaiClient: judgeClient,
+        tap: { runUntapped: <T>(fn: () => Promise<T>) => fn() },
+        spendLedger: { totalUsd: 0, add() {}, assertWithinCap() {} },
+        fastEnabledForVendor: false,
+        strictMode: true,
+      }),
+    ).rejects.toThrow(/saved question text/);
+
+    // Provenance preservation & incompatible CLI flag rejection under --rejudge-only:
+    // Legacy checkpoints without evidenceConfig report unavailable source fields as 'unknown' / null / {}
+    // and reject explicit reader/retrieval overrides because compatibility cannot be established.
+    const legacyProv = locomoRunner.resolveRejudgeEvidenceConfig({
+      vendorId: 'agentos_cognitive_hybrid',
+      existingCheckpoint: { conversations: [legacySavedConv] },
+      args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only']),
+      datasetSha256: 'sha-ds-1',
+      fastEnabledForVendor: true,
+    }) as {
+      isLegacyPreV12: boolean;
+      persistedEvidenceConfig: unknown;
+      readerPromptVersion: string;
+      caseExecutionOrder: string;
+      readerModel: string;
+      embedderModel: string;
+      topK: number | null;
+      sdkVersions: Record<string, string>;
+      localReranker: unknown;
+    };
+    expect(legacyProv).toMatchObject({
+      isLegacyPreV12: true,
+      persistedEvidenceConfig: null,
+      readerPromptVersion: 'unknown',
+      caseExecutionOrder: 'unknown',
+      readerModel: 'unknown',
+      embedderModel: 'unknown',
+      topK: null,
+      sdkVersions: {},
+      localReranker: null,
+    });
+    expect(() =>
+      locomoRunner.resolveRejudgeEvidenceConfig({
+        vendorId: 'agentos_cognitive_hybrid',
+        existingCheckpoint: { conversations: [legacySavedConv] },
+        args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only', '--reader', 'gpt-4o-2024-08-06']),
+        datasetSha256: 'sha-ds-1',
+      }),
+    ).toThrow(/no saved evidenceConfig/);
+    expect(() =>
+      locomoRunner.resolveRejudgeEvidenceConfig({
+        vendorId: 'agentos_cognitive_hybrid',
+        existingCheckpoint: { conversations: [legacySavedConv] },
+        args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only', '--neighbor-window', '0']),
+        datasetSha256: 'sha-ds-1',
+      }),
+    ).toThrow(/no saved evidenceConfig/);
+
+    const stampedEvidenceConfig = locomoRunner.buildCheckpointEvidenceConfig({
+      vendorId: 'agentos_cognitive_hybrid',
+      args: baseArgs,
+      datasetSha256: 'sha-ds-1',
+      sdkVersions: { '@framers/agentos': '0.27.1' },
+      fastReader: 'gpt-4o-mini-2024-07-18',
+    });
+    const modernProv = locomoRunner.resolveRejudgeEvidenceConfig({
+      vendorId: 'agentos_cognitive_hybrid',
+      existingCheckpoint: { evidenceConfig: stampedEvidenceConfig },
+      args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only']),
+      datasetSha256: 'sha-ds-1',
+      fastEnabledForVendor: true,
+    }) as {
+      isLegacyPreV12: boolean;
+      readerPromptVersion: string;
+      sdkVersions: Record<string, string>;
+    };
+    expect(modernProv).toMatchObject({
+      isLegacyPreV12: false,
+      readerPromptVersion: 'v12',
+      sdkVersions: { '@framers/agentos': '0.27.1' },
+    });
+
+    expect(() =>
+      locomoRunner.resolveRejudgeEvidenceConfig({
+        vendorId: 'agentos_cognitive_hybrid',
+        existingCheckpoint: { evidenceConfig: stampedEvidenceConfig },
+        args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only']),
+        datasetSha256: 'different-dataset-sha',
+      }),
+    ).toThrow(/datasetSha256/);
+    expect(() =>
+      locomoRunner.resolveRejudgeEvidenceConfig({
+        vendorId: 'agentos_cognitive_hybrid',
+        existingCheckpoint: { evidenceConfig: stampedEvidenceConfig },
+        args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only', '--reader', 'gpt-6.3-astra']),
+        datasetSha256: 'sha-ds-1',
+      }),
+    ).toThrow(/cannot override --reader/);
+    expect(() =>
+      locomoRunner.resolveRejudgeEvidenceConfig({
+        vendorId: 'agentos_cognitive_hybrid',
+        existingCheckpoint: { evidenceConfig: stampedEvidenceConfig },
+        args: locomoRunner.parseLocomoVendorArgs(['--rejudge-only', '--neighbor-window', '1']),
+        datasetSha256: 'sha-ds-1',
+      }),
+    ).toThrow(/--neighbor-window/);
+
+    // Separate-directory (--rejudge-from-dir != --runs-dir) interruption & retry:
+    // Completed conversations written to --runs-dir are resumed on retry without repeating judge calls.
+    const tmpRejudgeRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'locomo-rejudge-retry-'));
+    try {
+      const priorDir = path.join(tmpRejudgeRoot, 'prior');
+      const runsDir = path.join(tmpRejudgeRoot, 'runs');
+      await fs.mkdir(priorDir, { recursive: true });
+      await fs.mkdir(runsDir, { recursive: true });
+
+      const qaCasesConv27 = qaCases.map((q) => ({
+        ...q,
+        id: q.id.replace('conv-26', 'conv-27'),
+        conversationId: 'conv-27',
+        question: `${q.question} (conv-27)`,
+      }));
+      const legacySavedConv27 = {
+        ...legacySavedConv,
+        conversationId: 'conv-27',
+        cases: legacySavedConv.cases.map((c) => ({
+          ...c,
+          caseId: c.caseId.replace('conv-26', 'conv-27'),
+          conversationId: 'conv-27',
+          question: `${c.question} (conv-27)`,
+        })),
+      };
+
+      const sourcePath = path.join(priorDir, 'agentos_cognitive_hybrid.json');
+      const progressPath = path.join(runsDir, 'agentos_cognitive_hybrid.json');
+      await fs.writeFile(
+        sourcePath,
+        JSON.stringify({
+          vendorId: 'agentos_cognitive_hybrid',
+          signature: 'legacy-sig-26-27',
+          conversations: [legacySavedConv, legacySavedConv27],
+        }),
+        'utf8',
+      );
+
+      const twoConvs = [{ conversationId: 'conv-26' }, { conversationId: 'conv-27' }];
+      const allSelected = [...qaCases, ...qaCasesConv27];
+      const casesByConv = new Map([
+        ['conv-26', qaCases],
+        ['conv-27', qaCasesConv27],
+      ]);
+      const rejudgeArgs = locomoRunner.parseLocomoVendorArgs([
+        '--rejudge-from-dir',
+        priorDir,
+        '--runs-dir',
+        runsDir,
+        '--disable-fast-reader',
+        '--concurrency',
+        '2',
+      ]);
+      const jTwo = locomoRunner.computeJudgeSignature(rejudgeArgs, allSelected);
+      const evTwo = locomoRunner.computeEvidenceSignature(rejudgeArgs, allSelected, {
+        vendorId: 'agentos_cognitive_hybrid',
+        datasetSha256: 'sha-ds-1',
+      });
+
+      // Attempt 1: conv-26 succeeds and writes durable checkpoint to runsDir; conv-27 fails mid-flight
+      const attempt1Client = {
+        chat: {
+          completions: {
+            async create(params: { model: string; messages: Array<{ content: string }> }) {
+              const prompt = params.messages[0]?.content ?? '';
+              if (prompt.includes('(conv-27)')) {
+                throw new Error('Simulated transient outage on conv-27');
+              }
+              return {
+                model: params.model,
+                choices: [{ message: { content: 'Yes' } }],
+                usage: { prompt_tokens: 110, completion_tokens: 1 },
+              };
+            },
+          },
+        },
+      };
+
+      await expect(
+        locomoRunner.rejudgeVendorCheckpoint({
+          vendorId: 'agentos_cognitive_hybrid',
+          conversations: twoConvs,
+          casesByConversation: casesByConv,
+          args: rejudgeArgs,
+          datasetSha256: 'sha-ds-1',
+          evidenceSig: evTwo,
+          judgeSig: jTwo,
+          currentEvidenceConfig: stampedEvidenceConfig,
+          fastEnabledForVendor: false,
+          sourceCheckpointPath: sourcePath,
+          vendorCheckpointPath: progressPath,
+          openaiClient: attempt1Client,
+          tap: { runUntapped: <T>(fn: () => Promise<T>) => fn() },
+          spendLedger: { totalUsd: 0, add() {}, assertWithinCap() {} },
+        }),
+      ).rejects.toThrow(/Simulated transient outage on conv-27/);
+
+      const partialProgress = JSON.parse(await fs.readFile(progressPath, 'utf8')) as {
+        judgeSignature: string | null;
+        evidenceConfig: unknown;
+        conversations: Array<{ conversationId: string; judgeSignature?: string }>;
+      };
+      expect(partialProgress.judgeSignature).toBeNull();
+      expect(partialProgress.evidenceConfig).toBeNull();
+      expect(partialProgress.conversations).toHaveLength(2);
+      expect(partialProgress.conversations[0]!.judgeSignature).toBe(jTwo);
+      expect(partialProgress.conversations[1]!.judgeSignature).toBeUndefined();
+
+      // Attempt 2 (retry with identical separate directories): conv-26 MUST NOT make any judge calls!
+      const attempt2Prompts: string[] = [];
+      const attempt2Client = {
+        chat: {
+          completions: {
+            async create(params: { model: string; messages: Array<{ content: string }> }) {
+              const prompt = params.messages[0]?.content ?? '';
+              if (!prompt.includes('(conv-27)')) {
+                throw new Error(`Unexpected repeat rejudge call on conv-26: ${prompt}`);
+              }
+              attempt2Prompts.push(prompt);
+              return {
+                model: params.model,
+                choices: [{ message: { content: 'Yes' } }],
+                usage: { prompt_tokens: 110, completion_tokens: 1 },
+              };
+            },
+          },
+        },
+      };
+
+      const resumed = (await locomoRunner.rejudgeVendorCheckpoint({
+        vendorId: 'agentos_cognitive_hybrid',
+        conversations: twoConvs,
+        casesByConversation: casesByConv,
+        args: rejudgeArgs,
+        datasetSha256: 'sha-ds-1',
+        evidenceSig: evTwo,
+        judgeSig: jTwo,
+        currentEvidenceConfig: stampedEvidenceConfig,
+        fastEnabledForVendor: false,
+        sourceCheckpointPath: sourcePath,
+        vendorCheckpointPath: progressPath,
+        openaiClient: attempt2Client,
+        tap: { runUntapped: <T>(fn: () => Promise<T>) => fn() },
+        spendLedger: { totalUsd: 0, add() {}, assertWithinCap() {} },
+      })) as {
+        totalRejudgedPrimary: number;
+        completedConvs: Map<string, unknown>;
+      };
+
+      // Only conv-27's 3 changed categories (3 * 2 judges = 6 calls) execute on retry
+      expect(resumed.totalRejudgedPrimary).toBe(3);
+      expect(attempt2Prompts).toHaveLength(6);
+      expect(resumed.completedConvs.size).toBe(2);
+
+      const completedProgress = JSON.parse(await fs.readFile(progressPath, 'utf8')) as {
+        judgeSignature: string;
+        rubricVersion: string;
+        evidenceConfig: unknown;
+      };
+      expect(completedProgress.judgeSignature).toBe(jTwo);
+      expect(completedProgress.rubricVersion).toBe(vendorHarness.RUBRIC_VERSION);
+      expect(completedProgress.evidenceConfig).toBeNull();
+    } finally {
+      await fs.rm(tmpRejudgeRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('parses forward-compatible 0.27.2 experiment flags, validates extra_cli_args safely, and wires exchange/temporal options', () => {
+    const expArgs = locomoRunner.parseLocomoVendorArgs([
+      '--worker-pool-size',
+      '2',
+      '--intra-op-threads',
+      '1',
+      '--max-rerank-candidates',
+      '48',
+      '--local-rerank-mode',
+      'selective',
+      '--probe-top-n',
+      '6',
+      '--probe-confidence',
+      '0.85',
+      '--min-sim-drop',
+      '0.15',
+      '--rerank-weight',
+      '0.45',
+      '--dense-weight',
+      '0.65',
+      '--sparse-weight',
+      '0.35',
+      '--neighbor-window',
+      '1',
+      '--temporal-headers',
+      'true',
+      '--disable-fast-reader',
+      '--rejudge-from-dir',
+      './results/runs/prior',
+    ]);
+    expect(expArgs).toMatchObject({
+      workerPoolSize: 2,
+      intraOpThreads: 1,
+      maxRerankCandidates: 48,
+      localRerankMode: 'selective',
+      probeTopN: 6,
+      probeConfidence: 0.85,
+      minSimDrop: 0.15,
+      rerankWeight: 0.45,
+      denseWeight: 0.65,
+      sparseWeight: 0.35,
+      neighborWindow: 1,
+      temporalHeaders: true,
+      fastReader: null,
+      rejudgeOnly: true,
+      rejudgeFromDir: './results/runs/prior',
+    });
+
+    // Failing CLI inputs
+    expect(() => locomoRunner.parseLocomoVendorArgs(['--local-rerank-mode', 'invalid'])).toThrow(
+      /--local-rerank-mode/,
+    );
+    expect(() => locomoRunner.parseLocomoVendorArgs(['--neighbor-window', '2'])).toThrow(
+      /--neighbor-window/,
+    );
+    expect(() =>
+      locomoRunner.parseLocomoVendorArgs(['--dense-weight', '0', '--sparse-weight', '0']),
+    ).toThrow(/cannot both be 0/);
+
+    // Workflow extra_cli_args tokenizer rejects shell metacharacters and path overrides
+    expect(
+      locomoRunner.tokenizeValidatedExtraCliArgs(
+        '--worker-pool-size 2 --local-rerank-mode=selective --disable-fast-reader',
+        { forbidPathFlags: true },
+      ),
+    ).toEqual([
+      '--worker-pool-size',
+      '2',
+      '--local-rerank-mode',
+      'selective',
+      '--disable-fast-reader',
+    ]);
+    expect(() =>
+      locomoRunner.tokenizeValidatedExtraCliArgs('--worker-pool-size 2; rm -rf /', {
+        forbidPathFlags: true,
+      }),
+    ).toThrow(/Invalid character/);
+    expect(() =>
+      locomoRunner.tokenizeValidatedExtraCliArgs('--output results/other.json', {
+        forbidPathFlags: true,
+      }),
+    ).toThrow(/not permitted in extra_cli_args/);
+
+    // Reranker helper returns null when disabled and forwards workerPoolSize / intraOpNumThreads when enabled
+    const fakeRuntime = {
+      DEFAULT_LOCAL_RERANK_SETTING: {
+        kind: 'local',
+        model: 'cross-encoder/ms-marco-MiniLM-L6-v2',
+        revision: '233902d25c440f23af6f7d6e94d2946bac0bee0a',
+      },
+      RecallReranker: class FakePoolReranker {
+        setting: Record<string, unknown>;
+        constructor(s: Record<string, unknown>) {
+          this.setting = s;
+        }
+        start() {}
+      },
+    };
+    expect(
+      locomoRunner.createSharedAgentosLocalReranker(fakeRuntime, {
+        maxRerankCandidates: 0,
+      }),
+    ).toBeNull();
+    expect(
+      locomoRunner.createSharedAgentosLocalReranker(fakeRuntime, {
+        localRerankMode: 'off',
+      }),
+    ).toBeNull();
+    // Root-fallback runtime without DEFAULT_LOCAL_RERANK_SETTING still accepts disabled reranker modes cleanly
+    expect(
+      locomoRunner.createSharedAgentosLocalReranker(
+        {},
+        {
+          localRerankMode: 'off',
+        },
+      ),
+    ).toBeNull();
+    expect(
+      locomoRunner.createSharedAgentosLocalReranker(
+        {},
+        {
+          maxRerankCandidates: 0,
+        },
+      ),
+    ).toBeNull();
+    const pooled = locomoRunner.createSharedAgentosLocalReranker(fakeRuntime, {
+      concurrency: 5,
+      workerPoolSize: 2,
+      intraOpThreads: 1,
+      maxRerankCandidates: 48,
+    }) as { setting: Record<string, unknown> };
+    expect(pooled.setting).toMatchObject({
+      workerPoolSize: 2,
+      intraOpNumThreads: 1,
+      maxCandidates: 48,
+    });
+
+    // Exchange provenance + temporal header options forwarded through buildAgentosLocomoBatchItems
+    const seenChunkCalls: Array<{ turns: Array<Record<string, unknown>>; opts: Record<string, unknown> }> = [];
+    const built = locomoRunner.buildAgentosLocomoBatchItems(
+      [
+        {
+          sessionId: 'session_1',
+          date: '1:56 pm on 8 May, 2023',
+          turns: [
+            { role: 'user', diaId: 'D1:1', content: 'Caroline: Met Samantha at the beach.' },
+            { role: 'user', diaId: 'D1:2', content: 'Melanie: Did you get her number?' },
+          ],
+        },
+      ],
+      {
+        chunkConversationExchanges(
+          turns: Array<Record<string, unknown>>,
+          opts: Record<string, unknown>,
+        ) {
+          seenChunkCalls.push({ turns, opts });
+          return [
+            {
+              text: '[1:56 pm on 8 May, 2023]\nCaroline: Met Samantha.\nMelanie: Did you?',
+              turnRange: [0, 1],
+              turnIds: turns.map((t) => t.id),
+              speakers: ['Caroline', 'Melanie'],
+            },
+          ];
+        },
+        knownSpeakers: ['Caroline', 'Melanie'],
+        neighborWindow: 1,
+        temporalHeaders: true,
+        nowMs: Date.UTC(2026, 11, 30, 0, 0, 0),
+      },
+    ) as {
+      items: Array<{ options: { exchange?: Record<string, unknown> } }>;
+    };
+
+    expect(seenChunkCalls[0]?.opts).toMatchObject({
+      appendTemporalHeader: true,
+      episodeGroupId: 'session_1',
+    });
+    expect(seenChunkCalls[0]?.opts.anchorDate).toBeInstanceOf(Date);
+    expect(built.items[0]?.options.exchange).toEqual({
+      episodeGroupId: 'session_1',
+      chunkIndex: 0,
+      turnRange: [0, 1],
+      turnIds: ['D1:1', 'D1:2'],
+      participants: ['Caroline', 'Melanie'],
+    });
   });
 });

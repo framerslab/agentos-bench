@@ -22,8 +22,10 @@
  *         `[YYYY-MM-DD]`, a form no excerpt used
  *   v11 — removes all dataset-derived example phrases and preference-rubric coaching so the reader prompt stays
  *         strictly dataset-agnostic and uncontaminated across LongMemEval, LOCOMO, and BEAM
+ *   v12 — replaces the concrete `[2023/05/21 (Sun) 22:54]` example timestamp with the non-copyable
+ *         `[<exact session date from excerpt>]` placeholder so readers never echo the prompt's example date
  */
-export const READER_PROMPT_VERSION = 'v11';
+export const READER_PROMPT_VERSION = 'v12';
 
 /** The cache-key part of a full-cognitive run without a driver. */
 export const READER_PROMPT_CACHE_TAG = `reader-prompt:${READER_PROMPT_VERSION}`;

@@ -13,8 +13,8 @@
  *   3. Recall top-K (base-memory) or dump full haystack (none).
  *   4. Invoke reader, return answer.
  *   5. Judge via the existing LongMemEval rubric — categories map
- *      cleanly (single-hop, multi-hop, temporal, open-domain,
- *      adversarial → abstention).
+ *      cleanly (1: multi-hop, 2: temporal -> temporal-reasoning,
+ *      3: open-domain, 4: single-hop, 5: adversarial -> abstention).
  *
  * Re-using LongMemEval's judge keeps scoring comparable across both
  * benchmarks; the rubric semantics (contains correct answer / off-by-one
@@ -129,7 +129,7 @@ export interface LocomoAdapterOptions {
  */
 export class Locomo implements IBenchmark {
   readonly id = 'locomo';
-  readonly version = '1.0.0';
+  readonly version = '1.1.0';
   readonly family = 'external' as const;
   readonly passThreshold = 0.5;
 
@@ -258,12 +258,13 @@ export class Locomo implements IBenchmark {
   /** Adversarial (category 5) cases go through the abstention rubric; the others through LongMemEval's by type. */
   judgeInputFor(c: BenchCase): JudgeRubricInput {
     return {
-      caseType: remapCategoryToRubric(c.type),
+      caseType: remapLocomoCategoryToRubric(c.type),
       hints: { abstention: Boolean(c.metadata?.abstention) },
     };
   }
 
   async scoreCase(c: BenchCase, run: CaseRun, ctx: BenchContext): Promise<CaseResult> {
+    const judgeInput = this.judgeInputFor(c);
     const judgment = await ctx.cache.memoize(
       'judge',
       () =>
@@ -273,11 +274,13 @@ export class Locomo implements IBenchmark {
           question: c.question,
           actual: run.actualOutput,
           expected: c.expected,
-          ...this.judgeInputFor(c),
+          ...judgeInput,
         }),
       this.id,
       this.version,
       c.id,
+      judgeInput.caseType,
+      c.expected,
       ctx.config.reader,
       ctx.config.memoryMode,
       ctx.config.replayMode,
@@ -360,15 +363,15 @@ export class Locomo implements IBenchmark {
  * composer understands the LongMemEval names; routing through this
  * mapping keeps the rubric library single-sourced.
  */
-function remapCategoryToRubric(locomoType: string): string {
+export function remapLocomoCategoryToRubric(locomoType: string): string {
   switch (locomoType) {
     case 'temporal':
       return 'temporal-reasoning';
     case 'adversarial':
       return 'abstention';
-    case 'single-hop':
     case 'multi-hop':
     case 'open-domain':
+    case 'single-hop':
     default:
       return 'multi-session';
   }

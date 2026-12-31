@@ -26,17 +26,84 @@ import { z } from 'zod';
 import type { BenchCase, Session, Turn } from '../../core/IBenchmark.js';
 
 /**
- * LOCOMO question categories (see paper table 2). Integers in the
- * dataset; we surface them as strings in `BenchCase.type` for the
- * per-type accuracy breakdown.
+ * LOCOMO question categories matching upstream `snap-research/locomo`
+ * (`task_eval/evaluation.py`, `gpt_utils.py`, and `evaluation_stats.py`):
+ *   1 = multi-hop, 2 = temporal, 3 = open-domain, 4 = single-hop, 5 = adversarial.
+ * Integers in the dataset; we surface them as strings in `BenchCase.type`
+ * for per-type accuracy breakdown and rubric routing.
  */
-export const LOCOMO_CATEGORY_NAMES: Record<number, string> = {
-  1: 'single-hop',
-  2: 'multi-hop',
-  3: 'temporal',
-  4: 'open-domain',
+export const LOCOMO_CATEGORY_NAMES: Record<number, string> = Object.freeze({
+  1: 'multi-hop',
+  2: 'temporal',
+  3: 'open-domain',
+  4: 'single-hop',
   5: 'adversarial',
-};
+});
+
+const VALID_LOCOMO_DIA_ID_RE = /^[dD]\d+:\d+$/;
+
+/**
+ * Normalize raw `qa.evidence` entries (including combined strings such as
+ * `"D1:3; D2:4"`, `"D1: 3, D2:4"`, or whitespace-joined dialogue IDs) into
+ * canonical uppercase `D<session>:<turn>` IDs plus any unresolved tokens.
+ */
+export function normalizeLocomoEvidence(rawEvidence: readonly unknown[] | undefined): {
+  evidence: string[];
+  unresolvedEvidence: string[];
+} {
+  const evidence: string[] = [];
+  const unresolvedEvidence: string[] = [];
+  const seenValid = new Set<string>();
+  const seenUnresolved = new Set<string>();
+
+  if (!Array.isArray(rawEvidence)) {
+    return { evidence, unresolvedEvidence };
+  }
+
+  for (const item of rawEvidence) {
+    const rawStr = String(item ?? '').trim();
+    if (!rawStr) continue;
+    const collapsed = rawStr.replace(
+      /\b([dD]\d+)\s*:\s*(\d+)\b/g,
+      (_m, prefix: string, turn: string) => `${prefix.toUpperCase()}:${turn}`,
+    );
+    for (const part of collapsed.split(/[\s;,]+/)) {
+      const token = part.trim();
+      if (!token) continue;
+      if (VALID_LOCOMO_DIA_ID_RE.test(token)) {
+        const canonical = token.toUpperCase();
+        if (!seenValid.has(canonical)) {
+          seenValid.add(canonical);
+          evidence.push(canonical);
+        }
+      } else if (!seenUnresolved.has(token)) {
+        seenUnresolved.add(token);
+        unresolvedEvidence.push(token);
+      }
+    }
+  }
+
+  return { evidence, unresolvedEvidence };
+}
+
+/**
+ * Format a neutral abstention judge explanation for Category-5 adversarial
+ * questions so the strict `ABSTENTION_RUBRIC` judge never mistakes a raw
+ * `adversarial_answer` distractor string for a required answer.
+ */
+export function formatLocomoAbstentionExplanation(
+  adversarialAnswer?: string | null,
+  explicitAnswer?: string | null,
+): string {
+  const adv = typeof adversarialAnswer === 'string' ? adversarialAnswer.trim() : '';
+  const ans = typeof explicitAnswer === 'string' ? explicitAnswer.trim() : '';
+  const distractorClause = adv
+    ? ` (false-premise distractor in conversation: "${adv}")`
+    : ans
+      ? ` (${ans})`
+      : '';
+  return `Unanswerable adversarial question${distractorClause}; any response that abstains, states the information is not mentioned, or identifies the misattribution is CORRECT`;
+}
 
 const TurnSchema = z.object({
   speaker: z.string(),
@@ -103,27 +170,40 @@ export async function loadLocomoDataset(dataDir: string): Promise<BenchCase[]> {
     const haystack = extractSessions(sample);
     for (let qaIdx = 0; qaIdx < sample.qa.length; qaIdx++) {
       const qa = sample.qa[qaIdx]!;
-      const answer = typeof qa.answer === 'string'
+      const rawAnswer = typeof qa.answer === 'string'
         ? qa.answer
         : typeof qa.answer === 'number'
           ? String(qa.answer)
           : Array.isArray(qa.answer)
             ? qa.answer.join(' / ')
-            : (qa.adversarial_answer ?? '');
+            : undefined;
       const categoryNum = typeof qa.category === 'number' ? qa.category : Number(qa.category ?? 0);
       const categoryName = LOCOMO_CATEGORY_NAMES[categoryNum] ?? `category-${categoryNum || 'unknown'}`;
+      const abstention = categoryNum === 5 || Boolean(qa.adversarial_answer);
+      const adversarialAnswer =
+        typeof qa.adversarial_answer === 'string' && qa.adversarial_answer.trim().length > 0
+          ? qa.adversarial_answer.trim()
+          : undefined;
+      const expected = abstention
+        ? formatLocomoAbstentionExplanation(adversarialAnswer, rawAnswer)
+        : (rawAnswer ?? '');
+      const normalizedEvidence = normalizeLocomoEvidence(qa.evidence);
 
       cases.push({
         id: `${sample.sample_id}-qa-${qaIdx}`,
         type: categoryName,
         question: qa.question,
         haystack,
-        expected: answer,
+        expected,
         metadata: {
           conversationId: sample.sample_id,
           category: categoryNum,
-          evidence: qa.evidence,
-          abstention: categoryNum === 5 || Boolean(qa.adversarial_answer),
+          evidence: normalizedEvidence.evidence,
+          ...(normalizedEvidence.unresolvedEvidence.length > 0
+            ? { unresolvedEvidence: normalizedEvidence.unresolvedEvidence }
+            : {}),
+          ...(adversarialAnswer !== undefined ? { adversarialAnswer } : {}),
+          abstention,
         },
       });
     }
@@ -156,9 +236,14 @@ export function extractSessions(sample: RawLocomoSample): Session[] {
     for (const raw of rawTurns) {
       const parsed = TurnSchema.safeParse(raw);
       if (!parsed.success) continue;
+      const diaId =
+        typeof parsed.data.dia_id === 'string' && parsed.data.dia_id.trim().length > 0
+          ? parsed.data.dia_id.trim()
+          : undefined;
       turns.push({
         role: parsed.data.speaker.toLowerCase().includes('assistant') ? 'assistant' : 'user',
         content: `${parsed.data.speaker}: ${parsed.data.text}`,
+        ...(diaId !== undefined ? { diaId } : {}),
       });
     }
     const date = (conv[`session_${i}_date_time`] as string | undefined) ?? '';

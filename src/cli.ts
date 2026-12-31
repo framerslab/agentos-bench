@@ -1232,7 +1232,7 @@ export function buildCli(): Command {
     )
     .option(
       '--no-abstention',
-      "Stage F-2: suppress abstention instructions in the reader system prompt. Tells the reader every question has an answer in the retrieved excerpts and it must commit to a best-effort answer instead of responding 'I don\\'t know'. Intended for OOD benchmarks whose non-adversarial categories guarantee answerability (LOCOMO single-hop / multi-hop / temporal / open-domain). Cache fingerprint: stage-f2-no-abstention:v1."
+      "Stage F-2: suppress abstention instructions in the reader system prompt. Tells the reader every question has an answer in the retrieved excerpts and it must commit to a best-effort answer instead of responding 'I don\\'t know'. Intended for OOD benchmarks whose non-adversarial categories guarantee answerability (LOCOMO multi-hop / temporal / open-domain / single-hop). Cache fingerprint: stage-f2-no-abstention:v1."
     )
     .option(
       '--entity-linking [weight]',

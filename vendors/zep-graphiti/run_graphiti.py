@@ -41,7 +41,7 @@ VENDOR_SOURCE = "https://github.com/getzep/graphiti"
 DEFAULT_READER_MODEL = "gpt-6.3-astra"
 DEFAULT_EMBEDDER_MODEL = "text-embedding-3-small"
 DEFAULT_JUDGE_MODEL = "gpt-6.3-astra"
-READER_PROMPT_VERSION = "v11"
+READER_PROMPT_VERSION = "v12"
 RUBRIC_VERSION = "2026-11-15.1"
 DEFAULT_BOOTSTRAP_RESAMPLES = 10_000
 DEFAULT_BOOTSTRAP_SEED = 42
@@ -310,7 +310,7 @@ def build_v11_reader_prompt(
     no_abstention: bool = False,
 ) -> str:
     lines = [
-        "You answer questions from retrieved conversation excerpts. An excerpt that starts with a date in square brackets (written as the conversation records it, for example [2023/05/21 (Sun) 22:54]) starts with its session date — that is the authoritative source for time ordering, intervals, and relative-time questions.",
+        "You answer questions from retrieved conversation excerpts. An excerpt that starts with a date in square brackets (written as the conversation records it, for example [<exact session date from excerpt>]) starts with its session date — that is the authoritative source for time ordering, intervals, and relative-time questions.",
         "If facts conflict across excerpts, prefer the excerpt with the most recent session date. Earlier contradicting details are superseded; do not list both.",
         "For time-interval questions, first write a short scratchpad on separate lines:",
         "  Scratch: relevant session date(s) = <the bracketed session date(s)>",

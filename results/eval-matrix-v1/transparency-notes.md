@@ -77,7 +77,7 @@ Anthropic's published 35% retrieval-failure reduction is real on documents. It d
 
 ### 3.2 Stage I: Mem0-v3-style entity-linking re-rank
 
-**Result: −4.0 pp aggregate on LOCOMO, −20 pp on multi-hop.** Post-retrieval entity-overlap re-rank applied after Cohere's cross-encoder. Per-category breakdown in [STAGE_I_PHASE_A_FINDINGS_2026-04-25.md](../../docs/STAGE_I_PHASE_A_FINDINGS_2026-04-25.md).
+**Result: −4.0 pp aggregate on LOCOMO, −20 pp on category 2 / temporal (recorded under the pre-2026-12-30 rotated `multi-hop` label in the April loader).** Post-retrieval entity-overlap re-rank applied after Cohere's cross-encoder. Per-category breakdown in [STAGE_I_PHASE_A_FINDINGS_2026-04-25.md](../../docs/STAGE_I_PHASE_A_FINDINGS_2026-04-25.md).
 
 Why it didn't lift on top of Cohere rerank:
 

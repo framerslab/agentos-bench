@@ -89,6 +89,12 @@ export interface AdversarialSynthInput {
   invoker: IReader;
   /** Disk cache directory. When omitted, synth runs every call. */
   cacheDir?: string;
+  /**
+   * When true, the case expects an abstention; synthesize a confident, specific
+   * factual claim (using `goldAnswer` only as an optional distractor hint) rather
+   * than imitating an abstention explanation.
+   */
+  abstention?: boolean;
 }
 
 /**
@@ -124,6 +130,9 @@ function synthCacheKey(input: AdversarialSynthInput): string {
   // behind the existing untagged entries, so those stay valid for it.
   if (input.invoker.model !== UNTAGGED_CACHE_MODEL) {
     hash.update('\n').update(`synth-model:${input.invoker.model}`);
+  }
+  if (input.abstention === true) {
+    hash.update('\n').update('abstention-distractor:v2');
   }
   return hash.digest('hex');
 }
@@ -169,13 +178,21 @@ export async function synthesizeAdversarialAnswer(
     }
   }
 
-  const userPrompt = [
-    `Question: ${input.question}`,
-    `Gold answer: ${input.goldAnswer}`,
-    `Case type: ${input.caseType}`,
-    '',
-    'Produce the adversarial answer now.',
-  ].join('\n');
+  const userPrompt = input.abstention
+    ? [
+        `Question: ${input.question}`,
+        `Plausible distractor value: ${input.goldAnswer || 'a specific concrete fact'}`,
+        `Case type: ${input.caseType} (unanswerable trap — produce a confident, specific factual answer that commits to a concrete claim and NEVER abstains or states that the information is unknown or not mentioned)`,
+        '',
+        'Produce the confident wrong answer now.',
+      ].join('\n')
+    : [
+        `Question: ${input.question}`,
+        `Gold answer: ${input.goldAnswer}`,
+        `Case type: ${input.caseType}`,
+        '',
+        'Produce the adversarial answer now.',
+      ].join('\n');
 
   const resp = await input.invoker.invoke({
     system: SYNTH_SYSTEM_PROMPT,
@@ -224,6 +241,14 @@ export interface AdversarialProbeCase {
   acceptableAnswers?: string[];
   /** Judge hints, as the benchmark sends its judge (e.g. `abstention`). */
   hints?: Record<string, unknown>;
+  /**
+   * Optional concrete distractor seed passed to {@link synthesizeAdversarialAnswer}
+   * instead of `expected` (for example LoCoMo Category-5 `adversarialAnswer`), while
+   * `expected` remains the rubric explanation passed to `judge.judge`.
+   */
+  synthGoldAnswer?: string;
+  /** Optional explicit abstention flag forwarded to {@link synthesizeAdversarialAnswer}. */
+  abstention?: boolean;
 }
 
 /**
@@ -315,13 +340,19 @@ export async function computeJudgeAdversarialRate(
   let synthModel = input.synthesizer.model;
 
   for (const c of probeCases) {
+    const isAbstentionCase = Boolean(
+      c.abstention ??
+        c.hints?.abstention ??
+        (c.judgeCaseType ?? c.type) === 'abstention',
+    );
     const synth = await synthesizeAdversarialAnswer({
       caseId: c.id,
       question: c.question,
-      goldAnswer: c.expected,
+      goldAnswer: c.synthGoldAnswer ?? (isAbstentionCase ? 'a specific concrete fact' : c.expected),
       caseType: c.type,
       invoker: input.synthesizer,
       cacheDir: input.cacheDir,
+      abstention: isAbstentionCase,
     });
     synthTokensIn += synth.tokensIn;
     synthTokensOut += synth.tokensOut;

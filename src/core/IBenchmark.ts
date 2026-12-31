@@ -130,6 +130,11 @@ export interface Turn {
    * that sends a turn writes its role and content (and its timestamp) alone.
    */
   hasAnswer?: boolean;
+  /**
+   * Optional upstream dialogue turn identifier (for example LoCoMo's `D1:3`),
+   * preserved for diagnostic provenance and offline evidence-recall checks without altering `content`.
+   */
+  diaId?: string;
 }
 
 /**
@@ -955,10 +960,10 @@ export interface RunConfig {
    * LongMemEval-S ships with an explicit abstention format ("Answer: I don't
    * know — the excerpts do not mention <topic>") because its adversarial
    * category rewards refusal on unanswerable questions. LOCOMO's non-
-   * adversarial categories (single-hop, multi-hop, temporal, open-domain)
+   * adversarial categories (multi-hop, temporal, open-domain, single-hop)
    * guarantee every question has an answer in-conversation, so the same
    * abstention wording over-fires and depresses recall (Stage F-1: LOCOMO
-   * single-hop 20.6%).
+   * category 1 / multi-hop 20.6%, labeled single-hop prior to 2026-12-30).
    *
    * When true, the full-cognitive / base-memory / no-memory prompt builders
    * emit a "never respond 'I don't know'; commit to the best-supported

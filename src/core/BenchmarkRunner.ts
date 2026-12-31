@@ -1197,11 +1197,17 @@ export async function runAdversarialProbeIfEnabled(
   const probe = await computeJudgeAdversarialRate({
     cases: params.cases.map((c): AdversarialProbeCase => {
       const rubric = params.benchmark?.judgeInputFor?.(c);
+      const advSeed =
+        typeof c.metadata?.adversarialAnswer === 'string' &&
+        c.metadata.adversarialAnswer.trim().length > 0
+          ? c.metadata.adversarialAnswer.trim()
+          : undefined;
       return {
         id: c.id,
         type: c.type,
         question: c.question,
         expected: c.expected,
+        ...(advSeed !== undefined ? { synthGoldAnswer: advSeed } : {}),
         ...(rubric
           ? {
               judgeCaseType: rubric.caseType,
