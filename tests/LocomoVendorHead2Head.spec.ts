@@ -439,7 +439,7 @@ describe('vendors/_shared/locomo.mjs', () => {
     expect(bestPublished('locomo')?.accuracy).toBe(0.751);
   });
 
-  it('pins @framers/agentos@0.27.1 in isolated vendors/agentos/package.json without altering root 0.21.9', async () => {
+  it('pins @framers/agentos@0.28.0 in isolated vendors/agentos/package.json without altering root 0.21.9', async () => {
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
     const [vendorPkgRaw, rootPkgRaw] = await Promise.all([
       fs.readFile(path.join(repoRoot, 'vendors', 'agentos', 'package.json'), 'utf8'),
@@ -456,7 +456,7 @@ describe('vendors/_shared/locomo.mjs', () => {
 
     expect(vendorPkg.private).toBe(true);
     expect(vendorPkg.type).toBe('module');
-    expect(vendorPkg.dependencies?.['@framers/agentos']).toBe('0.27.1');
+    expect(vendorPkg.dependencies?.['@framers/agentos']).toBe('0.28.0');
     expect(vendorPkg.dependencies?.['@huggingface/transformers']).toBe('4.4.0');
     expect(vendorPkg.dependencies?.['better-sqlite3']).toBe('12.11.1');
     expect(vendorPkg.dependencies?.openai).toBe('4.77.0');

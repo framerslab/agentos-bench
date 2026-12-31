@@ -26,7 +26,7 @@ on:
       agentos_version:
         description: 'Immutable SemVer @framers/agentos version installed in vendors/agentos/'
         required: false
-        default: '0.27.1'
+        default: '0.28.0'
         type: string
       rerank:
         description: 'Local MiniLM-L6 ONNX cross-encoder or none on GMI arms (local | none)'
