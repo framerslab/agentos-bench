@@ -42,14 +42,6 @@ export const COMPETITOR_NUMBERS: Record<string, CompetitorScore[]> = {
       source: 'https://contextstream.io/benchmarks',
     },
     {
-      // Two projects by different authors are called agentmemory, so each row names its GitHub owner.
-      system: 'agentmemory (JordanMcCann)',
-      reader: 'Claude Opus 4.6',
-      accuracy: 0.962,
-      verifiedOn: '2026-12-30',
-      source: 'https://github.com/JordanMcCann/agentmemory',
-    },
-    {
       system: 'Mastra Observational Memory',
       reader: 'GPT-5-mini',
       accuracy: 0.9487,
@@ -92,6 +84,8 @@ export const COMPETITOR_NUMBERS: Record<string, CompetitorScore[]> = {
       source: 'https://benchmarks.hindsight.ai/benchmarks',
     },
     {
+      // JordanMcCann/agentmemory shares the name and is left out: its score was measured on longmemeval_oracle.json,
+      // which holds only the sessions with the answer, and not on LongMemEval-S.
       system: 'agentmemory (rohitg00)',
       reader: 'Claude Sonnet 5.5',
       accuracy: 0.926,

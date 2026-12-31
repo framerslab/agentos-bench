@@ -85,7 +85,7 @@ describe('MarkdownLeaderboard', () => {
     expect(content).toContain('LongMemEval-S (500 cases');
     expect(content).toContain('AgentOS (`@framers/agentos`)');
     expect(content).toContain('94.0%');
-    expect(content).toMatch(/^\| agentmemory \(JordanMcCann\) \| Claude Opus 4\.6 \|.*\| 96\.2% \|.*\(https:\/\/github\.com\/JordanMcCann\/agentmemory\) \|$/m);
+    expect(content).not.toContain('JordanMcCann');
     expect(content).toMatch(/^\| agentmemory \(rohitg00\) \| Claude Sonnet 5\.5 \|.*\| 92\.6% \|.*\(https:\/\/github\.com\/rohitg00\/agentmemory\/blob\/[0-9a-f]{40}\/website\/public\/longmemeval-answers\.json\) \|$/m);
 
     // Target line quotes the best published.
