@@ -35,10 +35,11 @@ export interface CompetitorScore {
 export const COMPETITOR_NUMBERS: Record<string, CompetitorScore[]> = {
   'longmemeval-s': [
     {
+      // Two projects by different authors are called agentmemory, so each row names its GitHub owner.
       system: 'agentmemory (JordanMcCann)',
-      reader: 'GPT-4o',
+      reader: 'Claude Opus 4.6',
       accuracy: 0.962,
-      verifiedOn: '2026-04-18',
+      verifiedOn: '2026-12-30',
       source: 'https://github.com/JordanMcCann/agentmemory',
     },
     {
@@ -75,6 +76,14 @@ export const COMPETITOR_NUMBERS: Record<string, CompetitorScore[]> = {
       accuracy: 0.852,
       verifiedOn: '2026-04-21',
       source: 'https://supermemory.ai/research/',
+    },
+    {
+      system: 'agentmemory (rohitg00)',
+      reader: 'Claude Sonnet 5.5',
+      accuracy: 0.926,
+      verifiedOn: '2026-12-30',
+      source:
+        'https://github.com/rohitg00/agentmemory/blob/03e50c6491c61261e3bdcb089bf32d4ab21e5e09/website/public/longmemeval-answers.json',
     },
     {
       system: 'EmergenceMem Internal',
