@@ -333,13 +333,23 @@ export function prepareTappedOpenAiRequestBody(rawBody, { isChatCompletions = fa
       typeof parsedReq === 'object' &&
       !Array.isArray(parsedReq) &&
       parsedReq.stream === true &&
-      parsedReq.stream_options == null
+      (parsedReq.stream_options == null ||
+        (typeof parsedReq.stream_options === 'object' &&
+          !Array.isArray(parsedReq.stream_options) &&
+          parsedReq.stream_options.include_usage !== true))
     ) {
       return {
         requestedModel,
         rewrittenBody: JSON.stringify({
           ...parsedReq,
-          stream_options: { include_usage: true },
+          stream_options: {
+            ...(typeof parsedReq.stream_options === 'object' &&
+            parsedReq.stream_options !== null &&
+            !Array.isArray(parsedReq.stream_options)
+              ? parsedReq.stream_options
+              : {}),
+            include_usage: true,
+          },
         }),
       };
     }

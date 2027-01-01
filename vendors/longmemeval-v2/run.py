@@ -367,7 +367,10 @@ def answer(args, ids, params, haystacks):
     harness.main = timed_harness
     # Keep the address out of run_args.json.
     client = harness.create_async_client
-    routing = json.loads(os.environ.get("LME_READER_ROUTING") or "null")
+    try:
+        routing = json.loads(os.environ.get("LME_READER_ROUTING") or "null")
+    except ValueError:
+        raise RuntimeError("Invalid LME_READER_ROUTING JSON configuration") from None
 
     def reader_client(base_url, api_key_env, api_key_file):
         return client(os.environ["READER_BASE_URL"], api_key_env, api_key_file)

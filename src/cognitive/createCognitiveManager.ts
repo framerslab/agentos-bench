@@ -39,6 +39,7 @@ import {
   type CohereRerankerModel,
 } from '@framers/agentos/cognition/rag/reranking';
 import { CharHashEmbedder, CHAR_HASH_DIM } from './charHashEmbedder.js';
+import { SetupFaultError } from '../core/setupFault.js';
 import { MinimalWorkingMemoryBacking } from '../micro/support/MinimalWorkingMemoryBacking.js';
 import {
   TypedNetworkObserver,
@@ -426,7 +427,7 @@ export async function createCognitiveManager(
   opts: CreateCognitiveManagerOptions,
 ): Promise<BenchCognitiveHandle> {
   if (!opts.embedder && opts.allowCharHashFallback !== true) {
-    throw new Error(
+    throw new SetupFaultError(
       'createCognitiveManager requires a real embedder for scored benchmark runs (pass --embedder-model or opts.embedder; set allowCharHashFallback: true only in offline unit tests or --dry-run).',
     );
   }

@@ -56,7 +56,7 @@ OPENAI_PRICING = {
 }
 
 _LEADING_VERDICT_RE = re.compile(
-    r"^\s*(?:verdict\s*[:\-]\s*)?(yes|no)\b",
+    r"""^\s*[*_`"'(]*(?:verdict\s*[:\-]\s*[*_`"'(]*)?(yes|no)\b""",
     re.IGNORECASE,
 )
 
@@ -86,7 +86,7 @@ def cost_for_call(model: str, prompt_tokens: int, completion_tokens: int) -> flo
 
 def parse_judge_verdict(text: str) -> bool:
     """Parse an anchored leading yes/no verdict without matching interior substrings."""
-    match = re.match(r"^\s*(?:verdict\s*[:\-]\s*)?(yes|no)\b", text or "", re.IGNORECASE)
+    match = _LEADING_VERDICT_RE.match(text or "")
     return bool(match and match.group(1).lower() == "yes")
 
 

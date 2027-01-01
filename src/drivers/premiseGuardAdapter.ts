@@ -466,6 +466,23 @@ export async function evaluatePremiseGuardTurn(
         ((status === 'conflict' || status === 'absent') && confidence >= minConfidence) ||
         status === 'unverified';
       const allowMemoryWrite = !blocked && standaloneRes.allowMemoryWrite !== false;
+      const rawVerdictObj =
+        standaloneRes.verdict && typeof standaloneRes.verdict === 'object'
+          ? (standaloneRes.verdict as Record<string, unknown>)
+          : null;
+      const rawStatusCandidate =
+        standaloneRes.status ??
+        (typeof standaloneRes.verdict === 'string' ? standaloneRes.verdict : undefined) ??
+        rawVerdictObj?.kind ??
+        rawVerdictObj?.status ??
+        standaloneRes.kind;
+      const unrecognizedStatusNote =
+        status === 'unverified' &&
+        typeof rawStatusCandidate === 'string' &&
+        rawStatusCandidate.trim().length > 0 &&
+        rawStatusCandidate !== 'unverified'
+          ? `Unrecognized PremiseGuard status '${rawStatusCandidate}'; quarantined fail-closed`
+          : undefined;
 
       return {
         reply,
@@ -488,6 +505,7 @@ export async function evaluatePremiseGuardTurn(
           calls,
         },
         strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
+        ...(unrecognizedStatusNote ? { error: unrecognizedStatusNote } : {}),
       };
     }
   }

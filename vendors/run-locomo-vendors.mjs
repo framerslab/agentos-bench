@@ -68,16 +68,22 @@ export const ABSTENTION_FN_PROBE_VERSION = 'v1-2026-12-30';
 export const DEFAULT_FPR_SYNTH_MODEL = 'gpt-4o-mini-2024-07-18';
 export const READER_PROMPT_REV = 'v13-uniform-unscored-2';
 
-const INLINE_RETRIEVAL_SCORE_TAG_RE =
-  /\s*(?:\[\s*score\s*=\s*[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?\s*\]|\(\s*retrieval\s+score\s+[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?\s*\))/gi;
+const LEADING_RETRIEVAL_SCORE_TAG_RE =
+  /^(?:\s*(?:\[\s*score\s*=\s*[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?\s*\]|\(\s*retrieval\s+score\s+[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?\s*\)))+\s*/i;
+const TRAILING_RETRIEVAL_SCORE_TAG_RE =
+  /\s*(?:\[\s*score\s*=\s*[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?\s*\]|\(\s*retrieval\s+score\s+[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?\s*\))+\s*$/i;
 
 /**
- * Strip vendor-specific numeric relevance scores (`[score=...]` / `(retrieval score ...)`)
- * from reader-facing prompt lines while keeping uniform speaker/date/text lines.
+ * Strip vendor-specific leading/trailing numeric relevance score wrappers
+ * (`[score=...]` / `(retrieval score ...)`) from reader-facing prompt lines
+ * while leaving interior conversation text untouched.
  */
 export function buildLocomoReaderPrompt({ questionDate = '', excerpts = [], noAbstention = false }) {
   const sanitizedExcerpts = (Array.isArray(excerpts) ? excerpts : []).map((item) => ({
-    content: String(item?.content ?? '').replace(INLINE_RETRIEVAL_SCORE_TAG_RE, '').trim(),
+    content: String(item?.content ?? '')
+      .replace(LEADING_RETRIEVAL_SCORE_TAG_RE, '')
+      .replace(TRAILING_RETRIEVAL_SCORE_TAG_RE, '')
+      .trim(),
     score: null,
   }));
   return buildV11ReaderPrompt({
@@ -3282,6 +3288,16 @@ export function buildCheckpointEvidenceConfig({
     vendorId === 'mastra_semantic_recall' ? resolveMastraMessageRange(args) : null;
   const elizaEffectiveTopK =
     vendorId === 'elizaos_memory_runtime' ? resolveElizaEffectiveTopK(args) : null;
+  const mastraTurnCap =
+    vendorId === 'mastra_semantic_recall' ? resolveMastraTurnCap(args, mastraRange) : null;
+  const verifiedTurnCeiling =
+    vendorId === 'agentos_cognitive_hybrid'
+      ? args.topK * 2
+      : vendorId === 'mastra_semantic_recall'
+        ? mastraTurnCap
+        : vendorId === 'elizaos_memory_runtime'
+          ? elizaEffectiveTopK
+          : null;
   return {
     datasetSha256: datasetSha256 || '',
     readerModel: args.reader,
@@ -3301,28 +3317,22 @@ export function buildCheckpointEvidenceConfig({
           messageRange: mastraRange,
           mastraConfig: {
             messageRange: mastraRange,
-            turnCap: resolveMastraTurnCap(args, mastraRange),
+            turnCap: mastraTurnCap,
             chronologicalNeighborFixVersion: 3,
           },
         }
       : {}),
-    ...(args.matchTurnBudget
+    ...(args.matchTurnBudget && typeof verifiedTurnCeiling === 'number'
       ? {
           matchTurnBudget: true,
-          turnBudgetMode: `turn-ceiling-${args.topK * 2}`,
-          turnCeiling: args.topK * 2,
+          turnBudgetMode: `turn-ceiling-${verifiedTurnCeiling}`,
+          turnCeiling: verifiedTurnCeiling,
         }
       : {}),
     ...(vendorId === 'elizaos_memory_runtime'
       ? {
           effectiveTopK: elizaEffectiveTopK,
           matchTurnBudget: Boolean(args.matchTurnBudget),
-          ...(args.matchTurnBudget
-            ? {
-                turnBudgetMode: `turn-ceiling-${elizaEffectiveTopK}`,
-                turnCeiling: elizaEffectiveTopK,
-              }
-            : {}),
         }
       : {}),
   };
@@ -4510,17 +4520,13 @@ export function verifyCrossVendorEvidenceCompatibility(agentosCfg, competitorCfg
       ? competitorCfg.effectiveTopK
       : competitorCfg.topK;
   const agentosTurnCeiling =
-    typeof agentosCfg.turnCeiling === 'number'
-      ? agentosCfg.turnCeiling
-      : typeof agentosCfg.topK === 'number'
-        ? agentosCfg.topK * 2
-        : null;
+    typeof agentosCfg.turnCeiling === 'number' ? agentosCfg.turnCeiling : null;
   const competitorTurnCeiling =
     typeof competitorCfg.turnCeiling === 'number'
       ? competitorCfg.turnCeiling
       : typeof competitorCfg.mastraConfig?.turnCap === 'number'
         ? competitorCfg.mastraConfig.turnCap
-        : competitorEffectiveTopK;
+        : null;
   const isEqualTurnCeilingRun =
     (competitorCfg.matchTurnBudget === true ||
       agentosCfg.matchTurnBudget === true ||
@@ -4563,6 +4569,15 @@ export function verifyCrossVendorEvidenceCompatibility(agentosCfg, competitorCfg
   ) {
     reasons.push(
       `readerPromptVersion mismatch (${agentosCfg.readerPromptVersion ?? 'unknown'} vs ${competitorCfg.readerPromptVersion ?? 'unknown'})`,
+    );
+  }
+  if (
+    !agentosCfg.readerPromptRev ||
+    agentosCfg.readerPromptRev === 'unknown' ||
+    agentosCfg.readerPromptRev !== competitorCfg.readerPromptRev
+  ) {
+    reasons.push(
+      `readerPromptRev mismatch (${agentosCfg.readerPromptRev ?? 'unknown'} vs ${competitorCfg.readerPromptRev ?? 'unknown'})`,
     );
   }
   return {

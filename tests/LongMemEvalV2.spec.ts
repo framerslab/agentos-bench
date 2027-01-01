@@ -1743,10 +1743,9 @@ with patch.multiple(
 assert [r["right"] for r in saved["brief.json"]["results"]] == [True, True], saved["brief.json"]["results"]
 
 with tempfile.TemporaryDirectory() as root:
-    stage_calls = 0
+    stage_calls = [0]
     def malformed_stage(*_a):
-        nonlocal stage_calls
-        stage_calls += 1
+        stage_calls[0] += 1
         raise ValueError("unterminated string: SECRET_JUDGE_PAYLOAD")
     sys.argv = [
         "run.py", "--stage", "brief-check", "--method", "agentos_balanced", "--domain", "web",
@@ -1760,7 +1759,7 @@ with tempfile.TemporaryDirectory() as root:
         except RuntimeError as err:
             assert str(err) == "Evaluator returned an unreadable judgement", str(err)
             assert "SECRET_JUDGE_PAYLOAD" not in str(err)
-    assert stage_calls == 1, stage_calls
+    assert stage_calls[0] == 1, stage_calls[0]
 `], { env, cwd: vendor, timeout: 10000 });
 });
 
@@ -1776,21 +1775,24 @@ serverTest('unifies slices outline helpers with runtime pageAtlas, stratifies no
     assert.strictEqual(slicesMod.outline, runtimeMod.pageAtlas.outline);
     assert.strictEqual(slicesMod.controlOf, runtimeMod.pageAtlas.controlOf);
 
-    // 2. pack() short-circuits countTokens once budgetLeft <= 0.
-    let tokenCalls = 0;
-    const countSpy = text => {
-      tokenCalls += 1;
-      return Math.ceil(text.length / 3);
-    };
-    const manyDocs = Array.from({ length: 50 }, (_, i) => ({
+    // 2. pack() short-circuits countTokens once budgetLeft <= 0 (zero extra calls for trailing docs).
+    const makeDocs = n => Array.from({ length: n }, (_, i) => ({
       id: 'P' + (i + 1),
       kind: 'page record',
       complete: true,
       text: 'Page record body '.repeat(35) + i,
     }));
-    const packed = searchMod.pack(manyDocs, ['Initial premise check'], 120, { countTokens: countSpy });
-    assert.ok(packed.length >= 1);
-    assert.ok(tokenCalls < 12, 'Expected countTokens short-circuit after budget exhaustion, got ' + tokenCalls);
+    let calls5 = 0;
+    const packed5 = searchMod.pack(makeDocs(5), ['Initial premise check'], 120, {
+      countTokens: text => { calls5 += 1; return Math.ceil(text.length / 3); },
+    });
+    let calls80 = 0;
+    const packed80 = searchMod.pack(makeDocs(80), ['Initial premise check'], 120, {
+      countTokens: text => { calls80 += 1; return Math.ceil(text.length / 3); },
+    });
+    assert.ok(packed5.length >= 1 && packed80.length >= 1);
+    assert.equal(calls80, calls5, 'Expected zero countTokens calls on trailing docs once budgetLeft <= 0');
+    assert.ok(calls80 < 25, 'Expected bounded countTokens calls, got ' + calls80);
 
     // 3. Stratified notes slice & session notes companion surface in query().
     const view = new searchMod.View();

@@ -521,6 +521,20 @@ export async function evaluateVendorPremiseGuard(input) {
           ]
         : [];
 
+      const rawStatusCandidate =
+        standaloneResult.status ??
+        (typeof standaloneResult.verdict === 'string' ? standaloneResult.verdict : undefined) ??
+        standaloneResult.verdict?.kind ??
+        standaloneResult.verdict?.status ??
+        standaloneResult.kind;
+      const unrecognizedStatusNote =
+        status === 'unverified' &&
+        typeof rawStatusCandidate === 'string' &&
+        rawStatusCandidate.trim().length > 0 &&
+        rawStatusCandidate !== 'unverified'
+          ? `Unrecognized PremiseGuard status '${rawStatusCandidate}'; quarantined fail-closed`
+          : undefined;
+
       return {
         reply: rawReply,
         draft: draftReply,
@@ -532,6 +546,7 @@ export async function evaluateVendorPremiseGuard(input) {
         messagesToPersist,
         usage: usageTotals,
         strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
+        ...(unrecognizedStatusNote ? { error: unrecognizedStatusNote } : {}),
       };
     }
   }

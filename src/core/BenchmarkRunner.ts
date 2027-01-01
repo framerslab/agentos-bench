@@ -970,6 +970,11 @@ export function computeCaseRunKeyParts(
     runKeyParts.push(tag);
     resultKeyParts.push(tag);
   }
+  if (config.allowOracleCategoryRouting === true) {
+    const tag = 'oracle-category-routing:diagnostic';
+    runKeyParts.push(tag);
+    resultKeyParts.push(tag);
+  }
 
   // Tier 3 policy router fingerprint. CONDITIONAL: only added when the
   // router is enabled, so non-router runs (including Phase B cached runs)

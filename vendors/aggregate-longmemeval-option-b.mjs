@@ -246,7 +246,17 @@ export function mergeLongMemEvalShards({
   const canonicalExpectedReader = normalizeNonEmptyString(expectedReaderModel);
   const canonicalExpectedEmbedder = normalizeEmbedderModelId(expectedEmbedderModel);
   const canonicalExpectedSuite = normalizeNonEmptyString(expectedSuite);
-  const canonicalExpectedBenchmarkId = normalizeNonEmptyString(expectedBenchmarkId);
+  const inferredExpectedBenchmarkId = canonicalExpectedSuite
+    ? canonicalExpectedSuite.startsWith('longmemeval-m')
+      ? 'longmemeval-m'
+      : canonicalExpectedSuite.startsWith('longmemeval-s')
+        ? 'longmemeval-s'
+        : null
+    : null;
+  const canonicalExpectedBenchmarkId =
+    normalizeNonEmptyString(expectedBenchmarkId) ?? inferredExpectedBenchmarkId;
+  const unseen20Set =
+    canonicalExpectedSuite === 'longmemeval-s-unseen' ? new Set(UNSEEN_20_CASE_IDS) : null;
 
   let seenReader = undefined;
   let seenEmbedder = undefined;
@@ -341,6 +351,11 @@ export function mergeLongMemEvalShards({
       if (datasetCasesById && datasetCasesById.size > 0 && !datasetCasesById.has(c.caseId)) {
         throw new Error(
           `Case '${c.caseId}' in shard #${sIdx + 1} does not belong to target suite dataset`,
+        );
+      }
+      if (unseen20Set && !unseen20Set.has(c.caseId)) {
+        throw new Error(
+          `Case '${c.caseId}' in shard #${sIdx + 1} does not belong to expected suite '${canonicalExpectedSuite}'`,
         );
       }
       const isErrored = Boolean(c.error);

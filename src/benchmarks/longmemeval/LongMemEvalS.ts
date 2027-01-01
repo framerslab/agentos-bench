@@ -123,6 +123,7 @@ import {
   extractBenchSessionTag,
 } from './extractBenchSessionTag.js';
 import { parseDatasetDate, sendableAt } from '../../drivers/turnDates.js';
+import { SetupFaultError } from '../../core/setupFault.js';
 
 /**
  * Parse a benchmark session or question date into historical Unix milliseconds,
@@ -381,9 +382,24 @@ export class LongMemEvalS implements IBenchmark {
     this.id = `longmemeval-${opts.variant}`;
   }
 
-  async setup(_ctx: BenchContext): Promise<void> {
-    // The dataset must be pre-placed in <dataDir>/longmemeval/. The
-    // setup CLI command handles download/extract; this method is a no-op.
+  private assertOracleCategoryRoutingAllowed(ctx: BenchContext): void {
+    const hasOracleMsOverrides =
+      typeof ctx.config.omRetrieverMsKOverride === 'number' ||
+      typeof ctx.config.omRetrieverMsBm25Weight === 'number' ||
+      typeof ctx.config.omRetrieverMsOverFetchMultiplier === 'number';
+    const allowOracleCategoryRouting =
+      this.opts.allowOracleCategoryRouting === true ||
+      ctx.config.allowOracleCategoryRouting === true;
+    if (hasOracleMsOverrides && !allowOracleCategoryRouting) {
+      throw new SetupFaultError(
+        'Oracle category-dependent retrieval routing (omRetrieverMs* overrides inspecting c.type) is disabled by default to prevent ground-truth label leakage in scored runs. Set allowOracleCategoryRouting: true explicitly for diagnostic ablations.',
+      );
+    }
+  }
+
+  async setup(ctx: BenchContext): Promise<void> {
+    // Validate oracle routing opt-in up front before any cache read or worker dispatch.
+    this.assertOracleCategoryRoutingAllowed(ctx);
   }
 
   async loadTestCases(ctx: BenchContext): Promise<BenchCase[]> {
@@ -977,6 +993,7 @@ export class LongMemEvalS implements IBenchmark {
       // Step 19A/B/C diagnostic per-case retriever overrides inspect ground-truth
       // category `c.type` and are strictly disabled by default to prevent accidental
       // label leakage in scored runs unless `allowOracleCategoryRouting: true` is set.
+      this.assertOracleCategoryRoutingAllowed(ctx);
       const hasOracleMsOverrides =
         typeof ctx.config.omRetrieverMsKOverride === 'number' ||
         typeof ctx.config.omRetrieverMsBm25Weight === 'number' ||
@@ -984,11 +1001,6 @@ export class LongMemEvalS implements IBenchmark {
       const allowOracleCategoryRouting =
         this.opts.allowOracleCategoryRouting === true ||
         ctx.config.allowOracleCategoryRouting === true;
-      if (hasOracleMsOverrides && !allowOracleCategoryRouting) {
-        throw new Error(
-          'Oracle category-dependent retrieval routing (omRetrieverMs* overrides inspecting c.type) is disabled by default to prevent ground-truth label leakage in scored runs. Set allowOracleCategoryRouting: true explicitly for diagnostic ablations.',
-        );
-      }
       const isMsCase =
         hasOracleMsOverrides && allowOracleCategoryRouting && c.type === 'multi-session';
       if (hasOracleMsOverrides && allowOracleCategoryRouting) {
@@ -2243,9 +2255,9 @@ export async function runFullCognitiveCase(
       process.stderr.write(`[stage-e-trace] case=${c.id} STAGE=createCognitiveManager-DONE; replayForCognitive-START sessions=${c.haystack.length}\n`);
     }
 
-    // Isolate SessionSummaryStore per case so Question A's indexed session
-    // summaries never leak into Question B's Stage-1 session selection.
-    const caseSummaryScopeId = `bench:${c.id}`;
+    // Isolate SessionSummaryStore per case via a dedicated per-case vector store
+    // while keeping `scopeId: 'bench'` so SessionRetriever Stage 2 matches raw chunks.
+    const caseSummaryScopeId = 'bench';
     let perCaseSummaryVectorStore:
       | { shutdown?: () => Promise<void> }
       | undefined;
@@ -2313,8 +2325,22 @@ export async function runFullCognitiveCase(
     >;
     const factualScoringWeights = (memModDynamic.FACTUAL_SCORING_WEIGHTS ??
       rootAgentosMod.FACTUAL_SCORING_WEIGHTS) as Record<string, unknown> | undefined;
-    const effectiveHybridWeights = scoringWeights ?? factualScoringWeights;
+    const effectiveHybridWeights = ctx.config.ablateSignal
+      ? { ...(factualScoringWeights ?? {}), [ctx.config.ablateSignal]: 0 }
+      : factualScoringWeights;
     const questionAtMs = parseHistoricalTimestampMs(c.questionDate);
+    let maxHaystackAtMs: number | undefined;
+    for (const sess of c.haystack) {
+      const sessAt = parseHistoricalTimestampMs(sess.date);
+      if (sessAt !== undefined && (maxHaystackAtMs === undefined || sessAt > maxHaystackAtMs)) {
+        maxHaystackAtMs = sessAt;
+      }
+    }
+    const effectiveRetrieveAtMs =
+      questionAtMs ??
+      (maxHaystackAtMs !== undefined
+        ? Math.min(Date.now(), maxHaystackAtMs + 3_600_000)
+        : undefined);
 
     // Step 2/3: swap retrieval path based on which opt-in retriever is
     // configured. HybridRetriever wins when both (guarded by mutex
@@ -2337,7 +2363,7 @@ export async function runFullCognitiveCase(
         ...(effectiveHybridWeights !== undefined
           ? { scoringWeights: effectiveHybridWeights }
           : {}),
-        ...(questionAtMs !== undefined ? { at: questionAtMs } : {}),
+        ...(effectiveRetrieveAtMs !== undefined ? { at: effectiveRetrieveAtMs } : {}),
         ...(useTieredLocalHybrid ? { overFetchMultiplier: Math.max(3, candidateMultiplier) } : {}),
         ...(effectiveNeighborWindow === 1
           ? {
@@ -2375,7 +2401,10 @@ export async function runFullCognitiveCase(
         c.question,
         { valence: 0, arousal: 0, dominance: 0 },
         { scope: 'user', scopeId: caseSummaryScopeId },
-        { recallTopK: retrievalTopK },
+        {
+          recallTopK: retrievalTopK,
+          ...(effectiveRetrieveAtMs !== undefined ? { at: effectiveRetrieveAtMs } : {}),
+        } as Parameters<typeof sessionRetriever.retrieve>[3],
       );
     } else {
       retrieval = await handle.manager.retrieve(
@@ -2387,7 +2416,8 @@ export async function runFullCognitiveCase(
           policy: retrievalPolicy,
           scoringWeights,
           hyde: hydeEnabled === true ? true : undefined,
-        },
+          ...(effectiveRetrieveAtMs !== undefined ? { at: effectiveRetrieveAtMs } : {}),
+        } as Parameters<typeof handle.manager.retrieve>[2],
       );
     }
 

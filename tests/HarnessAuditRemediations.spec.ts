@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { InMemoryVectorStore } from '@framers/agentos/cognition/rag';
+import type { VectorStoreProviderConfig } from '@framers/agentos/core/vector-store/IVectorStore';
 import { SessionSummarizer, SessionSummaryStore } from '@framers/agentos/memory';
 
 import {
@@ -46,13 +47,13 @@ import * as locomoRunner from '../vendors/run-locomo-vendors.mjs';
 import * as frontierEval from '../vendors/frontier-depth/run-frontier-depth-eval.mjs';
 
 describe('Option B aggregator percentiles, reranker attribution, and shard validation', () => {
-  it('computes p50=101 and p95=191 on [1, 101, 201] using the 0..100 percentile scale', async () => {
+  it('computes p50 and p95 on the 0..100 percentile scale in percentile() and aggregateOptionBRun()', async () => {
     expect(vendorHarness.percentile([1, 101, 201], 50)).toBe(101);
     expect(vendorHarness.percentile([1, 101, 201], 95)).toBe(191);
 
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'opt-b-pct-'));
     try {
-      const ids = optionBAgg.UNSEEN_20_CASE_IDS.slice(0, 3) as string[];
+      const ids = [...(optionBAgg.UNSEEN_20_CASE_IDS as string[])];
       const dsPath = path.join(tmpDir, 'ds.json');
       await fs.writeFile(
         dsPath,
@@ -67,14 +68,14 @@ describe('Option B aggregator percentiles, reranker attribution, and shard valid
       );
 
       const shardPath = path.join(tmpDir, 'shard-001.json');
-      const latencies = [1, 101, 201];
+      const latencies = ids.map((_id, idx) => (idx + 1) * 100);
       await fs.writeFile(
         shardPath,
         JSON.stringify({
           benchmarkId: 'longmemeval-s',
           readerModel: 'gpt-6.2-sol',
           embedderModel: 'text-embedding-3-small',
-          totalUsd: 0.03,
+          totalUsd: 0.2,
           cases: ids.map((id, idx) => ({
             caseId: id,
             actualOutput: `Synthetic answer ${idx + 1}`,
@@ -115,36 +116,39 @@ describe('Option B aggregator percentiles, reranker attribution, and shard valid
         p50LatencyMs: number;
         p95LatencyMs: number;
         meanLatencyMs: number;
-        reranker: { enabled: boolean; provider: string | null; model: string | null; mode?: string };
+        reranker: string;
       };
-      expect(cfg.meanLatencyMs).toBe(101);
-      expect(cfg.p50LatencyMs).toBe(101);
-      expect(cfg.p95LatencyMs).toBe(191);
-      expect(cfg.reranker).toMatchObject({ enabled: false, provider: null, model: null });
+      // Sorted latencies 100..2000 (n=20): mean=1050, p50=1050, p95=1905 (pre-fix 0.5/0.95 yielded 109.5/118.05)
+      expect(cfg.meanLatencyMs).toBe(1050);
+      expect(cfg.p50LatencyMs).toBe(1050);
+      expect(cfg.p95LatencyMs).toBe(1905);
+      expect(cfg.reranker).toBe('none');
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
 
   it('distinguishes none, local, and cohere reranker attribution and rejects malformed or mismatched shards', () => {
-    expect(optionBAgg.resolveOptionBRerankerAttribution('none')).toEqual({
-      enabled: false,
-      provider: null,
-      model: null,
-      mode: 'none',
-    });
-    expect(optionBAgg.resolveOptionBRerankerAttribution('local')).toMatchObject({
-      enabled: true,
-      provider: 'local-onnx-minilm-l6-v2',
-      model: 'Xenova/ms-marco-MiniLM-L-6-v2',
-    });
-    expect(optionBAgg.resolveOptionBRerankerAttribution('cohere')).toMatchObject({
-      enabled: true,
-      provider: 'cohere',
-      model: 'rerank-v3.5',
-    });
-    expect(() => optionBAgg.resolveOptionBRerankerAttribution('unknown-mode')).toThrow(
-      /Unsupported Option B --rerank-mode/i,
+    const noneAttr = optionBAgg.resolveOptionBRerankerAttribution('none', 'gpt-6.2-sol') as {
+      reranker: string;
+      architecture: string;
+      publicName: string;
+    };
+    expect(noneAttr.reranker).toBe('none');
+    expect(noneAttr.architecture).toContain('no cross-encoder rerank');
+
+    const localAttr = optionBAgg.resolveOptionBRerankerAttribution('local', 'gpt-6.2-sol') as {
+      reranker: string;
+    };
+    expect(localAttr.reranker).toContain('local:cross-encoder/ms-marco-MiniLM-L6-v2');
+
+    const cohereAttr = optionBAgg.resolveOptionBRerankerAttribution('cohere', 'gpt-6.2-sol') as {
+      reranker: string;
+    };
+    expect(cohereAttr.reranker).toBe('cohere:rerank-v3.5');
+
+    expect(() => optionBAgg.resolveOptionBRerankerAttribution('unknown-mode', 'gpt-6.2-sol')).toThrow(
+      /Invalid Option B rerankMode/i,
     );
 
     // String "false" must never be coerced to truthy pass; non-boolean passed throws strictly.
@@ -167,7 +171,7 @@ describe('Option B aggregator percentiles, reranker attribution, and shard valid
           { readerModel: 'gpt-4o-mini', cases: [{ caseId: 'c2', passed: false }] },
         ],
       }),
-    ).toThrow(/Shard readerModel mismatch/i);
+    ).toThrow(/readerModel/i);
 
     expect(() =>
       optionBAgg.mergeLongMemEvalShards({
@@ -176,7 +180,7 @@ describe('Option B aggregator percentiles, reranker attribution, and shard valid
           { embedderModel: 'text-embedding-3-large', cases: [{ caseId: 'c2', passed: false }] },
         ],
       }),
-    ).toThrow(/Shard embedderModel mismatch/i);
+    ).toThrow(/embedderModel/i);
 
     expect(() =>
       optionBAgg.mergeLongMemEvalShards({
@@ -185,12 +189,12 @@ describe('Option B aggregator percentiles, reranker attribution, and shard valid
           { suite: 'longmemeval-m-n500', cases: [{ caseId: 'c1', passed: true }] },
         ],
       }),
-    ).toThrow(/does not match expected suite/i);
+    ).toThrow(/suite/i);
   });
 });
 
 describe('GMI vs. Lightweight Agent usage tap, SSE parsing, percentiles, and write awaiting', () => {
-  it('injects stream_options.include_usage, parses SSE text/event-stream usage without consuming body, and awaits memoryWrite', async () => {
+  it('injects stream_options.include_usage, parses SSE text/event-stream usage without consuming body, and awaits memoryWrite between turns', async () => {
     const seenOutgoingBodies: Array<Record<string, unknown>> = [];
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -228,10 +232,7 @@ describe('GMI vs. Lightweight Agent usage tap, SSE parsing, percentiles, and wri
     const tap = gmiEval.createGmiEvalUsageTap();
     tap.install();
     try {
-      const events: string[] = [];
-      let bucketRef: Record<string, number> | null = null;
-      await tap.withTurnBucket(async (bucket: Record<string, number>) => {
-        bucketRef = bucket;
+      const { bucket } = await tap.withTurnBucket('turn-sse-test', async () => {
         await globalThis.fetch('https://api.openai.com/v1/embeddings', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -243,97 +244,120 @@ describe('GMI vs. Lightweight Agent usage tap, SSE parsing, percentiles, and wri
           body: JSON.stringify({
             model: 'gpt-5.4-mini',
             stream: true,
+            stream_options: { include_usage: false },
             messages: [{ role: 'user', content: 'hi' }],
           }),
         });
         const callerStreamText = await chatRes.text();
         expect(callerStreamText).toContain('Hello ');
         expect(callerStreamText).toContain('[DONE]');
-
-        events.push('send-returned');
-        return {
-          text: 'Hello world',
-          memoryWrite: new Promise<void>((resolve) => {
-            setTimeout(() => {
-              events.push('memory-write-settled');
-              resolve();
-            }, 15);
-          }),
-        };
+        return { text: 'Hello world' };
       });
-      events.push('turn-complete');
-      await tap.drain();
 
       expect(seenOutgoingBodies[1]?.stream_options).toEqual({ include_usage: true });
-      expect(bucketRef).toMatchObject({
+      expect(bucket).toMatchObject({
         chatTokensIn: 145,
         chatTokensOut: 37,
         chatCalls: 1,
         embeddingTokensIn: 64,
         embeddingCalls: 1,
       });
-      expect(events).toEqual(['send-returned', 'memory-write-settled', 'turn-complete']);
+
+      // Also verify runScenarioForArm awaits sendRes.memoryWrite before starting the next turn.
+      const order: string[] = [];
+      let turnCounter = 0;
+      const args = gmiEval.parseGmiVsAgentArgs([]);
+      const mockScenario = {
+        id: 'scen-write-order',
+        persona: { name: 'Tester', role: 'Engineer', style: 'Direct', traits: ['focused'] },
+        sessions: [
+          {
+            sessionKey: 's1',
+            turns: [
+              { turnNumber: 1, userText: 'First turn', isProbe: false },
+              { turnNumber: 2, userText: 'Second turn', isProbe: false },
+            ],
+          },
+        ],
+      };
+      await gmiEval.runScenarioForArm({
+        armId: 'gmi_light_cognitive',
+        scenario: mockScenario,
+        args,
+        usageTap: tap,
+        spendLedger: { totalUsd: 0, add() {}, assertWithinCap() {} },
+        runtime: {
+          version: '0.28.0',
+          supportsNeighborExpansion: true,
+          supportsWorkerPool: true,
+          gmi: () => ({
+            session: () => ({
+              async send() {
+                const current = ++turnCounter;
+                order.push(`send-${current}`);
+                return {
+                  text: `Reply ${current}`,
+                  usage: { promptTokens: 40, completionTokens: 10 },
+                  memoryWrite: new Promise<void>((resolve) => {
+                    setTimeout(() => {
+                      order.push(`write-settled-${current}`);
+                      resolve();
+                    }, 15);
+                  }),
+                };
+              },
+              async close() {},
+            }),
+            async close() {},
+          }),
+        },
+      });
+      expect(order).toEqual(['send-1', 'write-settled-1', 'send-2', 'write-settled-2']);
     } finally {
       tap.uninstall();
       globalThis.fetch = originalFetch;
     }
   });
 
-  it('computes 50/95 latency percentiles and reconciles embedding calls independently of chat tokens', () => {
-    const scenarioResults = [
-      {
-        arms: {
-          plain_agent_dense_rag: {
-            turns: [
-              {
-                isProbe: true,
-                turnNumber: 1,
-                probeKind: 't1_sentiment_control',
-                latencyMs: 1,
-                chatTokensIn: 100,
-                chatTokensOut: 20,
-                embeddingTokensIn: 50,
-                primaryJudge: { pass: true },
-                anthropicJudge: null,
-              },
-              {
-                isProbe: false,
-                turnNumber: 2,
-                latencyMs: 101,
-                chatTokensIn: 120,
-                chatTokensOut: 30,
-                embeddingTokensIn: 40,
-              },
-              {
-                isProbe: false,
-                turnNumber: 3,
-                latencyMs: 201,
-                chatTokensIn: 140,
-                chatTokensOut: 40,
-                embeddingTokensIn: 30,
-              },
-            ],
-          },
-        },
-      },
-    ];
-
+  it('computes 50/95 latency percentiles on [1, 101, 201] in summarizeArmMetrics', () => {
     const summary = gmiEval.summarizeArmMetrics({
       armId: 'plain_agent_dense_rag',
-      scenarioResults,
-      chatModel: 'gpt-5.4-mini',
-      embedderModel: 'text-embedding-3-small',
-      anthropicEnabled: false,
+      armScenarioRuns: [
+        {
+          runtimeDescriptor: null,
+          turns: [
+            {
+              latencyMs: 1,
+              usage: { usd: 0.001, chatTokensIn: 100, chatTokensOut: 20, embeddingTokensIn: 50 },
+            },
+            {
+              latencyMs: 101,
+              usage: { usd: 0.001, chatTokensIn: 120, chatTokensOut: 30, embeddingTokensIn: 40 },
+            },
+            {
+              latencyMs: 201,
+              usage: { usd: 0.001, chatTokensIn: 140, chatTokensOut: 40, embeddingTokensIn: 30 },
+            },
+          ],
+        },
+      ],
+      gradedProbesByArm: new Map(),
+      hasAnthropicCrossJudge: false,
     }) as {
       latencyMs: { mean: number; p50: number; p95: number };
-      cost: { chatTokensIn: number; chatTokensOut: number; embeddingTokensIn: number; usdTotal: number };
+      cost: {
+        totalRuntimeUsd: number;
+        chatTokensIn: number;
+        chatTokensOut: number;
+        embeddingTokensIn: number;
+      };
     };
 
     expect(summary.latencyMs).toEqual({ mean: 101, p50: 101, p95: 191 });
     expect(summary.cost.chatTokensIn).toBe(360);
     expect(summary.cost.chatTokensOut).toBe(90);
     expect(summary.cost.embeddingTokensIn).toBe(120);
-    expect(summary.cost.usdTotal).toBeGreaterThan(0);
+    expect(summary.cost.totalRuntimeUsd).toBe(0.003);
   });
 });
 
@@ -356,12 +380,15 @@ spec.loader.exec_module(mod)
 
 results = {
     "no_yesterday": mod.parse_judge_verdict("No, yesterday was Tuesday."),
+    "no_then_yes": mod.parse_judge_verdict("**No**, yes was mentioned earlier."),
     "mid_sentence_yes": mod.parse_judge_verdict("The prediction does not match, though yes was mentioned."),
     "verdict_yes": mod.parse_judge_verdict("Verdict: YES - matches the reference answer."),
+    "markdown_bold_yes": mod.parse_judge_verdict("**Yes**"),
+    "quoted_yes": mod.parse_judge_verdict('"yes"'),
     "leading_yes": mod.parse_judge_verdict("  yes\n"),
     "leading_no": mod.parse_judge_verdict("No."),
-    "gpt5_mini_cost": mod.estimate_cost("gpt-5-mini", 1_000_000, 1_000_000),
-    "gpt5_mini_dated_cost": mod.estimate_cost("gpt-5-mini-2025-08-07", 1_000_000, 1_000_000),
+    "gpt5_mini_cost": mod.cost_for_call("gpt-5-mini", 1_000_000, 1_000_000),
+    "gpt5_mini_dated_cost": mod.cost_for_call("gpt-5-mini-2025-08-07", 1_000_000, 1_000_000),
 }
 print(json.dumps(results))
 `,
@@ -372,8 +399,11 @@ print(json.dumps(results))
 
     const parsed = JSON.parse(out.trim());
     expect(parsed.no_yesterday).toBe(false);
+    expect(parsed.no_then_yes).toBe(false);
     expect(parsed.mid_sentence_yes).toBe(false);
     expect(parsed.verdict_yes).toBe(true);
+    expect(parsed.markdown_bold_yes).toBe(true);
+    expect(parsed.quoted_yes).toBe(true);
     expect(parsed.leading_yes).toBe(true);
     expect(parsed.leading_no).toBe(false);
     expect(parsed.gpt5_mini_cost).toBeCloseTo(2.25, 6);
@@ -390,13 +420,15 @@ print(json.dumps(results))
       () => ({ text: 'yes', tokensIn: 25, tokensOut: 1, model: 'gpt-4o', latencyMs: 1 }),
     );
     const judge = new LongMemEvalJudge({ reader: mockJudgeReader });
-    const res = await judge.score({
+    const res = await judge.judge({
+      benchmarkId: 'longmemeval-s',
+      caseId: 'c1',
       question: 'Which port?',
       expected: 'Oslo',
       actual: 'Oslo',
-      questionType: 'single-session-user',
+      caseType: 'single-session-user',
     });
-    expect(res.passed).toBe(true);
+    expect(res.correct).toBe(true);
     expect(seenMaxTokens).toBe(32);
   });
 
@@ -428,9 +460,15 @@ print(json.dumps(results))
       { id: 'mh1', content: 'multi-hop hit 1', retrievalScore: 0.6 },
       { id: 'mh2', content: 'multi-hop hit 2', retrievalScore: 0.55 },
     ];
-    const fused6 = fuseTypedNetworkRetrievedTraces(base6, multiHop, 6);
+    const typedIds = new Set(['mh1', 'mh2']);
+    const fused6 = fuseTypedNetworkRetrievedTraces([...base6, ...multiHop], typedIds, 6, 0.2);
     expect(fused6.map((t) => t.id)).toEqual(['b1', 'b2', 'b3', 'b4', 'mh1', 'mh2']);
-    const fused3 = fuseTypedNetworkRetrievedTraces(base6.slice(0, 3), multiHop, 3);
+    const fused3 = fuseTypedNetworkRetrievedTraces(
+      [...base6.slice(0, 3), ...multiHop],
+      typedIds,
+      3,
+      0.2,
+    );
     expect(fused3.map((t) => t.id)).toEqual(['b1', 'b2', 'mh1']);
 
     // 2. Historical SQL event timestamp forwarded in executeForwardCompatibleBatchIngest.
@@ -534,26 +572,29 @@ print(json.dumps(results))
         judge: new LongMemEvalJudge({ reader: judgeMock }),
       });
 
-      const oracleBlockedRun = await runner.run(
-        new LongMemEvalS({ reader: readerMock, variant: 's', allowCharHashFallback: true }),
-        {
-          reader: 'claude-sonnet-4-6',
-          memoryMode: 'full-cognitive',
-          replayMode: 'ingest',
-          omRetrieverMsSingleUser: 8,
-        },
-      );
-      expect(oracleBlockedRun.cases[0]?.error).toMatch(
-        /Oracle category-dependent retrieval routing.*disabled/i,
-      );
+      await expect(
+        runner.run(
+          new LongMemEvalS({ reader: readerMock, variant: 's', allowCharHashFallback: true }),
+          {
+            reader: 'claude-sonnet-4-6',
+            memoryMode: 'full-cognitive',
+            replayMode: 'ingest',
+            omRetrieverMsKOverride: 8,
+          },
+        ),
+      ).rejects.toThrow(/Oracle category-dependent retrieval routing.*disabled/i);
 
       const charEmbedder = new CharHashEmbedder();
       const sharedVec = new InMemoryVectorStore();
-      await sharedVec.initialize({ provider: 'memory', defaultDimension: 128 });
+      await sharedVec.initialize({
+        id: 'shared-bench-session-summaries',
+        type: 'in_memory',
+        defaultEmbeddingDimension: 128,
+        similarityMetric: 'cosine',
+      } as VectorStoreProviderConfig);
       const sharedSummaryStore = new SessionSummaryStore({
         vectorStore: sharedVec,
         embeddingManager: charEmbedder,
-        collectionName: 'shared_bench_session_summaries',
       });
       const summarizer = new SessionSummarizer({
         llmInvoker: async (_sys, user) => `Session summary: ${user.slice(0, 140)}`,
@@ -587,9 +628,14 @@ print(json.dumps(results))
 
       expect(isolatedRun.cases.every((c) => !c.error)).toBe(true);
       expect(seenSystemPrompts).toHaveLength(2);
-      // Case 2 ('case-beta') MUST NOT contain Case 1's 'Prophet-6' session summary!
+      // Case 2 ('case-beta') MUST receive its Stage-2 raw chunks ('Juno-106') without Case 1's 'Prophet-6' summary!
       expect(seenSystemPrompts[1]).not.toContain('Prophet-6');
       expect(seenSystemPrompts[1]).toContain('Juno-106');
+      const betaEvidence = (
+        isolatedRun.cases[1]?.metadata as { retrievedEvidence?: Array<{ snippet: string }> }
+      )?.retrievedEvidence;
+      expect(betaEvidence?.length).toBeGreaterThanOrEqual(1);
+      expect(betaEvidence?.[0]?.snippet).toContain('Juno-106');
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
@@ -662,15 +708,16 @@ describe('Fail-closed PremiseGuard writeback, LoCoMo multimodal/scoreless parity
     const readerPrompt = locomoRunner.buildLocomoReaderPrompt({
       questionDate: '10 May, 2023',
       excerpts: [
-        { content: '[score=0.912] [5 May, 2023] Caroline: Baked sourdough.', score: 0.912 },
+        { content: '[score=0.912] [5 May, 2023] Caroline: Game [score=10] ended early.', score: 0.912 },
         { content: '[5 May, 2023] Melanie: Nice crust! (retrieval score 0.845)', score: 0.845 },
       ],
     }) as string;
-    expect(readerPrompt).not.toMatch(/score\s*=|retrieval score/i);
-    expect(readerPrompt).toContain('[5 May, 2023] Caroline: Baked sourdough.');
+    expect(readerPrompt).not.toMatch(/0\.912|retrieval score/i);
+    expect(readerPrompt).toContain('[5 May, 2023] Caroline: Game [score=10] ended early.');
     expect(readerPrompt).toContain('[5 May, 2023] Melanie: Nice crust!');
 
-    // Equal turn-ceiling (--match-turn-budget -> turn-ceiling-40) is compatible across AgentOS and ElizaOS.
+    // Equal turn-ceiling (--match-turn-budget -> turn-ceiling-40) is compatible across turn-based AgentOS and ElizaOS,
+    // while non-turn fact stores (Mem0) do not receive a synthetic turnCeiling and still compare topK directly.
     const matchArgs = locomoRunner.parseLocomoVendorArgs(['--top-k', '20', '--match-turn-budget']);
     const agentosMatchCfg = locomoRunner.buildCheckpointEvidenceConfig({
       vendorId: 'agentos_cognitive_hybrid',
@@ -686,9 +733,21 @@ describe('Fail-closed PremiseGuard writeback, LoCoMo multimodal/scoreless parity
       sdkVersions: { '@elizaos/core': '1.7.2' },
       fastReader: null,
     });
+    const mem0MismatchTopKCfg = locomoRunner.buildCheckpointEvidenceConfig({
+      vendorId: 'mem0_oss_memory',
+      args: locomoRunner.parseLocomoVendorArgs(['--top-k', '10', '--match-turn-budget']),
+      datasetSha256: 'sha-eq-40',
+      sdkVersions: { mem0ai: '2.1.0' },
+      fastReader: null,
+    });
     expect(
       locomoRunner.verifyCrossVendorEvidenceCompatibility(agentosMatchCfg, elizaMatchCfg),
     ).toEqual({ compatible: true, reasons: [] });
+    expect(mem0MismatchTopKCfg.turnCeiling).toBeUndefined();
+    expect(
+      locomoRunner.verifyCrossVendorEvidenceCompatibility(agentosMatchCfg, mem0MismatchTopKCfg)
+        .compatible,
+    ).toBe(false);
 
     // ElizaOS fallback diagnostics aggregate into system summary.
     const elizaSummary = locomoRunner.buildSystemSummary({
@@ -799,7 +858,7 @@ describe('Fail-closed PremiseGuard writeback, LoCoMo multimodal/scoreless parity
     expect(n500.latencyPercentileAuditNote).toContain('4,801 ms');
     expect(unseen.latencyPercentileAuditNote).toContain('5,267 ms');
     expect(gmi.accountingAuditNote).toContain('latencyMs.mean');
-    expect(readme).toContain('latencyPercentileAuditNote');
-    expect(readme).toContain('accountingAuditNote');
+    expect(readme).toContain('Latency percentile audit note');
+    expect(readme).toContain('Accounting audit note');
   });
 });
