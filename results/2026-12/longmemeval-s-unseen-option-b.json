@@ -1,0 +1,189 @@
+{
+  "schemaVersion": "agentos-bench-receipt/2026-12.2",
+  "benchmark": "longmemeval-s",
+  "suite": "longmemeval-s-unseen",
+  "dataset": {
+    "name": "LongMemEval-S (Unseen 50-session stratified slice)",
+    "citation": "Wu et al., ICLR 2025 (https://arxiv.org/abs/2410.10813)",
+    "url": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned",
+    "totalCases": 20,
+    "approximateTokensPerHaystack": 115000,
+    "approximateSessionsPerHaystack": 50,
+    "abstentionCases": 0,
+    "seed": 20261211,
+    "matched20CaseIds": [
+      "01493427",
+      "1192316e",
+      "8752c811",
+      "fca70973",
+      "37d43f65",
+      "gpt4_468eb063",
+      "5a4f22c0",
+      "3fdac837",
+      "7161e7e2",
+      "06f04340",
+      "c5e8278d",
+      "gpt4_0b2f1d21",
+      "affe2881",
+      "f35224e0",
+      "dc439ea3",
+      "95228167",
+      "7527f7e2",
+      "gpt4_85da3956",
+      "f9e8c073",
+      "d682f1a2"
+    ]
+  },
+  "evaluationProtocol": {
+    "evaluatedAt": "2026-12",
+    "completedAt": "2026-12-31T21:09:59.314Z",
+    "agentosVersion": "0.27.7",
+    "benchCommit": "843a91aa130bab3b702ef5336d84207e42a6c229",
+    "shards": 1,
+    "embedderModel": "text-embedding-3-small",
+    "rerankMode": "local",
+    "primaryJudgeModel": "gpt-4o-2024-08-06",
+    "secondaryOpenAiJudgeModel": "gpt-6.2-sol",
+    "crossVendorSecondJudgeModel": null,
+    "judgeRubricVersion": "2026-11-15.1",
+    "judgeRubricNote": "Character-for-character match to upstream LongMemEval evaluate_qa.py get_anscheck_prompt, including dedicated _abs abstention rubric.",
+    "confidenceIntervalMethod": "Wilson 95% score interval + 10,000-resample Mulberry32 bootstrap",
+    "missingCasePolicy": "All 20 cases enter the denominator; any case with a runtime, spend-stop, or transport error is scored as 0 (incorrect)."
+  },
+  "configurations": {
+    "cognitive_memory_hybrid_local_gpt_6_2_sol": {
+      "publicName": "cognitive-memory-hybrid + local MiniLM-L6 ONNX cross-encoder ($0) (gpt-6.2-sol single reader)",
+      "architecture": "Single-reader retrieve-then-read pipeline over AgentOS Cognitive Memory (haystack ingest + BM25/dense hybrid recall + RRF fusion + cross-encoder rerank, zero per-category reader routing)",
+      "readerModel": "gpt-6.2-sol",
+      "reranker": "local:cross-encoder/ms-marco-MiniLM-L6-v2@233902d25c440f23af6f7d6e94d2946bac0bee0a",
+      "replayMode": "ingest",
+      "totalCases": 20,
+      "passedCases": 19,
+      "erroredCases": 0,
+      "missingFromShardsCount": 0,
+      "notRunSpendStopCount": 0,
+      "accuracyPct": 95,
+      "accuracy": 0.95,
+      "wilson95Pct": [
+        76.39,
+        99.11
+      ],
+      "bootstrap95Pct": [
+        85,
+        100
+      ],
+      "abstentionCases": {
+        "passed": 0,
+        "total": 0,
+        "accuracyPct": 0
+      },
+      "dualJudgeAudit": {
+        "secondaryJudgeModel": "gpt-6.2-sol",
+        "secondaryPassedCases": 18,
+        "secondaryAccuracyPct": 90,
+        "strictDualConsensusPassedCases": 18,
+        "strictDualConsensusAccuracyPct": 90,
+        "strictDualConsensusWilson95Pct": [
+          69.9,
+          97.21
+        ],
+        "rawAgreementCases": 19,
+        "rawAgreementPct": 95,
+        "cohensKappa": 0.6429,
+        "secondaryJudgeUsd": 0.0079
+      },
+      "crossVendorJudge": {
+        "enabled": false,
+        "skippedReason": "ANTHROPIC_API_KEY not set in environment"
+      },
+      "judgeAdversarialFprAudit": {
+        "probedCount": 20,
+        "abstentionFallbackCount": 0,
+        "primaryJudge": {
+          "model": "gpt-4o-2024-08-06",
+          "falsePositives": 0,
+          "fprPct": 0,
+          "wilson95Pct": [
+            0,
+            16.11
+          ]
+        },
+        "secondaryJudge": {
+          "model": "gpt-6.2-sol",
+          "falsePositives": 0,
+          "fprPct": 0,
+          "wilson95Pct": [
+            0,
+            16.11
+          ]
+        },
+        "auditUsd": 0.0173
+      },
+      "p50LatencyMs": 4520,
+      "p95LatencyMs": 4527,
+      "meanLatencyMs": 5267,
+      "latencyScope": "End-to-end per case: haystack ingest + hybrid recall + cross-encoder rerank + reader generation (prior to judge scoring)",
+      "totalUsd": 0.2778,
+      "allInAuditTotalUsd": 0.303,
+      "maxUsdCap": 4,
+      "costPerCaseUsd": 0.0139,
+      "costPerCorrectUsd": 0.0146,
+      "byCategory": {
+        "knowledge-update": {
+          "passed": 4,
+          "total": 4,
+          "accuracyPct": 100,
+          "wilson95Pct": [
+            51.01,
+            100
+          ]
+        },
+        "multi-session": {
+          "passed": 4,
+          "total": 4,
+          "accuracyPct": 100,
+          "wilson95Pct": [
+            51.01,
+            100
+          ]
+        },
+        "single-session-assistant": {
+          "passed": 3,
+          "total": 3,
+          "accuracyPct": 100,
+          "wilson95Pct": [
+            43.85,
+            100
+          ]
+        },
+        "single-session-preference": {
+          "passed": 3,
+          "total": 3,
+          "accuracyPct": 100,
+          "wilson95Pct": [
+            43.85,
+            100
+          ]
+        },
+        "single-session-user": {
+          "passed": 3,
+          "total": 3,
+          "accuracyPct": 100,
+          "wilson95Pct": [
+            43.85,
+            100
+          ]
+        },
+        "temporal-reasoning": {
+          "passed": 2,
+          "total": 3,
+          "accuracyPct": 66.67,
+          "wilson95Pct": [
+            20.77,
+            93.85
+          ]
+        }
+      }
+    }
+  }
+}

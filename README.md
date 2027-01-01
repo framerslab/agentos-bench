@@ -95,6 +95,7 @@ Each December 2026 `N = 500` AgentOS row below runs one reader model across all 
 | --- | ---: | ---: | --- |
 | **AgentOS Hybrid + Cohere `rerank-v3.5`, single `gpt-6.3-astra`** (Dec 2026) | **`87.8%` (`439 / 500`)** | `82.6%` (`413 / 500`) | `$0.0460`/case* (`$0.0524`/correct*) · `2.31 s` query (`52.3 s` w/ ingest) |
 | **AgentOS Hybrid + Cohere `rerank-v3.5`, single `gpt-6.2-sol`** (Dec 2026) | **`86.4%` (`432 / 500`)** | `79.0%` (`395 / 500`) | **`$0.0118`/case*** (`$0.0137`/correct*) · **`1.81 s` query** (`46.4 s` w/ ingest) |
+| **AgentOS Hybrid + `$0` local MiniLM-L6 ONNX (`0.27.7`), single `gpt-6.2-sol`** (Dec 2026) | **`85.6%` (`428 / 500`)** | `85.2%` (`426 / 500` `gpt-6.2-sol` 2nd judge, `kappa = 0.904`) | **`$0.0140`/case** (`$0.0164`/correct, zero Cohere key) · **`3.51 s` end-to-end p50 w/ ingest** ([`longmemeval-s-n500-option-b.json`](results/2026-12/longmemeval-s-n500-option-b.json)) |
 | **AgentOS Hybrid RRF (no external rerank), single `gpt-6.2-sol`** (Dec 2026) | `84.4%` (`422 / 500`) | `n/a` | `$0.0107`/case (`$0.0127`/correct) · `61.4 s` total w/ ingest |
 | AgentOS Historical Category Router (`gpt-4o` + retired `gpt-5-mini`, Apr 2026) | `85.6%` (`428 / 500`) | `n/a` | `$0.0090`/correct* · `3.56 s` query (rubric `2026-04-18.1`; its prompt held hints from test questions, see [the note on April rows](results/LEADERBOARD.md#about-the-april-2026-rows)) |
 | AgentOS Single-Reader `gpt-4o` + Cohere `rerank-v3.5` (Apr 2026) | `84.2%` (`421 / 500`) | `n/a` | Not recorded |
@@ -111,7 +112,8 @@ We gave all four libraries the same `20` previously unseen questions (`seed = 20
 | **AgentOS Hybrid** | `gpt-4o-mini` | **`18 / 20`** (`90.0%`) | `n/a` | Unreported | Unreported |
 | **ElizaOS Memory Runtime** (`@elizaos/core`) | `gpt-4o-mini` | **`18 / 20`** (`90.0%`) | `n/a` | `106.9 s` (`106.5 s` p50) | `$0.0127` |
 | **Mem0 OSS** (`mem0ai`) | `gpt-4o-mini` | `13 / 20` (`65.0%`) | `n/a` | `480.0 s` (`476.1 s` p50) | `$0.0626` |
-| **AgentOS Hybrid** | `gpt-6.2-sol` | **`20 / 20`** (`100.0%`) | `17 / 20` (`85.0%`) | **`48.9 s`** | **`~$0.0135`** (`$0.0115` excl. embed) |
+| **AgentOS Hybrid (`0.27.7` `$0` local ONNX)** | `gpt-6.2-sol` | **`18 / 20`** (`90.0%`; `19 / 20` = `95.0%` `gpt-4o`) | `n/a` | **`5.3 s`** (`4.5 s` p50) | **`$0.0139`** ([`option-b`](results/2026-12/longmemeval-s-unseen-option-b.json)) |
+| **AgentOS Hybrid (Cohere `rerank-v3.5`)** | `gpt-6.2-sol` | **`20 / 20`** (`100.0%`) | `17 / 20` (`85.0%`) | **`48.9 s`** | **`~$0.0135`** (`$0.0115` excl. embed) |
 | **AgentOS GMI + Entity Graph** | `gpt-6.2-sol` | **`19 / 20`** (`95.0%`) | `n/a` | `156.7 s` | `$0.0127` |
 | **AgentOS Dense GMI** | `gpt-6.2-sol` | **`18 / 20`** (`90.0%`) | `n/a` | `118.0 s` | `$0.0126` |
 | **Full-Context Ceiling** (`~115K` tokens) | `gpt-6.2-sol` | **`19 / 20`** (`95.0%`) | `17 / 20` (`85.0%`) | `2.5 s` | `$0.2105` |
@@ -130,23 +132,36 @@ In a separate `30`-case unseen `gpt-4o-mini` experiment (which includes those `2
 
 ### LoCoMo with five systems
 
-On 31 December 2026, we asked each system the same 100 questions across 10 conversations. We sampled 20 questions per category with seed `20261228`. All systems used `text-embedding-3-small` and the `gpt-4o-2024-08-06` reader with prompt `v13`.
+On 31 December 2026, we asked each system the same 100 questions across 10 conversations (`@framers/agentos@0.27.7`). We sampled 20 questions per category with seed `20261228`. All systems used `text-embedding-3-small` and the `gpt-4o-2024-08-06` reader with prompt `v13`.
 
 | System | Strict accuracy | 95% Wilson interval | Mean ingest per conversation | Mean delivered tokens | Median query | Cost per question | Cost per correct answer |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| AgentOS | 68% (68/100) | 58.34%–76.33% | 2.2 s | 1,506.9 | 1,843 ms | `$0.005477` | `$0.008055` |
 | Mastra | 68% (68/100) | 58.34%–76.33% | 51.8 s | 1,665.8 | 1,430 ms | `$0.005616` | `$0.008259` |
-| AgentOS | 63% (63/100) | 53.22%–71.82% | 2.9 s | 1,434.7 | 2,704 ms | `$0.005270` | `$0.008364` |
 | ElizaOS | 62% (62/100) | 52.21%–70.90% | 10.8 s | 931.3 | 1,212 ms | `$0.004033` | `$0.006505` |
 | agentmemory (rohitg00) | 60% (60/100) | 50.20%–69.06% | 140.5 s | 931.5 | 1,325 ms | `$0.004064` | `$0.006774` |
 | Mem0 | 44% (44/100) | 34.67%–53.77% | 620.9 s | 462.6 | 1,468 ms | `$0.006353` | `$0.014438` |
 
-On 100 questions, the differences among the top four are within the run’s noise. The exact McNemar test for AgentOS against Mastra gave p = 0.227.
+AgentOS and Mastra tied at 68/100 strict passes (62 concordant passes, 6 discordant passes each; exact McNemar p = 1). On 100 questions, the differences among the top four are within binomial sampling noise.
 
-AgentOS averaged 2.9 s per conversation at ingest. ElizaOS took 10.8 s, Mastra 51.8 s, agentmemory (rohitg00) 140.5 s and Mem0 620.9 s. AgentOS took longer to answer because it ran its local reranker on every question. Its median query time was 2.7 s, compared with 1.2 to 1.5 s for the other systems.
+AgentOS averaged 2.2 s per conversation at ingest (21.7 s total). ElizaOS took 10.8 s, Mastra 51.8 s, agentmemory (rohitg00) 140.5 s and Mem0 620.9 s. With `@framers/agentos@0.27.7`'s 2-worker pooled ONNX cross-encoder reranker and `±1` adjacent exchange neighbor expansion, AgentOS answered in a 1.84 s median query time, compared with 1.2 to 1.5 s for the un-reranked systems.
 
-agentmemory (rohitg00) 0.9.40 used `remember-smart-search-expanded`. Its ingest time excludes engine download and startup. Both cost columns exclude judging. The full run cost `$2.795`.
+agentmemory (rohitg00) 0.9.40 used `remember-smart-search-expanded`. Its ingest time excludes engine download and startup. Both cost columns exclude judging. The full run cost `$2.816`.
 
 The strict judge accepted 1 of 50 deliberately wrong answers (2%). The lenient judge accepted 0 of 50 (0%). See the [leaderboard, correction and judge note](results/LEADERBOARD.md#locomo-with-five-systems), [category scores](results/2026-12/README.md#2b-locomo-with-five-systems) and [receipt](results/2026-12/locomo-vendor-head2head.json).
+
+### Stateful `GMI vs. agent()` Multi-Session Runtime Evaluation (`12` Public 3-Session Scenarios)
+
+To isolate what stateful `gmi()` adds over a plain `agent()` call on the exact same model (`gpt-4o-mini-2024-07-18`), embedder (`text-embedding-3-small`), and 2,400-token context cap, [`vendors/run-gmi-vs-agent-eval.mjs`](vendors/run-gmi-vs-agent-eval.mjs) runs `12` public three-session domain scenarios (`120` live turns and `72` blind probes per arm, graded by `gpt-6.2-sol` primary and `gpt-4o-2024-08-06` secondary judges; receipt: [`gmi-vs-agent-eval.json`](results/2026-12/gmi-vs-agent-eval.json)):
+
+| Runtime Arm (`@framers/agentos@0.27.7`) | Primary / Secondary Score (`72` probes) | Neighbor Paraphrase Recall | Persona & Scope Boundary | Session 3 Clean Memory | p50 Turn Latency | Runtime Cost / 10-Turn Chat |
+| --- | :---: | :---: | :---: | :---: | ---: | ---: |
+| **`gmi({ cognition: 'full' })`** | **`69.4%` (`50/72`) / `84.7%` (`61/72`)** | **`12 / 12`** (`100%`) | `8 / 12` pri / `11 / 12` sec | `11 / 12` (`91.7%`) | `1.42 s` | **`$0.00087`** (`57.9K` tokens in) |
+| **`gmi({ cognition: 'light' })`** | `66.7%` (`48/72`) / `83.3%` (`60/72`) | **`12 / 12`** (`100%`) | **`9 / 12` pri / `12 / 12` sec** | `11 / 12` (`91.7%`) | `1.34 s` | **`$0.00084`** (`54.6K` tokens in) |
+| **`agent() + Dense Vector RAG`** | `68.1%` (`49/72`) / `83.3%` (`60/72`) | `12 / 12` pri / `11 / 12` sec | `7 / 12` pri / `11 / 12` sec | **`12 / 12`** (`100%`) | `1.62 s` | `$0.00338` (`3.9x` costlier, `219.1K` tokens in) |
+| **`Stateless agent()`** | `22.2%` (`16/72`) / `41.7%` (`30/72`) | `0 / 12` (`0%`) | `6 / 12` pri / `11 / 12` sec | `0 / 12` (`0%`) | `1.06 s` | `$0.00167` (`77.0K` tokens in) |
+
+In position-debiased blind A/B comparisons across the `60` non-control probes, `gmi({ cognition: 'full' })` won **`25` vs. `16`** decisions (`61.0%` non-tied win share on `gpt-6.2-sol`; `19` ties) while cutting chat input tokens by **`3.8x`** and runtime USD per 10-turn conversation by **`3.9x`** compared with `agent() + Dense Vector RAG`.
 
 ---
 

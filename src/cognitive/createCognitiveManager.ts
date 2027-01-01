@@ -341,8 +341,9 @@ export async function getOrCreateSharedRecallReranker(options?: {
     return null;
   }
 
-  // Activate 2x1 ONNX worker pool automatically when 0.28.0+ symbols are present.
+  // Activate 2x1 ONNX worker pool automatically when 0.27.7+ symbols are present.
   const supports028Pool =
+    typeof memMod.expandExchangeNeighbors === 'function' ||
     typeof memMod.expandNeighborTraces === 'function' ||
     typeof memMod.resolveRelativeDates === 'function';
   const workerPoolSize = supports028Pool ? 2 : 1;

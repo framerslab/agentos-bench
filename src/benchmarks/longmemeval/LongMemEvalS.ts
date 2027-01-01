@@ -1994,10 +1994,12 @@ export async function runFullCognitiveCase(
         ) => import('@framers/agentos/memory').HybridRetriever;
       })
     | undefined;
-  const supportsNeighborRuntime = typeof memModDynamic.expandNeighborTraces === 'function';
+  const supportsNeighborRuntime =
+    typeof memModDynamic.expandExchangeNeighbors === 'function' ||
+    typeof memModDynamic.expandNeighborTraces === 'function';
   if (ctx.config.neighborWindow === 1 && !supportsNeighborRuntime) {
     throw new Error(
-      '--neighbor-window 1 requires @framers/agentos >= 0.27.3 with expandNeighborTraces support',
+      '--neighbor-window 1 requires @framers/agentos >= 0.27.3 with expandExchangeNeighbors support',
     );
   }
   const effectiveNeighborWindow: 0 | 1 =
@@ -2158,13 +2160,14 @@ export async function runFullCognitiveCase(
         denseWeight?: number;
         overFetchMultiplier?: number;
       } = {
-        recallTopK: retrievalTopK,
+        recallTopK: useTieredLocalHybrid ? recallTopK : retrievalTopK,
+        ...(useTieredLocalHybrid ? { overFetchMultiplier: Math.max(3, candidateMultiplier) } : {}),
         ...(effectiveNeighborWindow === 1
           ? {
               neighborExpansion: {
                 window: 1,
-                maxSeedHits: 4,
-                maxNeighborSlots: 4,
+                maxSeedHits: 2,
+                maxNeighborSlots: 2,
               },
             }
           : {}),
@@ -2632,7 +2635,9 @@ export async function executeForwardCompatibleBatchIngest(params: {
         }>)
       : undefined;
   const supportsTemporal = typeof memMod.resolveRelativeDates === 'function';
-  const supportsNeighbor = typeof memMod.expandNeighborTraces === 'function';
+  const supportsNeighbor =
+    typeof memMod.expandExchangeNeighbors === 'function' ||
+    typeof memMod.expandNeighborTraces === 'function';
   const activeTemporalHeaders =
     batchOpts?.temporalHeaders !== undefined
       ? Boolean(batchOpts.temporalHeaders)

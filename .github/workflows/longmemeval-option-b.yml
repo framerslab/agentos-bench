@@ -41,9 +41,9 @@ on:
         default: '3'
         type: string
       agentos_version:
-        description: 'Optional @framers/agentos SemVer upgraded at runtime after build (e.g. 0.28.0)'
+        description: 'Optional @framers/agentos SemVer upgraded at runtime after build (e.g. 0.27.7)'
         required: false
-        default: ''
+        default: '0.27.7'
         type: string
       fpr_probes:
         description: 'Judge-adversarial false-positive audit probe count in aggregate job'
@@ -177,7 +177,7 @@ jobs:
     name: Run Shard ${{ matrix.shard }} / ${{ needs.plan.outputs.shards_total }}
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -208,12 +208,20 @@ jobs:
         if: ${{ inputs.agentos_version != '' }}
         env:
           INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
+          NODE_OPTIONS: '--dns-result-order=ipv4first'
         run: |
           set -euo pipefail
           CURRENT_VER="$(node -p "require('@framers/agentos/package.json').version")"
           if [ "${INPUT_AGENTOS_VERSION}" != "${CURRENT_VER}" ]; then
-            pnpm add --no-save "@framers/agentos@${INPUT_AGENTOS_VERSION}" "@huggingface/transformers@4.4.0" || \
-              npm install --no-save --no-package-lock --no-audit --no-fund "@framers/agentos@${INPUT_AGENTOS_VERSION}" "@huggingface/transformers@4.4.0"
+            for attempt in 1 2 3; do
+              if pnpm add -D "@framers/agentos@${INPUT_AGENTOS_VERSION}" "@huggingface/transformers@4.4.0"; then
+                break
+              fi
+              if [ "${attempt}" -eq 3 ]; then
+                exit 1
+              fi
+              sleep 5
+            done
           fi
           node -e "console.log('Active @framers/agentos version:', require('@framers/agentos/package.json').version)"
 
@@ -244,7 +252,7 @@ jobs:
           ls -lh "data/longmemeval/${DATASET_FILE}"
 
       - name: Execute shard ${{ matrix.shard }}
-        timeout-minutes: 75
+        timeout-minutes: 135
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           NODE_OPTIONS: '--max-old-space-size=6144'

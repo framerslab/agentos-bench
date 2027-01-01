@@ -105,6 +105,38 @@ describe('OpenAIEmbedder', () => {
     await expect(() => e.generateEmbeddings({ texts: ['x'] })).rejects.toThrow(
       /401 Unauthorized/,
     );
+    expect(mockEmbedText).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries transient 429 TPM rate limits with retry-after hint and never retries insufficient_quota', async () => {
+    mockEmbedText
+      .mockRejectedValueOnce(
+        new Error(
+          'Embedding request failed (429): {"error":{"message":"Rate limit reached for text-embedding-3-small on tokens per min (TPM). Please try again in 5ms.","code":"rate_limit_exceeded"}}',
+        ),
+      )
+      .mockResolvedValueOnce({
+        embeddings: [[0.5, 0.5]],
+        model: 'text-embedding-3-small',
+        provider: 'openai',
+        usage: { promptTokens: 4, totalTokens: 4 },
+      });
+
+    const e = new OpenAIEmbedder({ maxRetries: 3, retryBaseDelayMs: 5 });
+    const ok = await e.generateEmbeddings({ texts: ['rate-limited chunk'] });
+    expect(ok.embeddings).toEqual([[0.5, 0.5]]);
+    expect(mockEmbedText).toHaveBeenCalledTimes(2);
+
+    mockEmbedText.mockReset();
+    mockEmbedText.mockRejectedValueOnce(
+      new Error(
+        'Embedding request failed (429): {"error":{"message":"You exceeded your current quota, please check your plan and billing details.","code":"insufficient_quota"}}',
+      ),
+    );
+    await expect(() => e.generateEmbeddings({ texts: ['quota-exhausted'] })).rejects.toThrow(
+      /insufficient_quota/,
+    );
+    expect(mockEmbedText).toHaveBeenCalledTimes(1);
   });
 
   it('createOpenAIEmbedderFromEnv throws when OPENAI_API_KEY is missing for openai models', () => {

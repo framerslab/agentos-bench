@@ -31,7 +31,7 @@
 
 import type { ReaderModel } from '../core/IBenchmark.js';
 import { checkReturnedSnapshot, pinnedSnapshot, unreportedModel } from '../core/snapshots.js';
-import { ProviderHttpError } from '../core/setupFault.js';
+import { ProviderHttpError, setupFaultOf } from '../core/setupFault.js';
 import type { IReader, ReaderRequest, ReaderResponse } from './IReader.js';
 
 /**
@@ -137,6 +137,11 @@ export interface OpenAIHttpReaderOptions {
    * (`gpt-4o-2024-08-06`); none for an alias.
    */
   pinnedSnapshot?: string;
+  /**
+   * Maximum retries on transient HTTP 429 (`rate_limit_exceeded`, excluding `insufficient_quota` setup faults) or
+   * 500/502/503/504 errors. Defaults to `0` when a custom `baseUrl` stub is provided and `6` against live OpenAI.
+   */
+  maxRetries?: number;
 }
 
 /**
@@ -152,6 +157,7 @@ export class OpenAIHttpReader implements IReader {
   readonly model: string;
   readonly baseUrl: string;
   private readonly pinned: string | undefined;
+  private readonly maxRetries: number;
 
   constructor(
     model: string,
@@ -161,6 +167,7 @@ export class OpenAIHttpReader implements IReader {
     this.model = model;
     this.baseUrl = (options.baseUrl ?? OPENAI_API_BASE_URL).replace(/\/+$/, '');
     this.pinned = pinnedSnapshot(model, options.pinnedSnapshot);
+    this.maxRetries = options.maxRetries ?? (options.baseUrl ? 0 : 6);
   }
 
   async invoke(req: ReaderRequest): Promise<ReaderResponse> {
@@ -201,17 +208,57 @@ export class OpenAIHttpReader implements IReader {
       requestBody.temperature = req.temperature ?? 0;
     }
 
-    const resp = await fetchWithTimeout(`${this.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${this.apiKey}`,
-      },
-      body: JSON.stringify(requestBody),
-    });
+    let resp: Response;
+    let attempt = 0;
+    // eslint-disable-next-line no-constant-condition
+    while (true) {
+      try {
+        resp = await fetchWithTimeout(`${this.baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${this.apiKey}`,
+          },
+          body: JSON.stringify(requestBody),
+        });
+      } catch (netErr) {
+        if (attempt >= this.maxRetries) throw netErr;
+        const waitMs = Math.min(15_000, 500 * Math.pow(1.8, attempt) + Math.floor(Math.random() * 250));
+        attempt += 1;
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        continue;
+      }
 
-    if (!resp.ok) {
-      throw await ProviderHttpError.of('OpenAI', resp);
+      if (resp.ok) break;
+      const httpErr = await ProviderHttpError.of('OpenAI', resp);
+      const isRetryableHttp =
+        setupFaultOf(httpErr) === null &&
+        (httpErr.status === 429 ||
+          httpErr.status === 500 ||
+          httpErr.status === 502 ||
+          httpErr.status === 503 ||
+          httpErr.status === 504);
+      if (attempt >= this.maxRetries || !isRetryableHttp) {
+        throw httpErr;
+      }
+      const retryAfterRaw = resp.headers.get('retry-after')?.trim() ?? '';
+      let headerMs = 0;
+      if (retryAfterRaw) {
+        const retryAfterSec = Number(retryAfterRaw);
+        if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+          headerMs = Math.ceil(retryAfterSec * 1000);
+        } else {
+          const retryAtMs = Date.parse(retryAfterRaw);
+          if (Number.isFinite(retryAtMs)) {
+            headerMs = Math.max(0, Math.ceil(retryAtMs - Date.now()));
+          }
+        }
+      }
+      const jitterMs = Math.floor(Math.random() * 300);
+      const cappedBackoffMs = Math.min(15_000, Math.round(500 * Math.pow(1.8, attempt)) + jitterMs);
+      const waitMs = headerMs > 0 ? Math.max(headerMs + jitterMs, cappedBackoffMs) : cappedBackoffMs;
+      attempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
 
     const responseBody = (await resp.json()) as {

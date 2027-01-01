@@ -5,7 +5,7 @@
   "description": "Isolated @framers/agentos runtime for the LoCoMo comparison with five systems.",
   "type": "module",
   "dependencies": {
-    "@framers/agentos": "0.27.1",
+    "@framers/agentos": "0.27.7",
     "@huggingface/transformers": "4.4.0",
     "better-sqlite3": "12.11.1",
     "openai": "4.77.0"
