@@ -24,7 +24,7 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAIEr
 from agentos_memory import AgentOSMemory
 
 HERE = Path(__file__).resolve().parent
-METHODS = ["agentos_fast", "agentos_balanced", "agentos_accurate"]
+METHODS = ["agentos_evidence", "agentos_fast", "agentos_balanced", "agentos_accurate"]
 
 
 # The name the reader's endpoint knows the fixed model by. A router spells it in lower case.
@@ -125,17 +125,8 @@ class AnswerBudget:
             self.in_flight -= 1
 
 
-class EmptyReaderReply(RuntimeError):
-    pass
-
-
-class UnreadableJudgement(RuntimeError):
-    pass
-
-
 class Retries:
-    """How often one call is made. A provider that comes back can time out or reply without a word at
-    first, so those failures are counted apart from the ones of its absence."""
+    """How often one call is made when a network error or transient HTTP error interrupts transport."""
 
     def __init__(self):
         self.counts = Counter()
@@ -192,6 +183,7 @@ def ask(args, rows, params, haystacks):
         memory = AgentOSMemory(params)
         for tid in haystacks[row["id"]]:
             memory.insert(pool[tid])
+        memory.finalize()
         image = resolve_question_image(args.data_root, row.get("image"))
         start = perf_counter()
         items = memory.query(row["question"], image)
@@ -236,19 +228,29 @@ def search_check(args, ids, params, haystacks):
 
 
 def conclusion(brief, choice=False):
-    """The last line of a brief, read the way the scorer reads an answer. A small writer sometimes
-    boxes it as the question asks, or leaves the word out. The reader would box the letter of a
-    choice alone, without the words behind it."""
-    last = re.search(r"^[\s*_#>-]*Conclusion[\s*_]*:[\s*_]*(.+)", brief, re.M | re.S)
-    if not last and "\\boxed{" not in brief:
+    """The verdict of a support analysis, read the way the scorer reads an answer. Returns empty
+    when the analysis ends unresolved rather than guessing."""
+    matches = list(re.finditer(
+        r"^[\s*_#>-]*(Supported answer|Conclusion|Unresolved)[\s*_]*:[\s*_]*(.+)",
+        brief,
+        re.M,
+    ))
+    if matches:
+        kind, tail = matches[-1].group(1), brief[matches[-1].start(2):]
+        if kind.lower() == "unresolved":
+            return ""
+        raw = tail.strip()
+    elif "\\boxed{" in brief:
+        raw = brief
+    else:
         return ""
-    text = metrics.extract_boxed_answer(last[1] if last else brief)
+    text = metrics.extract_boxed_answer(raw)
     letter = choice and re.match(r"\W*(?:(?:[Oo]ption|[Cc]hoice)\s+)?([A-Z])(?=\s*(?:[^\w\s]|$))", text)
     return letter[1] if letter else text
 
 
 def brief_check(args, ids, params, haystacks):
-    """Score the brief's own conclusion with the official scorer. It leaves the reader out, so a
+    """Score the analysis verdict with the official scorer. It leaves the reader out, so a
     change to the memory is measured in minutes, without the reader's own noise and without a GPU."""
     require("brief" in params and params.get("briefModel") != "none", "This setting writes no brief to check")
     budget = AnswerBudget(int(args.max_usd * UNITS), (JUDGE,))
@@ -257,7 +259,11 @@ def brief_check(args, ids, params, haystacks):
     results = []
     for row, text, timing in ask(args, rows, params, haystacks):
         # A brief can start a paragraph with a record's id too. A record's own line ends after its kind.
-        brief = re.split(r"\n\n\[\S+\] (?:page record|kind of page|site record|page|change|steps|notes|layout)(?: on page \S+?)?(?:, \d+ characters)?\n", text, maxsplit=1)[0]
+        brief = re.split(
+            r"\n\n\[\S+\] (?:page record|kind of page|site record|page|change|steps|notes|layout)(?: on page \S+?)?(?: \([^)\n]*\))?(?:, \d+ characters)?\n",
+            text,
+            maxsplit=1,
+        )[0]
         results.append({"row": row, "context": text, "brief": brief, "conclusion": conclusion(brief, metrics.eval_name(row["eval_function"]) == "mc_choice_match"), **timing})
     # The query server and the judge share one spend file, one after the other.
     AgentOSMemory.shutdown()
@@ -276,7 +282,7 @@ def brief_check(args, ids, params, haystacks):
                 "question_item": row, "answer_gold": row["answer"], "is_unknown": metrics.is_unknown(result["conclusion"]),
                 "response_parsed_boxed": result["conclusion"], "response_raw": result["conclusion"],
             }, judge)[0]
-        except UnreadableJudgement:
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError):
             result["unscored"] = True
             print(f"No readable judgement for {row['id']}, counted as wrong", file=sys.stderr, flush=True)
     flawed = [r for r in results if r["type"].endswith("-abs")]
@@ -322,21 +328,6 @@ def meter_judge(budget):
         return client
 
     metrics._create_openai_client = metered_judge
-
-    # The scorer raises on a judgement it cannot read, with the judge's words in the message. That would
-    # end a run after its last answer, and print them in a public log. Each attempt is a call of its own.
-    score = harness.score_prediction
-
-    def patient_score(row, config):
-        retries = Retries()
-        while True:
-            try:
-                return score(row, config)
-            except (ValueError, TypeError, KeyError, IndexError, AttributeError):
-                unreadable = UnreadableJudgement("The judge gave no readable judgement")
-            sleep(retries.wait(unreadable))
-
-    harness.score_prediction = patient_score
 
 
 def answer(args, ids, params, haystacks):
@@ -390,22 +381,22 @@ def answer(args, ids, params, haystacks):
             try:
                 with budget.reserve(request["model"], upper) as settle:
                     response = await client.chat.completions.create(**request)
-                    choices = getattr(response, "choices", None)
-                    message = getattr(choices[0], "message", None) if choices else None
-                    text = harness.extract_text_from_response_message(message) if message else ""
-                    if not text.strip():
-                        raise EmptyReaderReply("Reader returned no text")
                     settle(response)
-                    usage = harness.extract_usage_dict(response)
-                    # The harness writes its records at the very end. Until then this is the only copy.
-                    with open(kept, "a", encoding="utf-8") as replies:
-                        replies.write(json.dumps({"messages": sha256(json.dumps(messages).encode()).hexdigest(), "text": text, "usage": usage}) + "\n")
-                    return text, usage
-            except (APIConnectionError, APIStatusError, EmptyReaderReply) as error:
-                # The harness would score a bad request as an empty answer.
+                    break
+            except (APIConnectionError, APIStatusError) as error:
+                # The harness would print the provider error message verbatim before continuing.
                 if getattr(error, "status_code", None) == 400:
                     raise RuntimeError("Reader rejected the request (HTTP 400)") from None
                 await asyncio.sleep(retries.wait(error))
+        choices = getattr(response, "choices", None)
+        message = getattr(choices[0], "message", None) if choices else None
+        text = harness.extract_text_from_response_message(message) if message else ""
+        require(text != "", "Model returned empty text")
+        usage = harness.extract_usage_dict(response)
+        # The harness writes its records at the very end. Until then this is the only copy.
+        with open(kept, "a", encoding="utf-8") as replies:
+            replies.write(json.dumps({"messages": sha256(json.dumps(messages).encode()).hexdigest(), "text": text, "usage": usage}) + "\n")
+        return text, usage
 
     meter_judge(budget)
     harness.call_reader_model_async = strict_reader
@@ -417,7 +408,6 @@ def answer(args, ids, params, haystacks):
         "--max-completion-tokens", str(READER_OUTPUT),
         "--evaluator-max-completion-tokens", str(JUDGE_OUTPUT),
         "--reader-max-concurrent-requests", str(READERS_AT_ONCE),
-        "--memory-context-max-tokens", str(params["maxTokens"]),
         "--prompt-build-max-workers", str(args.prompt_build_max_workers),
         "--question-ids", *ids,
     ]
@@ -441,7 +431,7 @@ def report_final(args, ids, params):
         "method": args.method, "tier": args.tier, "domain": args.domain, "questions": len(rows), "commit": os.environ.get("GITHUB_SHA"),
         "settings": {key: value for key, value in params.items() if key != "index"}, "reader": READER, "judge": JUDGE, "accuracy": summary,
         # The reader had the records alone for these.
-        "without_brief": sum("Evidence brief, written by a model" not in json.dumps(r.get("memory_context")) for r in rows)})
+        "without_brief": sum("## Support Analysis" not in json.dumps(r.get("memory_context")) for r in rows)})
     print(json.dumps({"final_run": summary}))
 
 

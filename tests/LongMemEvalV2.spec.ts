@@ -1,14 +1,28 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
+import { encode } from 'gpt-tokenizer';
 import { expect, it } from 'vitest';
 
 const vendor = resolve('vendors/longmemeval-v2');
-const installed = existsSync(resolve('vendors/agentos/node_modules/@framers/agentos/package.json'));
-if (!installed) console.warn('Skipping LongMemEval-V2 server checks because vendors/agentos is not installed');
+const vendorPkg = resolve('vendors/agentos/package.json');
+let installed = false;
+if (existsSync(resolve('vendors/agentos/node_modules/@framers/agentos/package.json'))) {
+  try {
+    createRequire(vendorPkg).resolve('@framers/agentos/memory/page-atlas');
+    installed = true;
+  } catch {
+    installed = false;
+  }
+}
+if (process.env.LME_REQUIRE_VENDOR === '1' && !installed) {
+  throw new Error('Expected @framers/agentos/memory/page-atlas in vendors/agentos');
+}
+if (!installed) console.warn('Skipping LongMemEval-V2 server checks because vendors/agentos page-atlas is not installed');
 const serverTest = it.skipIf(!installed);
 const env = { ...process.env, LME_FAKE: '1', OPENAI_API_KEY: '', LME_SPEND_FILE: '' };
 
@@ -35,7 +49,7 @@ serverTest('retrieves only inserted evidence, including when checking a named co
       join(vendor, 'build-index.mjs'), '--input', input, '--index', dir,
       '--notes-model', 'none', '--max-usd', '0',
     ], { env });
-    const config = { index: dir, setting: 'fast', briefModel: 'none', notesModel: 'none' };
+    const config = { index: dir, setting: 'evidence', notesModel: 'none' };
     const commands = [
       { op: 'open', view: 'a', config },
       { op: 'open', view: 'b', config: { ...config, maxTokens: 320 } },
@@ -70,20 +84,21 @@ serverTest('retrieves only inserted evidence, including when checking a named co
       }) as string[] };
     });
     expect(replies).toHaveLength(commands.length);
-    // Every reply opens with the note on how to read the records. A premise line comes second.
+    // Context items contain no global fixed coaching header; any premise note comes first, then records.
     const firstRecord = (items: string[]) => items.find(item => item.startsWith('['));
     const real = replies[5].items;
-    expect(real[0]).toMatch(/^Records of earlier sessions on these sites\. A page record merges every recording of one page/);
+    expect(real.join('\n')).not.toMatch(/Records of earlier sessions on these sites/);
+    expect(real[0]).toMatch(/^\[P\d+\] page record \(complete outline\)\n/);
     expect(real.every(item => item.endsWith('\n\n'))).toBe(true);
-    expect(replies[7].items[1]).toMatch(/\n\n$/);
+    expect(replies[7].items[0]).toMatch(/\n\n$/);
     expect(firstRecord(real)).toContain('Vane pitch');
     expect(real.join('\n')).not.toMatch(/no page|does not show|CANARY|Vault|\[42\]/i);
     expect(replies[6].items.join('\n')).toContain('CANARY');
     expect(replies[6].items.join('').length).toBeLessThanOrEqual(1024);
     expect(replies[6].items.join('\n')).not.toMatch(/Observatory|Harbour/);
-    expect(replies[7].items[1]).toMatch(/No page in memory shows .*Vane pitch override.*Vane pitch.*Observatory/);
+    expect(replies[7].items[0]).toMatch(/No page in memory shows .*Vane pitch override.*Vane pitch.*Observatory/);
     expect(replies[7].items.join('\n')).not.toMatch(/CANARY|Vault/);
-    expect(replies[8].items[1]).toMatch(/Observatory.*does not show.*Tide offset.*Harbour/);
+    expect(replies[8].items[0]).toMatch(/Observatory.*does not show.*Tide offset.*Harbour/);
     expect(firstRecord(replies[9].items)).toContain('Tide offset');
     const layout = replies[9].items.find(item => item.startsWith('[P') && item.includes('Harbour'));
     expect(layout).toContain('textbox "Tide offset" (= 3, required)');
@@ -92,7 +107,7 @@ serverTest('retrieves only inserted evidence, including when checking a named co
     for (const reply of replies.slice(10, 14)) {
       expect(reply.items.join('\n')).not.toMatch(/no page|does not show/i);
     }
-    expect(replies[14].items[1]).toMatch(/No page in memory shows .*Vane”/);
+    expect(replies[14].items[0]).toMatch(/No page in memory shows .*Vane”/);
     for (const reply of replies.slice(15, 18)) {
       expect(reply.items.join('\n')).not.toMatch(/no page|does not show/i);
     }
@@ -340,9 +355,10 @@ serverTest('scores packed sessions as the AgentOS keyword index does', () => {
     tied.insert(prepareSession({ key: 'tie', id: 'tie', docs, pages: [{ title: 'Tie', kind: 'tie', names: [] }] }));
     assert.equal(tied.lexical('amber basalt', 1)[0].score, reference.search('amber basalt', 1)[0].score);
     const first = { kind: 'page', id: 'one', text: 'A' };
-    const chunks = pack([{ ...first, text: 'a'.repeat(950) + '\n' + 'b'.repeat(4000) }], null, 750);
+    const tail = Array.from({ length: 600 }, (_, i) => 'entry_' + (1000 + i)).join(' ');
+    const chunks = pack([{ ...first, text: 'a'.repeat(950) + '\n' + tail }], null, 260);
     assert.ok(chunks.every(item => item.value.length <= 1200));
-    assert.ok(chunks[1].value.endsWith('a\n'));
+    assert.ok(chunks[0].value.endsWith('a\n'));
     assert.ok(chunks.at(-1).value.endsWith('\n(record cut here)\n\n'));
     console.log('same scores');
   `, pathToFileURL(join(vendor, 'search.mjs')).href], { env, encoding: 'utf8' });
@@ -448,7 +464,7 @@ it('writes a page once in plain words and names the element an action touched', 
   expect(report).toContain('plain page');
 });
 
-it('merges every recording of a page into one record', () => {
+serverTest('merges every recording of a page into one record', () => {
   execFileSync(process.execPath, ['--input-type=module', '-e', String.raw`
     import assert from 'node:assert/strict';
     const { sliceSession } = await import(process.argv[1]);
@@ -503,7 +519,7 @@ it('merges every recording of a page into one record', () => {
   `, ...['slices.mjs', 'atlas.mjs', 'outline.mjs'].map(file => pathToFileURL(join(vendor, file)).href)], { env });
 });
 
-it('compares sibling pages and the states of one page, and keeps the header of a site once', () => {
+serverTest('compares sibling pages and the states of one page, and keeps the header of a site once', () => {
   execFileSync(process.execPath, ['--input-type=module', '-e', String.raw`
     import assert from 'node:assert/strict';
     const { Atlas, outlinesOf } = await import(process.argv[1]);
@@ -695,9 +711,9 @@ serverTest('keeps what only one recording of a page shows', () => {
       env, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
     }).trim().split('\n').slice(-2).map(line => JSON.parse(line).items.map((item: { value: string }) => item.value).join(''));
     // The record shows the outline of one of the two. The other one's notice is added when a question asks for it.
-    expect(replies[0].match(/^\[P1\] page record\n[^[]*/m)?.[0]).toContain('Payment failed because of frost');
-    expect(replies[1].match(/^\[P1\] page record\n[^[]*/m)?.[0]).toContain('Payment pending since breakfast');
-    expect(replies.join('')).toMatch(/From other recordings of this page that the search found\nSession \w+, step 0 showed: Payment/);
+    expect(replies[0].match(/^\[P1\] page record \(complete outline\)\n[^[]*/m)?.[0]).toContain('Payment failed because of frost');
+    expect(replies[1].match(/^\[P1\] page record \(complete outline\)\n[^[]*/m)?.[0]).toContain('Payment pending since breakfast');
+    expect(replies.join('')).toMatch(/From other matched recordings of Status \(P1\)\nSession \w+, step 0 showed: Payment/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -720,7 +736,7 @@ serverTest('keeps the matched lines of a cited record that is too long', () => {
       const usage = { prompt_tokens: 20, completion_tokens: 5 };
       globalThis.fetch = async (url, options) => Response.json(url.endsWith('/embeddings')
         ? { usage, data: JSON.parse(options.body).input.map((_, index) => ({ index, embedding: Array(256).fill(1) })) }
-        : { usage, choices: [{ finish_reason: 'stop', message: { content: 'Seen on [P1].\nConclusion: It failed' } }] });
+        : { usage, choices: [{ finish_reason: 'stop', message: { content: 'Seen on [P1].\nSupported answer: It failed' } }] });
     `);
     const paid = { ...env, LME_FAKE: '0', OPENAI_API_KEY: 'stub', LME_MAX_USD: '5', LME_TRACE_FILE: '' };
     execFileSync(process.execPath, ['--import', stub, join(vendor, 'build-index.mjs'), '--input', input,
@@ -735,7 +751,7 @@ serverTest('keeps the matched lines of a cited record that is too long', () => {
     });
     const text = JSON.parse(stdout.trim().split('\n').at(-1)!).items.map((item: { value: string }) => item.value).join('');
     // The outline gives way, and what the search found in the other recording stays.
-    expect(text).toMatch(/\n\[P1\] page record, \d+ characters\nPage P1 · Status [^]*\n\(record cut here\)\nFrom other recordings of this page that the search found\nSession dusk, step 0 showed: Payment failed because of frost/);
+    expect(text).toMatch(/^## Support Analysis\nSeen on \[P1\]\.\nSupported answer: It failed\n\n\[P1\] page record \(excerpt\)\nPage P1 · Status [^]*\n\(record cut here\)\nFrom other matched recordings of Status \(P1\)\nSession dusk, step 0 showed: Payment failed because of frost/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -760,7 +776,7 @@ serverTest('goes on without a brief, and stops when too many queries have none',
         if (kind === 'away' && number % 3 === (embedding ? 1 : 2)) return new Response(null, { status: 429, headers: { 'retry-after': '0' } });
         return Response.json(embedding
           ? { usage, data: JSON.parse(options.body).input.map((_, index) => ({ index, embedding: Array(256).fill(1) })) }
-          : { usage, choices: [{ finish_reason: 'stop', message: { content: 'Conclusion: Vane pitch' } }] });
+          : { usage, choices: [{ finish_reason: 'stop', message: { content: 'Supported answer: Vane pitch' } }] });
       };
     `);
     const paid = { ...env, LME_FAKE: '0', OPENAI_API_KEY: 'stub', LME_MAX_USD: '5', LME_TRACE_FILE: '' };
@@ -779,7 +795,7 @@ serverTest('goes on without a brief, and stops when too many queries have none',
       const replies = stdout.trim().split('\n').map(line => JSON.parse(line));
       const answered: string[] = replies.filter(({ items }) => items).map(({ items }) => items.map((item: { value: string }) => item.value).join(''));
       for (const text of answered) expect(text).toContain('textbox "Vane pitch"');
-      return { briefs: answered.map(text => text.includes('Evidence brief')), error: replies.at(-1).error };
+      return { briefs: answered.map(text => text.includes('## Support Analysis')), error: replies.at(-1).error };
     };
     // Nine refusals, a brief, and nine more. A refusal is no outage, so only the tenth in a row ends it.
     const refused = ask('refused');
@@ -815,12 +831,14 @@ serverTest('lets the writer of a brief open pages and search, then puts what it 
           data: body.input.map((_, index) => ({ index, embedding: Array(256).fill(1) })) });
         appendFileSync(process.env.STUB_LOG, options.body + '\n');
         if (++turn === 2) return Response.json({ error: { code: 'too_long', message: 'CANARY' } }, { status: 400 });
-        if (turn > 5) return new Response(null, { status: 429, headers: { 'retry-after': '0' } });
+        if (turn > 4) return new Response(null, { status: 429, headers: { 'retry-after': '0' } });
         const message = turn === 1 ? { content: null, tool_calls: [
           call('a', 'open_pages', '{"pages":["P2","P99"]}'), call('b', 'search', '{"queries":["Vane pitch"]}'),
           call('c', 'open_session', '{"session":"wind","from":0,"to":0}'), call('d', 'search', 'not json'),
           call('e', 'search', '{"queries":"Tide offset"}'), call('f', 'open_pages', '{"pages":[null,""]}'),
-        ] } : { content: 'The Harbour page lists one field [P2].\nConclusion: ' + (turn === 3 ? 'The records do not establish the field.' : 'Tide offset') };
+        ] } : turn === 3
+          ? { content: 'The Harbour page lists "Tide offset" and "Phantom control" [P2] alongside Priority P1.\nUnresolved: Only the arrival state was recorded.' }
+          : { content: 'The Harbour page lists "Tide offset" [P2].\nSupported answer: Tide offset' };
         return Response.json({ usage, choices: [{ finish_reason: 'stop', message }] });
       };
     `);
@@ -844,29 +862,33 @@ serverTest('lets the writer of a brief open pages and search, then puts what it 
     });
     const replies = stdout.trim().split('\n').map(line => JSON.parse(line)).filter(({ items }) => items);
     const items: string[] = replies[0].items.map((item: { value: string }) => item.value);
-    expect(items[1]).toContain('Conclusion: Tide offset');
-    expect(items.find(item => item.startsWith('['))).toMatch(/^\[P2\] page record\nPage P2 · Harbour/);
+    // Unresolved output is preserved directly without a second forced settle() call, and fabricated quotes are stripped.
+    expect(items[0]).toContain('## Support Analysis');
+    expect(items[0]).toContain('"Tide offset"');
+    expect(items[0]).toContain('Phantom control (unverified quote)');
+    expect(items[0]).not.toContain('"Phantom control"');
+    expect(items[0]).toContain('Unresolved: Only the arrival state was recorded.');
+    expect(items.find(item => item.startsWith('['))).toMatch(/^\[P2\] page record \(complete outline\)\nPage P2 · Harbour/);
     const sent = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    const requests = sent.slice(0, 4);
-    // After the fifth reply the provider stays away. The records found still go to the reader.
-    expect(sent).toHaveLength(10);
+    const requests = sent.slice(0, 3);
+    // 3 calls for view v (no settle retry) + 1 call for view w query 1 + 5 attempts on 429 for view w query 2 = 9.
+    expect(sent).toHaveLength(9);
+    expect(sent[3].service_tier).toBeUndefined();
     const last = replies[2].items.map((item: { value: string }) => item.value).join('');
     expect(last).toContain('textbox "Tide offset"');
-    expect(last).not.toContain('Evidence brief');
+    expect(last).not.toContain('## Support Analysis');
     // The balanced setting reads once, with the picture, and has nothing to look things up with.
-    expect(sent[4].tools).toBeUndefined();
-    expect(sent[4].messages[0].content).not.toMatch(/Looking up|page list/);
-    expect(sent[4].messages[1].content[1].image_url.url).toBe('data:image/png;base64,' + Buffer.from('pixels').toString('base64'));
-    expect(replies[1].items.map((item: { value: string }) => item.value).join('')).toContain('Conclusion: Tide offset');
-    // The second request is refused. The brief is then asked for without further lookups, and with
-    // more thought. That brief leaves the question open, so the writer has to decide.
-    expect(requests.map(({ tool_choice }) => tool_choice)).toEqual(['auto', 'auto', undefined, undefined]);
-    expect(requests.map(({ reasoning_effort }) => reasoning_effort)).toEqual(['none', 'none', 'low', 'low']);
+    expect(sent[3].tools).toBeUndefined();
+    expect(sent[3].messages[0].content).not.toMatch(/Lookup protocol|page list/);
+    expect(sent[3].messages[1].content[1].image_url.url).toBe('data:image/png;base64,' + Buffer.from('pixels').toString('base64'));
+    expect(replies[1].items.map((item: { value: string }) => item.value).join('')).toContain('Supported answer: Tide offset');
+    // The second request is refused. The analysis is then asked for once without further lookups or forced retry.
+    expect(requests.map(({ tool_choice }) => tool_choice)).toEqual(['auto', 'auto', undefined]);
+    expect(requests.map(({ reasoning_effort }) => reasoning_effort)).toEqual(['none', 'none', 'low']);
     // It is a request of its own: the records asked for first, and nothing of the search.
     expect(requests[2].messages.map(({ role }: { role: string }) => role)).toEqual(['system', 'user']);
-    expect(requests[2].messages[1].content[0].text).toMatch(/^Records, the ones looked up for the question first\n\n\[P2\] page record\n/);
-    expect(JSON.stringify(requests[2].messages)).not.toMatch(/the word ready|open_pages/);
-    expect(requests[3].messages.at(-1).content).toMatch(/leaves the question open/);
+    expect(requests[2].messages[1].content[0].text).toMatch(/^Records, the ones looked up for the question first\n\n\[P2\] page record \(complete outline\)\n/);
+    expect(JSON.stringify(requests[2].messages)).not.toMatch(/the word ready|open_pages|indirect evidence/i);
     expect(requests[0].messages[1].content[0].text).toMatch(/P1 \| Observatory .*\nP2 \| Harbour/);
     const answers = requests[1].messages.slice(3);
     expect(answers.map((message: { tool_call_id: string }) => message.tool_call_id)).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
@@ -879,7 +901,10 @@ serverTest('lets the writer of a brief open pages and search, then puts what it 
     expect(requests[2].messages[1].content[0].text).toContain('textbox "Vane pitch"');
     for (const i of [3, 5]) expect(answers[i].content).toContain('Unknown request');
     expect(answers[4].content).not.toContain('Unknown request');
-    expect(JSON.parse(readFileSync(paid.LME_TRACE_FILE, 'utf8').split('\n')[0]).cited).toEqual(['P2']);
+    // Unbracketed "Priority P1" does not pull P1 into cited records when [P2] is explicitly bracketed.
+    const firstTrace = JSON.parse(readFileSync(paid.LME_TRACE_FILE, 'utf8').split('\n')[0]);
+    expect(firstTrace.cited).toEqual(['P2']);
+    expect(firstTrace.trace).toContainEqual({ name: 'unverified_quotes', quotes: ['Phantom control'] });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -898,15 +923,15 @@ serverTest('lets three readers conclude alone, and weighs their briefs only when
       const usage = { prompt_tokens: 20, completion_tokens: 5 };
       const said = [
         // Two of three agree, in other words.
-        'Vane pitch [P1]', 'Tide offset [P2]', '“Tide offset.” (indirect evidence) [P2]',
+        'Supported answer: Vane pitch [P1]', 'Supported answer: Tide offset [P2]', 'Supported answer: “Tide offset.” [P2]',
         // Nobody does, and one leaves it open. Then the weighing reply.
-        'C. The third [P1]', '\\boxed{\\text{B. Cannot\\ be\\ seen}} [P2]', 'The records do not say.', 'B. The second one [P2]',
+        'Supported answer: C. The third [P1]', 'Supported answer: \\boxed{\\text{B. Cannot\\ be\\ seen}} [P2]', 'Unresolved: The records do not say.', 'Supported answer: B. The second one [P2]',
         // One reading is refused, and so is the weighing reply.
-        'refused', 'The records do not say.', 'C. The third [P1]', 'refused',
+        'refused', 'Unresolved: The records do not say.', 'Supported answer: C. The third [P1]', 'refused',
         // Two of three name the same two choices, in another order.
-        'A. Blue and D. Red [P1]', 'A, C [P2]', 'C and A [P1]',
-        // What the site does not support is an answer. What the records do not support is none.
-        'Attachments are not supported. [P1]', 'The claim is not supported by any of the records.', 'Attachments are not supported [P2]',
+        'Supported answer: A. Blue and D. Red [P1]', 'Supported answer: A, C [P2]', 'Supported answer: C and A [P1]',
+        // What the site does not support is an answer. What the records do not support is unresolved.
+        'Supported answer: Attachments are not supported. [P1]', 'Unresolved: The claim is not supported by any of the records.', 'Supported answer: Attachments are not supported [P2]',
       ];
       const waiting = [];
       globalThis.fetch = async (url, options) => {
@@ -922,7 +947,7 @@ serverTest('lets three readers conclude alone, and weighs their briefs only when
         });
         if (words === 'refused') return Response.json({ error: { code: 'invalid_prompt' } }, { status: 400 });
         const [, cited] = words.match(/ (\[P\d\])$/) ?? [];
-        return Response.json({ usage, choices: [{ finish_reason: 'stop', message: { content: 'Seen in ' + (cited ?? 'none') + '.\nConclusion: ' + words.replace(/ \[P\d\]$/, '') } }] });
+        return Response.json({ usage, choices: [{ finish_reason: 'stop', message: { content: 'Seen in ' + (cited ?? 'none') + '.\n' + words.replace(/ \[P\d\]$/, '') } }] });
       };
     `);
     const paid = { ...env, LME_FAKE: '0', OPENAI_API_KEY: 'stub', STUB_LOG: log, LME_MAX_USD: '5', LME_TRACE_FILE: '' };
@@ -946,18 +971,18 @@ serverTest('lets three readers conclude alone, and weighs their briefs only when
     const sent = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line).messages[1].content[0].text as string);
     // Three readings settle the first question, and the others need one more reply.
     expect(sent).toHaveLength(17);
-    expect(replies[0]).toContain('Conclusion: Tide offset');
-    expect(replies[1]).toContain('Conclusion: B. The second one');
+    expect(replies[0]).toContain('Supported answer: Tide offset');
+    expect(replies[1]).toContain('Supported answer: B. The second one');
     // With a reading and the last reply refused, the one brief that concludes is left.
-    expect(replies[2]).toContain('Conclusion: C. The third');
-    expect(replies[3]).toContain('Conclusion: A, C');
-    expect(replies[4]).toContain('Conclusion: Attachments are not supported');
+    expect(replies[2]).toContain('Supported answer: C. The third');
+    expect(replies[3]).toContain('Supported answer: A, C');
+    expect(replies[4]).toContain('Supported answer: Attachments are not supported');
     // The same records, each time in another order.
     const records = (text: string) => text.match(/^\[[^\]]+\] (?=page|site|kind|steps|change|layout|notes)/gm)!;
     expect(new Set(sent.slice(0, 3)).size).toBe(3);
     for (const text of sent.slice(1, 3)) expect(records(text).sort()).toEqual(records(sent[0]).sort());
     // The last reply sees the briefs, the open one too, and the records they cite.
-    for (const part of ['Brief 1\n', 'Conclusion: B. Cannot be seen', 'Brief 3\n', 'The records do not say.', '[P1] page record', '[P2] page record']) expect(sent[6]).toContain(part);
+    for (const part of ['Brief 1\n', 'Supported answer: B. Cannot be seen', 'Brief 3\n', 'Unresolved: The records do not say.', '[P1] page record', '[P2] page record']) expect(sent[6]).toContain(part);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1024,7 +1049,7 @@ with patch('agentos_memory.subprocess.Popen', lambda cmd, **kw: spawn([sys.execu
 `], { env, cwd: vendor, timeout: 10000 });
 });
 
-it('meters the launcher’s reader and judge through refusals, incomplete replies and concurrent calls', () => {
+it('meters the launcher’s reader and judge without resampling empty replies or malformed judgements', () => {
   execFileSync('python3', ['-B', '-c', String.raw`
 import asyncio, json, os, sys, tempfile
 from pathlib import Path
@@ -1057,11 +1082,11 @@ def request(args, messages):
                 extra_body={"top_k": 20})
 
 def scoring(row, config):
-    """Reads a judgement the way the official scorer does, and raises with the judge's words."""
+    """Reads a judgement the way the official scorer does."""
     reply = metrics._create_openai_client().chat.completions.create(model=run.JUDGE, max_completion_tokens=10)
     label = json.loads(reply.choices[0].message.content)["label"]
     if label not in {0, 1}:
-        raise ValueError("The reference says CANARY")
+        raise ValueError("Invalid judge label")
     return bool(label), "", False
 
 harness = Box(BadRequestError=Status, score_prediction=scoring, build_reader_request=request, create_async_client=lambda *args: client(read),
@@ -1078,7 +1103,9 @@ sys.modules["openai"] = Box(APIConnectionError=ConnectionError, APIStatusError=S
                             OpenAIError=Exception, RateLimitError=Limited)
 import run
 
-# How long a call is made again: an outage for a quarter of an hour, a slow or unreadable reply five times.
+assert "agentos_evidence" in run.METHODS
+assert not hasattr(run, "EmptyReaderReply") and not hasattr(run, "UnreadableJudgement")
+
 def waits(error, each=0):
     retries, total = run.Retries(), 0
     with patch.object(run, "monotonic", lambda: 1 + total):
@@ -1089,32 +1116,35 @@ def waits(error, each=0):
                 assert last is error
                 return sum(retries.counts.values()), total
 assert waits(Status(503)) == (20, 843) and waits(ConnectionError()) == (20, 843)
-# A limit that says "in a second" is waited for as long.
 hasty = Limited(429)
 hasty.response = Box(headers={"retry-after": "1"})
 assert waits(hasty)[0] == 20 and waits(hasty)[1] >= 843
-# An outage whose every call takes ten minutes to fail may not fill the hours of a run.
 assert waits(Status(503), each=599)[0] == 5
-assert waits(Slow()) == (5, 15) and waits(run.EmptyReaderReply()) == (5, 15)
+assert waits(Slow()) == (5, 15)
 assert waits(Status(404)) == (1, 0) and waits(Limited(429))[0] == 20
 
-for brief, answer in [("Two rows [P1].\n**Conclusion:** Four", "Four"), ("[P1]\nConclusion: \\boxed{Four}", "Four"),
+for brief, answer in [("Two rows [P1].\n**Supported answer:** Four", "Four"),
+                      ("Two rows [P1].\n**Conclusion:** Four", "Four"),
+                      ("[P1]\nSupported answer: \\boxed{Four}", "Four"),
+                      ("Observed [P1].\nUnresolved: \\boxed{Four}", ""),
                       ("\\boxed{Four}", "Four"), ("The records do not say.", "")]:
     assert run.conclusion(brief) == answer, brief
-assert run.conclusion("Conclusion: C. “Blue anchor” [P3]", choice=True) == "C"
-assert run.conclusion("Conclusion: A list of both", choice=True) == "A list of both"
+assert run.conclusion("Supported answer: C. “Blue anchor” [P3]", choice=True) == "C"
+assert run.conclusion("Supported answer: A list of both", choice=True) == "A list of both"
 
-# The brief check: one right, one wrong, one without a conclusion, one false premise seen through, one the judge cannot settle.
-cases = dict(right=("static", "[P3] has rows.\n\n[P4] has more.\n\nConclusion: Four"), wrong=("static", "Conclusion: Five"),
-             silent=("static", "The records are short."), flawed=("static-abs", "Conclusion: \\boxed{Four}"), mute=("static-abs", "Conclusion: Six"))
+cases = dict(right=("static", "[P3] has rows.\n\n[P4] has more.\n\nSupported answer: Four"),
+             wrong=("static", "Supported answer: Five"),
+             silent=("static", "Unresolved: The records are short."),
+             flawed=("static-abs", "Supported answer: \\boxed{Four}"),
+             mute=("static-abs", "Supported answer: Six"))
 def score(row, judge):
     if row["response_raw"] == "Six":
-        raise run.UnreadableJudgement("none")
+        raise ValueError("none")
     return row["response_parsed_boxed"] == "Four" and not row["is_unknown"], "", False
 saved, budgets = {}, []
 with patch.multiple(run, AnswerBudget=lambda limit, models: budgets.append(models), meter_judge=lambda budget: None, AgentOSMemory=Box(shutdown=lambda: None),
                     load_questions=lambda root, domain: [dict(id=key, question_type=kind, question="?", answer="Four", eval_function="phrase|") for key, (kind, _) in cases.items()],
-                    ask=lambda args, rows, params, haystacks: ((row, "Note\n\nBrief:\n" + cases[row["id"]][1] + "\n\n[P4] page record\nConclusion: Nine", dict(seconds=2.0, tokens_kept=5)) for row in rows),
+                    ask=lambda args, rows, params, haystacks: ((row, "## Support Analysis\n" + cases[row["id"]][1] + "\n\n[P4] page record (complete outline)\nSupported answer: Nine", dict(seconds=2.0, tokens_kept=5)) for row in rows),
                     write_json=lambda path, payload: saved.update({path.name: payload})):
     harness.score_prediction = score
     metrics.eval_name, metrics.is_unknown = (lambda spec: spec.split("|")[0]), (lambda text: text == "UNKNOWN")
@@ -1125,7 +1155,6 @@ with patch.multiple(run, AnswerBudget=lambda limit, models: budgets.append(model
         assert False
     except RuntimeError as error:
         assert "no brief" in str(error)
-# It pays the judge and no reader.
 assert budgets == [(run.JUDGE,)]
 summary = saved["brief_summary.json"]
 assert [summary[key] for key in ("count", "ordinary_count", "false_premise_count", "no_conclusion", "unscored")] == [5, 3, 2, 1, 1], summary
@@ -1156,11 +1185,20 @@ async def exercise():
     async def ask():
         return await harness.call_reader_model_async(reader, Box(timeout_seconds=600), [])
     with patch.object(asyncio, "sleep") as wait:
-        responses.extend([Limited(429), Status(500), Box(choices=[]), reply("  "), reply()])
+        responses.extend([Limited(429), Status(500), reply()])
         assert (await ask())[0] == "ok"
         assert wait.await_args_list[0].args == (65,)
         upper = len(json.dumps(calls[-1])) + 128 + 20000
-        assert int(path.read_text()) == (3 * upper + 6) * 1000
+        assert int(path.read_text()) == (upper + 6) * 1000
+        # Empty reader text fails immediately on the first response without resampling.
+        responses.extend([reply("  "), reply("should-not-be-called")])
+        try:
+            await ask()
+            assert False
+        except RuntimeError as error:
+            assert "empty text" in str(error)
+        assert len(responses) == 1
+        responses.clear()
         for bad, retained in [(Status(400), False), (reply(count=0), True)]:
             before = int(path.read_text())
             responses.append(bad)
@@ -1178,23 +1216,22 @@ async def exercise():
         assert "usage" in str(error)
     assert int(path.read_text()) > before
 
-    # A judge whose reply cannot be read is asked again, and never quoted.
-    with patch.object(run, "sleep"):
-        judgements.extend([Box(choices=[], usage=Box(prompt_tokens=4, completion_tokens=2)), reply('{"label": []}'), reply('{"label": 7}'), reply('{"label": 1}')])
-        assert harness.score_prediction({}, {})[0] is True and not judgements
-        judgements.extend([reply("The reference says CANARY")] * 5)
-        try:
-            harness.score_prediction({}, {})
-            assert False
-        except run.UnreadableJudgement as error:
-            assert "CANARY" not in str(error) and error.__suppress_context__
-    # Both wait through an outage of more calls than any other failure is allowed.
+    # Malformed judge output fails immediately without resampling, matching unmodified upstream harness.py.
+    judgements.extend([reply("not json"), reply('{"label": 1}')])
+    try:
+        harness.score_prediction({}, {})
+        assert False
+    except ValueError:
+        pass
+    assert len(judgements) == 1
+    judgements.clear()
+
+    # Both wait through transient HTTP outages without resampling valid responses.
     with patch.object(asyncio, "sleep"), patch.object(run, "sleep"):
-        responses.extend([Status(409)] * 15 + [reply("  "), Status(409), reply()])
+        responses.extend([Status(409)] * 15 + [Status(500), reply()])
         assert (await ask())[0] == "ok" and not responses
         judgements.extend([Status(503)] * 15 + [Slow(), Status(503), reply('{"label": 1}')])
         assert harness.score_prediction({}, {})[0] is True and not judgements
-    # Every reply of the reader that was paid for is on disk before the run ends.
     kept = [json.loads(line) for line in (path.parent / "reader_replies.jsonl").read_text().splitlines()]
     assert [row["text"] for row in kept] == ["ok", "ok"] and kept[0]["usage"]["completion_tokens"] == 2
 
@@ -1227,6 +1264,8 @@ async def exercise():
     assert int(path.read_text()) == before + 8 * 6000
 
 def main():
+    # Upstream --memory-context-max-tokens stays at its unmodified 200000 default.
+    assert "--memory-context-max-tokens" not in sys.argv
     sys.argv = ["evaluation.harness"]
     harness.main()
 
@@ -1252,9 +1291,8 @@ with tempfile.TemporaryDirectory() as root:
                 assert False
             except RuntimeError as error:
                 assert reason in str(error), error
-    # Only a complete final run is marked as one.
     os.makedirs(root + "/done")
-    Path(root, "done/per_question.jsonl").write_text('{"question_id": "a", "score_bool": true, "memory_context": [{"value": "Evidence brief, written by a model"}]}\n{"question_id": "b", "score_bool": false}\n')
+    Path(root, "done/per_question.jsonl").write_text('{"question_id": "a", "score_bool": true, "memory_context": [{"value": "## Support Analysis\\nSupported answer: ok"}]}\n{"question_id": "b", "score_bool": false}\n')
     done = Box(method="agentos_fast", tier="small", domain="web", data_root=Path(root), output_dir=Path(root, "done"))
     with patch.object(run.subprocess, "check_output", lambda command: '["a"]'), patch.object(run, "write_json", lambda path, payload: saved.update({path.name: payload})):
         run.report_final(done, ["b", "a"], {"index": "/secret/place", "candidates": 40})
@@ -1270,4 +1308,260 @@ with tempfile.TemporaryDirectory() as root:
                domain="web", output_dir=Path(root), prompt_build_max_workers=1)
     run.answer(args, ["q"], {"maxTokens": 100}, {"q": []})
 `], { env, cwd: vendor, timeout: 10000 });
+});
+
+serverTest('shares zero fixed reader-instruction sentences across unrelated queries on disjoint pages', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lme-disjoint-'));
+  try {
+    const observatory = session('obs-1', 'Observatory', 'Vane pitch');
+    const harbourA = {
+      id: 'harbour-1',
+      goal: 'Mooring',
+      outcome: 'success',
+      states: [{
+        step: 0,
+        url: 'https://harbour.test/berths',
+        accessibility_tree: "RootWebArea 'Harbour'\n  button 'Drop anchor'",
+      }],
+    };
+    const harbourB = { ...harbourA, id: 'harbour-2' };
+    const rows = [observatory, harbourA, harbourB];
+    const input = join(dir, 'sessions.jsonl');
+    writeFileSync(input, rows.map(row => JSON.stringify(row)).join('\n'));
+    execFileSync(process.execPath, [
+      join(vendor, 'build-index.mjs'), '--input', input, '--index', dir,
+      '--notes-model', 'none', '--max-usd', '0',
+    ], { env });
+    const commands = [
+      { op: 'open', view: 'a', config: { index: dir, setting: 'evidence', candidates: 1, reranked: 1, notesModel: 'none' } },
+      ...rows.map(trajectory => ({ op: 'insert', view: 'a', trajectory })),
+      { op: 'finalize', view: 'a' },
+      { op: 'query', view: 'a', question: 'What input appears on Observatory?' },
+      { op: 'query', view: 'a', question: 'What action appears on Harbour?' },
+      { op: 'close', view: 'a' },
+    ];
+    const stdout = execFileSync(process.execPath, [join(vendor, 'server.mjs')], {
+      env, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
+    });
+    const parsed = stdout.trim().split('\n').map(line => JSON.parse(line));
+    expect(parsed[4]).toEqual({ ok: true, pages: 2, kinds: 0 });
+    const firstText: string = parsed[5].items.map((item: { value: string }) => item.value).join('');
+    const secondText: string = parsed[6].items.map((item: { value: string }) => item.value).join('');
+    expect(firstText).toContain('[P1] page record (complete outline)');
+    expect(secondText).toContain('[P2] page record (complete outline)');
+
+    const toSentences = (text: string) =>
+      text
+        .split(/(?<=[.!?])\s+|\n+/)
+        .map(part => part.trim())
+        .filter(Boolean);
+    const firstSet = new Set(toSentences(firstText));
+    const shared = toSentences(secondText).filter(sentence => firstSet.has(sentence));
+    expect(shared).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+serverTest('enforces exact BPE token budgets on symbol-dense web tables and marks truncated pages as excerpts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lme-bpe-'));
+  try {
+    const denseRows = Array.from(
+      { length: 220 },
+      (_, i) => `  row 'R${i}'\n    gridcell '$${i}.99 | #A-${1000 + i} = [OK/WARN] (75%)'\n    gridcell 'sku_${i}_x/y:z'`,
+    ).join('\n');
+    const ledger = {
+      id: 'ledger',
+      goal: 'Audit dense table',
+      outcome: 'success',
+      states: [{
+        step: 0,
+        url: 'https://finance.test/ledger',
+        accessibility_tree: `RootWebArea 'Ledger'\n  table 'Ledger'\n${denseRows}`,
+      }],
+    };
+    const input = join(dir, 'sessions.jsonl');
+    writeFileSync(input, JSON.stringify(ledger));
+    execFileSync(process.execPath, [
+      join(vendor, 'build-index.mjs'), '--input', input, '--index', dir,
+      '--notes-model', 'none', '--max-usd', '0',
+    ], { env });
+    const budgetLimit = 500;
+    const commands = [
+      { op: 'open', view: 'v', config: { index: dir, setting: 'evidence', maxTokens: budgetLimit, notesModel: 'none' } },
+      { op: 'insert', view: 'v', trajectory: ledger },
+      { op: 'query', view: 'v', question: 'What rows are in the Ledger table?' },
+      { op: 'close', view: 'v' },
+    ];
+    const stdout = execFileSync(process.execPath, [join(vendor, 'server.mjs')], {
+      env, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
+    });
+    const items: { type: string; value: string }[] = JSON.parse(stdout.trim().split('\n')[2]).items;
+    const totalBpeTokens = items.reduce((sum, item) => sum + encode(item.value).length + 4, 24);
+    expect(totalBpeTokens).toBeLessThanOrEqual(budgetLimit);
+    const joined = items.map(item => item.value).join('');
+    expect(joined).toMatch(/^\[P1\] page record \(excerpt\)\n/);
+    expect(joined).toContain('(record cut here)');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+serverTest('eagerly settles view.finalize() pages and sibling kinds before query execution', () => {
+  const report = execFileSync(process.execPath, ['--input-type=module', '-e', String.raw`
+    import assert from 'node:assert/strict';
+    const { View, prepareSession } = await import(process.argv[1]);
+    const { sliceSession } = await import(process.argv[2]);
+    const view = new View();
+    const shared = ['link "Matches"', 'link "Trophies"', 'button "Follow"', 'button "Report"', 'textbox "Note"'];
+    for (const [index, member] of ['ada', 'bo', 'cy'].entries()) {
+      const tree = "RootWebArea '" + member + " | Club'\n" + shared.map(line => {
+        const [, role, label] = line.match(/^(\w+) "([^"]+)"$/);
+        return '  ' + role + " '" + label + "'";
+      }).join('\n');
+      const sliced = sliceSession({
+        id: 'sess-' + member,
+        goal: 'Visit ' + member,
+        outcome: 'done',
+        states: [{ step: 0, url: 'https://club.test/member/' + member, accessibility_tree: tree }],
+      });
+      const vector = Buffer.from(Float32Array.from({ length: 256 }, (_, i) => (i === index ? 1 : 0)).buffer).toString('base64');
+      const docs = sliced.docs.map(doc => ({ ...doc, vector }));
+      view.insert(prepareSession({ key: 'k-' + member, id: 'sess-' + member, goal: sliced.goal, docs, pages: sliced.pages }));
+    }
+    const settled = view.finalize();
+    assert.equal(settled.length, 3);
+    assert.equal(view.atlas.kinds().length, 1);
+    assert.equal(view.atlas.kinds()[0].id, 'K1');
+    for (const page of settled) {
+      assert.ok(view.atlas.typical(page), 'typical outline settled eagerly for ' + page.id);
+    }
+    console.log('finalized-ok');
+  `, pathToFileURL(join(vendor, 'search.mjs')).href, pathToFileURL(join(vendor, 'slices.mjs')).href], {
+    env, encoding: 'utf8',
+  });
+  expect(report).toContain('finalized-ok');
+});
+
+it('enforces query privacy across AgentOSMemory so benchmark metadata never reaches server.mjs', () => {
+  execFileSync('python3', ['-B', '-c', String.raw`
+import json, subprocess, sys, types
+from unittest.mock import patch
+
+class Memory:
+    def __init__(self, params):
+        self.memory_params = params
+        self._ctx = {}
+
+    def set_query_context(self, *, query_invocation_id=None):
+        self._ctx = {"query_invocation_id": query_invocation_id} if query_invocation_id else {}
+
+    def get_query_context(self):
+        return dict(self._ctx)
+
+    def clear_query_context(self):
+        self._ctx = {}
+
+def require(ok, reason):
+    if not ok:
+        raise RuntimeError(reason)
+
+sys.modules['memory_modules.memory'] = types.SimpleNamespace(
+    Memory=Memory, MemoryContextItem=dict, require=require)
+from agentos_memory import AgentOSMemory
+
+stub = r"""
+import json, sys
+seen = []
+for line in sys.stdin.buffer:
+    row = json.loads(line.decode('ascii'))
+    seen.append(row)
+    op = row['op']
+    result = {'ok': True}
+    if op == 'insert':
+        result['key'] = 'cached-key'
+    elif op == 'finalize':
+        result['pages'] = 1
+        result['kinds'] = 0
+    elif op == 'query':
+        result['items'] = [{'type': 'text', 'value': json.dumps(seen)}]
+    print(json.dumps(result), flush=True)
+"""
+
+spawn = subprocess.Popen
+with patch('agentos_memory.subprocess.Popen', lambda cmd, **kw: spawn([sys.executable, '-c', stub], **kw)):
+    memory = AgentOSMemory({'index': 'offline', 'setting': 'evidence', 'maxTokens': 100})
+    try:
+        memory.set_query_context(query_invocation_id='opaque-invocation-id', question_id='secret-qid')
+        raise AssertionError('Expected TypeError when passing question_id to set_query_context')
+    except TypeError:
+        pass
+
+    memory.insert({'id': 'traj-1', 'goal': 'check'})
+    memory.set_query_context(query_invocation_id='opaque-invocation-id')
+    assert memory.get_query_context() == {'query_invocation_id': 'opaque-invocation-id'}
+    items = memory.query('How do I submit the form?', None)
+    memory.clear_query_context()
+    recorded_wire = json.loads(items[0]['value'])
+    ops = [entry['op'] for entry in recorded_wire]
+    assert ops == ['open', 'insert', 'finalize', 'query'], ops
+    query_wire = recorded_wire[-1]
+    assert sorted(query_wire.keys()) == ['image', 'op', 'question', 'view'], query_wire
+    wire_dump = json.dumps(recorded_wire)
+    for forbidden in ('secret-qid', 'question_id', 'question_type', 'eval_function', 'answer_gold', 'opaque-invocation-id'):
+        assert forbidden not in wire_dump, forbidden
+    memory.close()
+    AgentOSMemory.shutdown()
+`], { env, cwd: vendor, timeout: 10000 });
+});
+
+serverTest('bundles into a single standalone runnable Python file that passes open, insert, query and close', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lme-single-file-'));
+  const work = mkdtempSync(join(tmpdir(), 'lme-single-run-'));
+  try {
+    const singlePy = join(dir, 'agentos_page_atlas_memory.py');
+    const bundleOut = execFileSync(process.execPath, [
+      join(vendor, 'bundle-single-file.mjs'), '--out', singlePy,
+    ], { env, encoding: 'utf8' });
+    const meta = JSON.parse(bundleOut.trim());
+    expect(meta.bundledFiles).toBeGreaterThan(15);
+    expect(readdirSync(dir)).toEqual(['agentos_page_atlas_memory.py']);
+    expect(statSync(singlePy).isFile()).toBe(true);
+
+    execFileSync('python3', ['-m', 'py_compile', singlePy], { env });
+
+    const sampleSession = session('solo', 'Observatory', 'Azimuth dial');
+    const sessionsFile = join(work, 'sessions.jsonl');
+    const indexDir = join(work, 'index');
+    writeFileSync(sessionsFile, JSON.stringify(sampleSession) + '\n');
+
+    execFileSync('python3', [
+      singlePy, '--build-index', '--input', sessionsFile, '--index', indexDir,
+      '--notes-model', 'none', '--max-usd', '0',
+    ], { env, cwd: dir, timeout: 20000 });
+
+    const roundTrip = execFileSync('python3', ['-B', '-c', String.raw`
+import json, sys
+from agentos_page_atlas_memory import AgentOSMemory
+
+index_dir, raw_traj = sys.argv[1], sys.argv[2]
+traj = json.loads(raw_traj)
+memory = AgentOSMemory({"index": index_dir, "setting": "evidence", "notesModel": "none"})
+memory.insert(traj)
+memory.set_query_context(query_invocation_id="opaque-1")
+items = memory.query("Where is the Azimuth dial field?", None)
+memory.close()
+AgentOSMemory.shutdown()
+print(json.dumps(items))
+`, indexDir, JSON.stringify(sampleSession)], { env, cwd: dir, encoding: 'utf8', timeout: 20000 });
+
+    const items = JSON.parse(roundTrip.trim()) as { type: string; value: string }[];
+    const joined = items.map(item => item.value).join('');
+    expect(joined).toContain('[P1] page record (complete outline)');
+    expect(joined).toContain('textbox "Azimuth dial"');
+    expect(joined).not.toMatch(/Records of earlier sessions on these sites/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(work, { recursive: true, force: true });
+  }
 });

@@ -1,5 +1,14 @@
 {
- "about": "Ids of held-out LongMemEval-V2 questions that were not fully unseen before the version tagged longmemeval-v2-final. They come from a text search over the transcripts and review logs of this module for every stretch of 45 characters that only one question has, and from the questions that a review names. 11dac74b stands with its answer on the page of the benchmark.",
+ "about": "Ids of held-out LongMemEval-V2 questions that had wording exposure, uncertain log matches, or close lexical overlap with the 90-question development split prior to tag longmemeval-v2-final (commit 1e3c613c0dfd1263094f87f1a234d956953391a1). They come from a text search over the transcripts and review logs of this module for every stretch of 45 characters unique to one question, and from questions named in code reviews. 11dac74b appears with its answer on the public benchmark page.",
+ "baseline_tag": "longmemeval-v2-final",
+ "baseline_commit": "1e3c613c0dfd1263094f87f1a234d956953391a1",
+ "exposure_groups": {
+  "development_split": 90,
+  "held_out_close_variants": 52,
+  "held_out_other_wording_or_uncertain": 111,
+  "held_out_no_exposure_found": 198,
+  "total_questions": 451
+ },
  "wording_seen": [
   "00aa905a",
   "01307e07",
