@@ -39,6 +39,10 @@ on:
         description: Also download trajectory screenshots
         type: boolean
         default: false
+      overrides:
+        description: 'Tuning only: JSON with maxTokens, candidates or rounds'
+        type: string
+        default: '{}'
       upload_records:
         description: "Upload records or index (contains the benchmark's answers)"
         type: boolean
@@ -100,6 +104,8 @@ jobs:
       LME_SPEND_FILE: /mnt/lme/spend.json
       LME_ANSWER_PRICES: ${{ vars.LME_ANSWER_PRICES }}
       LME_READER_ROUTING: ${{ vars.LME_READER_ROUTING }}
+      LME_READER_MODEL: ${{ vars.LME_READER_MODEL }}
+      OVERRIDES: ${{ inputs.overrides }}
       TOTAL_USD: ${{ inputs.max_usd }}
       FINAL: ${{ inputs.final }}
       SCREENSHOTS: ${{ inputs.screenshots }}
@@ -144,8 +150,14 @@ jobs:
           pnpm install --frozen-lockfile
           npm install --prefix vendors/agentos --no-package-lock --no-audit --no-fund
           if [[ "$STAGE" != index ]]; then
-            python -m pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
-            python -m pip install --no-cache-dir -r upstream/requirements.txt
+            # The harness pins no versions, and it imports httpx, which later releases of its
+            # dependencies stopped bringing in. Take the packages as they stood when it was written.
+            python -m pip install --no-cache-dir torch==2.6.0+cpu torchvision==0.21.0+cpu --index-url https://download.pytorch.org/whl/cpu
+            python -m pip install --no-cache-dir uv
+            # numpy and pillow came with the pair above at today's versions, so they are installed again under the date.
+            uv pip install --python "$(which python)" --no-cache --exclude-newer 2026-08-15 \
+              --reinstall-package numpy --reinstall-package pillow -r upstream/requirements.txt httpx
+            python -m pip list 2>/dev/null | grep -iE "^(openai|openai-agents|transformers|httpx|numpy|pillow|torch|tokenizers|huggingface.hub) "
           else
             python -m pip install --no-cache-dir huggingface_hub
           fi
@@ -209,7 +221,7 @@ jobs:
           if [[ "$FINAL" == true ]]; then flags+=(--final); fi
           python "$VENDOR/run.py" --preflight --stage answer --method "agentos_$SETTING" \
             --tier "$TIER" --domain "$DOMAIN" --sample "$SAMPLE" "${flags[@]}" --max-usd "$MAX_USD" \
-            --index "$ROOT/index" --data-root "$ROOT/data" --output-dir "$RUN_DIR"
+            --index "$ROOT/index" --data-root "$ROOT/data" --output-dir "$RUN_DIR" --override "$OVERRIDES"
       - uses: actions/cache/restore@v4
         id: cache
         with:
@@ -243,6 +255,20 @@ jobs:
         with:
           path: /mnt/lme/index
           key: ${{ steps.cache.outputs.cache-primary-key }}
+      # The reader sleeps between runs. Loading the model takes a few minutes, so wake it first.
+      - name: Wake the reader
+        if: inputs.stage == 'answer'
+        env:
+          READER_API_KEY: ${{ secrets.READER_API_KEY }}
+          READER_BASE_URL: ${{ secrets.READER_BASE_URL }}
+        run: |
+          for attempt in $(seq 1 120); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -m 60 -H "Authorization: Bearer $READER_API_KEY" "$READER_BASE_URL/models" || true)
+            if [[ "$code" == 200 ]]; then echo "The reader answered on attempt $attempt"; exit 0; fi
+            sleep 10
+          done
+          echo "The reader did not answer within its start-up time" >&2
+          exit 1
       - name: Run the selected domain
         if: inputs.stage != 'index'
         env:
@@ -254,7 +280,7 @@ jobs:
           if [[ "$FINAL" == true ]]; then flags+=(--final); fi
           python "$VENDOR/run.py" --stage "$STAGE" --method "agentos_$SETTING" \
             --tier "$TIER" --domain "$DOMAIN" --sample "$SAMPLE" "${flags[@]}" --max-usd "$MAX_USD" \
-            --index "$ROOT/index" --data-root "$ROOT/data" --output-dir "$RUN_DIR"
+            --index "$ROOT/index" --data-root "$ROOT/data" --output-dir "$RUN_DIR" --override "$OVERRIDES"
       - uses: actions/upload-artifact@v4
         with:
           name: lme-${{ inputs.stage }}-${{ inputs.tier }}-${{ inputs.setting }}-${{ matrix.domain }}-${{ github.run_id }}

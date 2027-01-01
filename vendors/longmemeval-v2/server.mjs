@@ -17,11 +17,15 @@ async function open(view, config) {
   requireValue(view && !views.has(view) && ['fast', 'balanced', 'accurate'].includes(setting) && index,
     'Invalid view, setting or index directory');
   const defaults = JSON.parse(await readFile(new URL(setting + '.json', import.meta.url), 'utf8'));
-  const maxTokens = config.maxTokens ?? defaults.maxTokens;
-  requireValue(Number.isSafeInteger(maxTokens) && maxTokens > 0, 'Invalid maxTokens');
+  // A tuning run may change these three. Everything else belongs to the setting.
+  const tuned = { ...defaults };
+  for (const key of ['maxTokens', 'candidates', 'rounds']) {
+    if (config[key] !== undefined) tuned[key] = config[key];
+    requireValue(Number.isSafeInteger(tuned[key]) && tuned[key] > 0, 'Invalid ' + key);
+  }
   await warm();
   views.set(view, {
-    config: { ...defaults, maxTokens }, index: resolve(index),
+    config: tuned, index: resolve(index),
     model: config.notesModel ?? notesModel, sessions: new View(),
   });
 }
