@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import { encode, decode } from 'gpt-tokenizer';
 import { requireValue, dimensions, embeddingModel, fake } from './api.mjs';
-import { outline, readable } from './outline.mjs';
+import { controlOf, identity, outline, readable, stateIn, stateOf, withoutValue } from './outline.mjs';
 
 export function keyFor(trajectory, model) {
   const { id } = trajectory;
   requireValue(typeof id === 'string' && /^[\w.-]+$/.test(id), 'Invalid trajectory id');
   const digest = createHash('sha256')
-    .update(JSON.stringify([5, model, embeddingModel, dimensions, fake, trajectory])).digest('hex');
+    .update(JSON.stringify([11, model, embeddingModel, dimensions, fake, trajectory])).digest('hex');
   return id + '-' + digest;
 }
 
@@ -16,17 +16,25 @@ export function clip(text, size) {
   return tokens.length <= size ? text : decode(tokens.slice(0, size));
 }
 
+// The same, and it says so.
+export function shorter(text, size) {
+  const short = clip(text, size);
+  return short.length < text.length ? short + ' … (cut)' : text;
+}
+
 // Avoid breaking an action away from its delta. Repeat the source when a block spans slices.
 function pack(blocks, kind) {
   const docs = [];
   let pending = '';
   let first;
+  let page;
   const flush = () => {
-    if (pending) docs.push({ kind, step: first, text: pending });
+    if (pending) docs.push({ kind, step: first, page, text: pending });
     pending = '';
   };
-  for (const { step, header, lines, newPage } of blocks) {
-    if (newPage) flush();
+  for (const { step, header, lines, newPage, kind: of } of blocks) {
+    if (newPage || of !== page) flush();
+    page = of;
     const prefix = clip(header, 380);
     let chunk = prefix;
     let size = encode(prefix).length;
@@ -35,7 +43,7 @@ function pack(blocks, kind) {
       const tokens = encode('\n' + line);
       if (size + tokens.length > 880 && size >= 400) {
         flush();
-        docs.push({ kind, step, text: chunk });
+        docs.push({ kind, step, page, text: chunk });
         chunk = prefix;
         size = encode(prefix).length;
       }
@@ -51,7 +59,7 @@ function pack(blocks, kind) {
         size += take;
         if (i < tokens.length) {
           flush();
-          docs.push({ kind, step, text: chunk });
+          docs.push({ kind, step, page, text: chunk });
           chunk = prefix + '\n';
           size = encode(chunk).length;
         }
@@ -66,9 +74,19 @@ function pack(blocks, kind) {
   return docs;
 }
 
-// Two records of one kind differ in their numbers alone: "Incident 1315884" and "Incident 1315901".
+// One page, whatever record it shows: the address without its numbers and its query. The title
+// cannot tell, because a form's title often starts with the name of the record.
 function kindOf(title, url) {
-  return (title + ' ' + url.split(/[?#]/)[0]).replace(/[\w-]*\d[\w-]*/g, '#').toLowerCase();
+  const [, host, rest] = address(url).match(/^\w+:\/\/([^/?#]*)(.*)$/s) ?? [];
+  if (!host) return title.toLowerCase();
+  // Some sites write a table's filter, its order or a session key into the path. That is the state
+  // of a page and not another page.
+  const path = rest.split(/[?#]/)[0].replace(/\/{2,}/g, '/').replace(/\/(?:filter|sort|dir|limit|form_key|key|internal_\w+)\/.*$/i, '/')
+    .replace(/[\w-]*\d[\w-]*/g, '#').replace(/\/index\/?$/i, '/');
+  // Some sites name the page in the query instead.
+  const view = rest.match(/[?&](?:id|page|view|action)=([a-z_-]+)(?=&|$)/i)?.[1];
+  // Two ports are two sites. Two numbered hosts are two copies of one.
+  return (host.replace(/(?<=[a-z])\d+/gi, '#') + path + (view ? '?' + view : '')).toLowerCase();
 }
 
 function address(url) {
@@ -80,8 +98,11 @@ function address(url) {
   return url.length > 150 ? url.slice(0, 150) + '…' : url;
 }
 
+// A control, a heading, an area or a table's columns: what a page offers, apart from its content.
+const offered = /^(?:## |table columns: |[a-z]+ (?:"|\(no name\)))/;
+
 // Only complete lines at their original positions count as covered. Later rows can be identical.
-function layoutDocs(step, location, lines, covered) {
+function layoutDocs(step, location, page, lines, covered) {
   const parts = [[]];
   let size = 0;
   let rows = 0;
@@ -101,20 +122,34 @@ function layoutDocs(step, location, lines, covered) {
   return parts.map((part, i) => {
     const layout = location + '\nPage layout' +
       (parts.length > 1 ? ', part ' + (i + 1) + ' of ' + parts.length : '') + ', top to bottom:\n' + part.join('\n');
-    return { kind: 'layout', step, group: createHash('sha256').update(layout).digest('hex'),
-      text: 'Step ' + step + ' · ' + layout };
+    return { kind: 'layout', step, page, text: 'Step ' + step + ' · ' + layout };
   });
 }
 
+// A control that only took another value is one change, not one thing gone and another come.
 function changesBetween(before, after) {
+  const gone = new Map();
+  for (const [key, line] of before) {
+    if (after.has(key)) continue;
+    const control = controlOf(line);
+    if (!gone.has(control)) gone.set(control, []);
+    gone.get(control).push(line);
+  }
+  const turned = [];
   const added = [];
-  const removed = [];
-  for (const [key, line] of after) if (!before.has(key)) added.push('+ ' + line);
-  for (const [key, line] of before) if (!after.has(key)) removed.push('- ' + line);
-  // Share the 60 lines equally, then use any room left by the shorter side.
-  const positive = Math.max(30, 60 - removed.length);
-  const negative = Math.max(30, 60 - added.length);
-  const lines = [...added.slice(0, positive), ...removed.slice(0, negative)];
+  for (const [key, line] of after) {
+    if (before.has(key)) continue;
+    const was = offered.test(line) && gone.get(controlOf(line))?.shift();
+    if (was) turned.push('~ ' + line + ', before: ' + stateOf(was));
+    else added.push('+ ' + line);
+  }
+  const removed = [...gone.values()].flat().map(line => '- ' + line);
+  // Share what is left of 60 lines equally, then use any room left by the shorter side.
+  const room = 60 - Math.min(turned.length, 30);
+  const positive = Math.max(room >> 1, room - removed.length);
+  const negative = Math.max(room >> 1, room - added.length);
+  const lines = [...turned.slice(0, 30), ...added.slice(0, positive), ...removed.slice(0, negative)];
+  if (turned.length > 30) lines.push('(' + (turned.length - 30) + ' more changed)');
   if (added.length > positive) lines.push('(' + (added.length - positive) + ' more appeared)');
   if (removed.length > negative) lines.push('(' + (removed.length - negative) + ' more disappeared)');
   return lines;
@@ -136,28 +171,40 @@ export function sliceSession(trajectory) {
     const step = state.step ?? state.state_index;
     const rawUrl = state.url || startUrl || '(unknown URL)';
     const url = address(rawUrl);
-    const { title: heading, lines, names, elements } = outline(state.accessibility_tree ?? '');
+    const { title: heading, lines, held, names, elements } = outline(state.accessibility_tree ?? '');
     const title = heading || url;
     const location = title + ' (' + url + ')';
     const pageKey = JSON.stringify([heading, rawUrl]);
     const action = state.action ? readable(state.action, previous?.elements, elements) : '(start)';
     // The recorded reasoning also mentions element ids, which name nothing outside that page.
     const thought = (state.thought || '').replace(/\s*\(?\bbid\b\s*[=:]?\s*['"]?[\w.-]+['"]?\)?/gi, '');
-    if (!pages.has(pageKey)) pages.set(pageKey, { title, url, names: new Set(), shown: new Map() });
+    const kind = kindOf(title, rawUrl);
+    if (!pages.has(pageKey)) pages.set(pageKey, { title, url, kind, names: new Set(), shown: new Map(), lines: new Map(), beyond: new Set() });
     const page = pages.get(pageKey);
     for (const name of names) page.names.add(name);
-
-    const kind = kindOf(title, rawUrl);
-    const shapes = kinds.get(kind) ?? new Set();
+    // What the page offered, and which action brought it up when it was not there on arrival.
+    const newPage = previous?.pageKey !== pageKey;
+    for (const line of [...lines.filter(line => offered.test(line)), ...held]) {
+      // Once for each state, because a field can be open on a new record and locked on a saved one.
+      const control = identity(line) + ' ' + stateIn(line);
+      if (page.lines.has(control)) continue;
+      // Waiting and scrolling bring up what the page shows by itself.
+      if (page.lines.size < 400) page.lines.set(control, [withoutValue(line), newPage || /^(?:noop|scroll)/.test(action) ? null : action]);
+      else page.beyond.add(control);
+    }
 
     // Keep a full outline when this kind of page is new, or has gained a fair part of new controls.
-    const shape = lines.filter(line => !line.startsWith('row: ')).map(line => line.replace(/ \(= .*\)$/, '').replace(/\d+/g, '#'));
-    const fresh = shape.filter(line => !shapes.has(line)).length;
+    // Another title at the same address can be another page, so there a few are enough.
+    const known = kinds.get(kind) ?? { shapes: new Set(), titles: new Set() };
+    const called = title.replace(/\d+/g, '#');
+    const shape = lines.filter(line => !line.startsWith('row: ')).map(identity);
+    const fresh = shape.filter(line => !known.shapes.has(line)).length;
     const outlined = new Set();
-    if (lines.length && (!kinds.has(kind) || fresh >= Math.max(6, shape.length * 0.12))) {
-      docs.push(...layoutDocs(step, location, lines, outlined));
-      for (const line of shape) shapes.add(line);
-      kinds.set(kind, shapes);
+    if (lines.length && (!kinds.has(kind) || fresh >= (known.titles.has(called) ? Math.max(6, shape.length * 0.12) : 4))) {
+      docs.push(...layoutDocs(step, location, kind, lines, outlined));
+      for (const line of shape) known.shapes.add(line);
+      known.titles.add(called);
+      kinds.set(kind, known);
     }
 
     const novel = [];
@@ -175,11 +222,11 @@ export function sliceSession(trajectory) {
     }
     const event = 'Step ' + step + ' · ' + location + '\nArrived by: ' + action;
     const plan = thought ? '\nPlan for the next step: ' + thought : '';
-    const newPage = previous?.pageKey !== pageKey;
-    blocks.push({ step, newPage, header: event + '\nGoal: ' + clip(goal || '', 60) + plan, lines: novel });
+    if (outlined.size) novel.push('(the rest of what this page showed is in the outline of this step)');
+    blocks.push({ step, newPage, kind, header: event + plan, lines: novel });
     const delta = newPage ? [] : changesBetween(previous.current, current);
     if (delta.length) changes.push({
-      step, header: event + '\nChanges (+ appeared, - disappeared)', lines: delta,
+      step, kind, header: event + '\nChanges (~ took another state, + appeared, - disappeared)', lines: delta,
     });
     steps.push(step + '. ' + clip(action, 90) + (newPage ? ' → ' + title : ''));
     // The notes model needs observed evidence even when the layout covered the entire page.
@@ -193,8 +240,9 @@ export function sliceSession(trajectory) {
   docs.sort((a, b) => a.step - b.step);
   return {
     docs,
-    pages: [...pages.values()].map(({ title, url, names }) =>
-      ({ title, url, names: [...names] })),
+    goal: clip(goal || '', 120),
+    pages: [...pages.values()].map(({ title, url, kind, names, lines, beyond }) =>
+      ({ title, url, kind, names: [...names], lines: [...lines.values()], ...(beyond.size ? { beyond: beyond.size } : {}) })),
     journal: 'Goal: ' + goal + '\nOutcome: ' + outcome + '\n' +
       log.map(event => clip(event, Math.max(80, Math.floor(18000 / log.length)))).join('\n'),
   };

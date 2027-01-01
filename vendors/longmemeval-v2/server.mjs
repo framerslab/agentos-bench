@@ -9,7 +9,7 @@ import { keyFor } from './slices.mjs';
 console.log = console.info = console.debug = console.error;
 const { View, prepareSession, query, reportPhases, shutdown, warm } = await import('./search.mjs');
 const budget = new Budget(fake ? 0 : Number(process.env.LME_MAX_USD));
-budget.rateLimits = { attempts: 3, waitSeconds: 8 };
+budget.rateLimits = { attempts: 5, waitSeconds: 15 };
 const pool = new Map();
 const views = new Map();
 
@@ -19,24 +19,28 @@ async function open(view, config) {
     'Invalid view, setting or index directory');
   const defaults = JSON.parse(await readFile(new URL(setting + '.json', import.meta.url), 'utf8'));
   // A tuning run may change these. Everything else belongs to the setting.
-  const tuned = { ...defaults };
-  for (const key of ['maxTokens', 'candidates', 'rounds', 'reranked']) {
+  const tuned = structuredClone(defaults);
+  const whole = value => Number.isSafeInteger(value) && value > 0;
+  for (const key of ['maxTokens', 'candidates', 'reranked']) {
     if (config[key] !== undefined) tuned[key] = config[key];
-    requireValue(tuned[key] === undefined ? key === 'reranked' : Number.isSafeInteger(tuned[key]) && tuned[key] > 0,
-      'Invalid ' + key);
+    requireValue(whole(tuned[key]) || (key === 'reranked' && tuned[key] === undefined), 'Invalid ' + key);
   }
-  // A tuning run may also swap the model that writes the evidence brief, or leave the brief out.
   if (config.briefModel === 'none') delete tuned.brief;
   else if (tuned.brief || config.briefModel) {
-    tuned.brief = { tokens: 32000, limit: 700, ...tuned.brief };
-    for (const [key, name] of [['briefModel', 'model'], ['briefEffort', 'effort'], ['briefTokens', 'tokens'], ['briefLimit', 'limit']]) {
+    tuned.brief = { rounds: 0, tokens: 40000, limit: 2500, ...tuned.brief };
+    for (const [key, name] of Object.entries({ briefModel: 'model', briefEffort: 'effort', briefLook: 'lookEffort', briefTier: 'tier', briefWords: 'words', briefReadings: 'readings', briefRounds: 'rounds', briefTokens: 'tokens', briefLast: 'lastTokens', briefLimit: 'limit' })) {
       if (config[key] !== undefined) tuned.brief[name] = config[key];
     }
-    const { model, effort, tokens, limit } = tuned.brief;
-    requireValue(typeof model === 'string' && model && (effort === undefined || typeof effort === 'string') &&
-      Number.isSafeInteger(tokens) && tokens > 0 && Number.isSafeInteger(limit) && limit > 0, 'Invalid brief settings');
+    for (const name of ['effort', 'lookEffort']) if (tuned.brief[name] === 'default') delete tuned.brief[name];
+    if (tuned.brief.tier === 'standard') delete tuned.brief.tier;
+    const { model, rounds, tokens, lastTokens = tokens, limit, tier, words = 200, readings = 1 } = tuned.brief;
+    requireValue(typeof model === 'string' && model && Number.isSafeInteger(rounds) && rounds >= 0 && [tokens, lastTokens, limit, words, readings].every(whole) && [undefined, 'fast'].includes(tier) &&
+      // Each reading sends the whole prompt at once, and readings that search would share what they find.
+      readings <= 5 && (readings === 1 || !rounds),
+      'Invalid brief settings');
   }
-  await warm();
+  // A brief's writer reads the records itself, so only the setting without one needs the cross-encoder.
+  if (!tuned.brief) await warm();
   views.set(view, {
     config: tuned, index: resolve(index),
     model: config.notesModel ?? notesModel, sessions: new View(),

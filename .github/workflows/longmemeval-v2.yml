@@ -24,7 +24,7 @@ on:
         required: true
       stage:
         type: choice
-        options: [index, search-check, answer]
+        options: [index, search-check, brief-check, answer]
         required: true
       sample:
         description: Questions per domain after selection (0 uses all selected)
@@ -43,7 +43,7 @@ on:
         type: boolean
         default: false
       overrides:
-        description: 'Tuning only: JSON with maxTokens, candidates, reranked or rounds'
+        description: 'Tuning only: JSON with the settings to change'
         type: string
         default: '{}'
       upload_records:
@@ -105,6 +105,7 @@ jobs:
       DATASET_REVISION: f152293e235517d504809563c833d7190b8c713b
       RUN_DIR: /mnt/lme/results/agentos_${{ inputs.setting }}_${{ matrix.domain }}_${{ inputs.tier }}
       LME_SPEND_FILE: /mnt/lme/spend.json
+      LME_TRACE_FILE: /mnt/lme/results/agentos_${{ inputs.setting }}_${{ matrix.domain }}_${{ inputs.tier }}/trace.jsonl
       LME_ANSWER_PRICES: ${{ vars.LME_ANSWER_PRICES }}
       LME_READER_ROUTING: ${{ vars.LME_READER_ROUTING }}
       LME_READER_MODEL: ${{ vars.LME_READER_MODEL }}
@@ -215,7 +216,13 @@ jobs:
         if: inputs.stage == 'answer'
         env:
           HAVE_ENDPOINTS: ${{ secrets.READER_API_KEY != '' && secrets.READER_BASE_URL != '' && secrets.OPENAI_API_KEY != '' }}
+          KEEPS_RECORDS: ${{ secrets.LME_RECORDS_KEY != '' && !inputs.upload_records }}
         run: |
+          # A submission is built from every record of the run, and the runner is gone afterwards.
+          if [[ "$FINAL" == true && "$KEEPS_RECORDS" != true ]]; then
+            echo "A final run needs the secret LME_RECORDS_KEY and upload_records off. Its records cannot be made again for free, and they hold the answers." >&2
+            exit 1
+          fi
           if [[ "$HAVE_ENDPOINTS" != true ]]; then
             echo "Configure READER_API_KEY, READER_BASE_URL and OPENAI_API_KEY before answering." >&2
             exit 1
@@ -274,6 +281,8 @@ jobs:
           exit 1
       - name: Run the selected domain
         if: inputs.stage != 'index'
+        # The job ends after 360 minutes. What is done by then still has to be sealed and uploaded.
+        timeout-minutes: 300
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           READER_API_KEY: ${{ inputs.stage == 'answer' && secrets.READER_API_KEY || '' }}
@@ -293,30 +302,40 @@ jobs:
             /mnt/lme/results/*/timing.json
             /mnt/lme/results/*/run_args.json
             /mnt/lme/results/*/search_summary.json
+            /mnt/lme/results/*/brief_summary.json
+            /mnt/lme/results/*/final_run.json
             /mnt/lme/spend.json
           if-no-files-found: ignore
       # The records hold the benchmark's answers, so they leave the runner encrypted. Only the
       # holder of the key can read a run's prompts, answers and misses.
-      - name: Seal the run records
-        if: always() && inputs.stage != 'index'
+      - name: Seal the run records or the index
+        if: always()
         env:
           LME_RECORDS_KEY: ${{ secrets.LME_RECORDS_KEY }}
         run: |
-          if [[ -z "$LME_RECORDS_KEY" || ! -d "$RUN_DIR" ]]; then exit 0; fi
-          tar -C "$ROOT/results" -czf - . |
+          set -o pipefail
+          from="$ROOT/results"
+          if [[ "$STAGE" == index ]]; then from="$ROOT/index"; fi
+          if [[ -z "$LME_RECORDS_KEY" || ! -d "$from" ]]; then exit 0; fi
+          tar -C "$from" -czf - . |
             openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:LME_RECORDS_KEY -out "$ROOT/records.tar.gz.enc"
+          # Open it again, because a broken archive is found out when the runner is gone.
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:LME_RECORDS_KEY -in "$ROOT/records.tar.gz.enc" |
+            tar -tzf - | wc -l
       - uses: actions/upload-artifact@v4
-        if: always() && inputs.stage != 'index'
+        if: always()
         with:
           name: sealed-records-${{ inputs.stage }}-${{ inputs.setting }}-${{ matrix.domain }}-${{ inputs.tier }}-${{ github.run_id }}
           path: /mnt/lme/records.tar.gz.enc
-          retention-days: 14
-          if-no-files-found: ignore
+          retention-days: ${{ inputs.final && 90 || 14 }}
+          if-no-files-found: ${{ inputs.final && 'error' || 'ignore' }}
       - uses: actions/upload-artifact@v4
         if: always() && inputs.upload_records && inputs.stage != 'index'
         with:
           name: records-${{ inputs.setting }}-${{ matrix.domain }}-${{ inputs.tier }}-${{ github.run_id }}
-          path: /mnt/lme/results/
+          path: |
+            /mnt/lme/results/
+            !/mnt/lme/results/*/trace.jsonl
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: inputs.upload_records && inputs.stage == 'index'

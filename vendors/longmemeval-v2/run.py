@@ -4,6 +4,7 @@ import asyncio
 from contextlib import contextmanager
 from decimal import Decimal, ROUND_CEILING
 from email.utils import parsedate_to_datetime
+from hashlib import sha256
 import json
 import os
 import re
@@ -28,9 +29,11 @@ METHODS = ["agentos_fast", "agentos_balanced", "agentos_accurate"]
 # The name the reader's endpoint knows the fixed model by. A router spells it in lower case.
 READER = os.environ.get("LME_READER_MODEL") or "Qwen/Qwen3.5-9B"
 JUDGE = "gpt-5.2"
+NOTES = "gpt-6-luna"
 READER_OUTPUT = 20000
 JUDGE_OUTPUT = 4096
-READERS_AT_ONCE = 8
+READERS_AT_ONCE = 16
+WHOLE = {"web": 240, "enterprise": 211}
 ATTEMPTS = 5
 RATE_ATTEMPTS = 10
 TIMEOUT_SECONDS = 600
@@ -38,7 +41,7 @@ UNITS = 1_000_000_000
 
 
 class AnswerBudget:
-    def __init__(self, limit):
+    def __init__(self, limit, models):
         self.limit = limit
         self.path = Path(os.environ["LME_SPEND_FILE"])
         # The query server writes the same file until the last query. This process owns it from
@@ -48,9 +51,9 @@ class AnswerBudget:
         # Neither endpoint has an exact entry in the shared table. An approximate
         # model family price could understate the bill for a custom reader.
         raw = os.environ.get("LME_ANSWER_PRICES")
-        require(raw, "Set LME_ANSWER_PRICES for the fixed reader and judge")
+        require(raw, f"Set LME_ANSWER_PRICES with a price for {' and '.join(models)}")
         self.prices = json.loads(raw, parse_float=Decimal, parse_int=Decimal)
-        for model in (READER, JUDGE):
+        for model in models:
             rates = self.prices.get(model, {})
             for key in ("promptPer1k", "completionPer1k"):
                 rate = rates.get(key)
@@ -122,13 +125,17 @@ class EmptyReaderReply(RuntimeError):
     pass
 
 
+class UnreadableJudgement(RuntimeError):
+    pass
+
+
 def wait_before_retry(error, attempt):
-    """Seconds to wait, or the error again after the last attempt."""
+    """Seconds to wait, or the error again after the last attempt, without what led to it."""
     limited = isinstance(error, RateLimitError)
     ceiling = RATE_ATTEMPTS if limited else ATTEMPTS
     if attempt >= ceiling or (isinstance(error, APIStatusError) and
                               error.status_code < 500 and error.status_code not in (408, 409, 429)):
-        raise error
+        raise error from None
     print(f"{type(error).__name__}, attempt {attempt} of {ceiling}", file=sys.stderr, flush=True)
     delay = 2 ** (attempt - 1)
     if not limited:
@@ -160,22 +167,11 @@ def trajectories(path, wanted):
     return result
 
 
-def search_check(args, ids, params, haystacks):
-    require(not args.final, "Search checks are development only")
-    by_id = {row["id"]: row for row in load_questions(args.data_root, args.domain)}
-    selected = []
-    for key in ids:
-        row = by_id[key]
-        spec = row["eval_function"]
-        if metrics.eval_name(spec) in {"norm_phrase_set_match", "norm_phrase_set_match_ordered"}:
-            _, options = metrics.parse_eval_function_spec(spec)
-            selected.append((row, options))
-    selected = selected[:args.sample or None]
-    require(selected, "No development phrase questions for this domain")
-    wanted = {tid for row, _ in selected for tid in haystacks[row["id"]]}
+def ask(args, rows, params, haystacks):
+    """Time one query for each question, and give the text the harness would pass on."""
+    wanted = {tid for row in rows for tid in haystacks[row["id"]]}
     pool = trajectories(args.data_root / "trajectories.jsonl", wanted)
-    results = []
-    for row, options in selected:
+    for row in rows:
         memory = AgentOSMemory(params)
         for tid in haystacks[row["id"]]:
             memory.insert(pool[tid])
@@ -186,30 +182,147 @@ def search_check(args, ids, params, haystacks):
         memory.close()
         kept, _, tokens = harness.truncate_memory_context(
             items, max_tokens=params["maxTokens"], question_id=row["id"])
-        text = "".join(item["value"] for item in kept)
+        yield row, "".join(item["value"] for item in kept), {
+            "seconds": seconds, "items_returned": len(items), "items_kept": len(kept), "tokens_kept": tokens}
+
+
+def mean(rows, key):
+    return sum(row[key] for row in rows) / len(rows) if rows else None
+
+
+def report(args, name, summary, results):
+    print(json.dumps(summary))
+    write_json(args.output_dir / f"{name}_summary.json", summary)
+    write_json(args.output_dir / f"{name}.json", {**summary, "results": results})
+
+
+def search_check(args, ids, params, haystacks):
+    by_id = {row["id"]: row for row in load_questions(args.data_root, args.domain)}
+    rows = [by_id[key] for key in ids
+            if metrics.eval_name(by_id[key]["eval_function"]).startswith("norm_phrase_set_match")][:args.sample or None]
+    require(rows, "No development phrase questions for this domain")
+    results = []
+    for row, text, timing in ask(args, rows, params, haystacks):
+        _, options = metrics.parse_eval_function_spec(row["eval_function"])
         found = metrics.norm_phrase_set_match(text, row["answer"], **options)
         # For reading a miss afterwards. These fields leave the runner only inside the sealed records.
         normal = metrics.normalize_phrase(text, **{k: v for k, v in options.items() if k not in ("separators", "require_non_empty")})
-        missing = [phrase for phrase in set(metrics.split_phrases(row["answer"], **{k: v for k, v in options.items() if k != "require_non_empty"}))
-                   if re.search(r"\b%s\b" % re.escape(phrase), normal) is None]
-        results.append({"id": row["id"], "all_phrases": found, "seconds": seconds,
-                        "items_returned": len(items), "items_kept": len(kept), "tokens_kept": tokens,
-                        "question": row["question"], "answer": row["answer"], "missing": missing, "context": text})
-    summary = {
-        "count": len(results),
-        "all_phrases_fraction": sum(r["all_phrases"] for r in results) / len(results),
-        "mean_query_seconds": sum(r["seconds"] for r in results) / len(results),
-        **{f"mean_{key}": sum(r[key] for r in results) / len(results)
-           for key in ("items_returned", "items_kept", "tokens_kept")},
-    }
-    print(json.dumps(summary))
-    write_json(args.output_dir / "search_summary.json", summary)
-    write_json(args.output_dir / "search.json", {**summary, "results": results})
+        phrases = set(metrics.split_phrases(row["answer"], **{k: v for k, v in options.items() if k != "require_non_empty"}))
+        missing = [phrase for phrase in phrases if re.search(r"\b%s\b" % re.escape(phrase), normal) is None]
+        results.append({"id": row["id"], "all_phrases": found, **timing, "question": row["question"],
+                        "answer": row["answer"], "missing": missing, "context": text})
+    report(args, "search", {
+        "count": len(results), "all_phrases_fraction": mean(results, "all_phrases"),
+        "mean_query_seconds": mean(results, "seconds"),
+        **{f"mean_{key}": mean(results, key) for key in ("items_returned", "items_kept", "tokens_kept")},
+    }, results)
+
+
+def conclusion(brief, choice=False):
+    """The last line of a brief, read the way the scorer reads an answer. A small writer sometimes
+    boxes it as the question asks, or leaves the word out. The reader would box the letter of a
+    choice alone, without the words behind it."""
+    last = re.search(r"^[\s*_#>-]*Conclusion[\s*_]*:[\s*_]*(.+)", brief, re.M | re.S)
+    if not last and "\\boxed{" not in brief:
+        return ""
+    text = metrics.extract_boxed_answer(last[1] if last else brief)
+    letter = choice and re.match(r"\W*(?:(?:[Oo]ption|[Cc]hoice)\s+)?([A-Z])(?=\s*(?:[^\w\s]|$))", text)
+    return letter[1] if letter else text
+
+
+def brief_check(args, ids, params, haystacks):
+    """Score the brief's own conclusion with the official scorer. It leaves the reader out, so a
+    change to the memory is measured in minutes, without the reader's own noise and without a GPU."""
+    require("brief" in params and params.get("briefModel") != "none", "This setting writes no brief to check")
+    budget = AnswerBudget(int(args.max_usd * UNITS), (JUDGE,))
+    by_id = {row["id"]: row for row in load_questions(args.data_root, args.domain)}
+    rows = [by_id[key] for key in ids][:args.sample or None]
+    results = []
+    for row, text, timing in ask(args, rows, params, haystacks):
+        # A brief can start a paragraph with a record's id too. A record's own line ends after its kind.
+        brief = re.split(r"\n\n\[\S+\] (?:page record|kind of page|site record|page|change|steps|notes|layout)(?: on page \S+?)?(?:, \d+ characters)?\n", text, maxsplit=1)[0]
+        results.append({"row": row, "context": text, "brief": brief, "conclusion": conclusion(brief, metrics.eval_name(row["eval_function"]) == "mc_choice_match"), **timing})
+    # The query server and the judge share one spend file, one after the other.
+    AgentOSMemory.shutdown()
+    meter_judge(budget)
+    judge = {"evaluator_model": JUDGE, "evaluator_base_url": None, "evaluator_api_key": os.environ.get("OPENAI_API_KEY"),
+             "evaluator_reasoning_effort": "medium", "evaluator_max_completion_tokens": JUDGE_OUTPUT,
+             "evaluator_timeout_seconds": TIMEOUT_SECONDS}
+    for result in results:
+        row = result.pop("row")
+        result.update(id=row["id"], type=row["question_type"], question=row["question"], answer=row["answer"], right=False)
+        if not result["conclusion"]:
+            continue
+        try:
+            result["right"] = harness.score_prediction({
+                "eval_name": metrics.eval_name(row["eval_function"]), "eval_function": row["eval_function"],
+                "question_item": row, "answer_gold": row["answer"], "is_unknown": metrics.is_unknown(result["conclusion"]),
+                "response_parsed_boxed": result["conclusion"], "response_raw": result["conclusion"],
+            }, judge)[0]
+        except UnreadableJudgement:
+            result["unscored"] = True
+            print(f"No readable judgement for {row['id']}, counted as wrong", file=sys.stderr, flush=True)
+    flawed = [r for r in results if r["type"].endswith("-abs")]
+    plain = [r for r in results if not r["type"].endswith("-abs")]
+    report(args, "brief", {
+        "count": len(results), "right": mean(results, "right"),
+        "ordinary": mean(plain, "right"), "ordinary_count": len(plain),
+        "false_premise": mean(flawed, "right"), "false_premise_count": len(flawed),
+        "no_conclusion": sum(not r["conclusion"] for r in results),
+        "unscored": sum("unscored" in r for r in results),
+        "mean_query_seconds": mean(results, "seconds"), "mean_tokens_kept": mean(results, "tokens_kept"),
+        "by_type": {kind: [sum(r["right"] for r in results if r["type"] == kind), sum(r["type"] == kind for r in results)]
+                    for kind in sorted({r["type"] for r in results})},
+    }, results)
+
+
+def meter_judge(budget):
+    """Reserve and settle every call of the official judge."""
+    # Each attempt needs its own reservation, so the retries are made here and not inside the SDK.
+    metrics.OPENAI_MAX_RETRIES = 0
+    # The scorer discards usage after parsing the message. Account for it at
+    # the client's create boundary so the official judge prompt stays intact.
+    judge_client = metrics._create_openai_client
+
+    def metered_judge(**kwargs):
+        client = judge_client(**kwargs)
+        create = client.chat.completions.create
+
+        def metered_create(**request):
+            request["timeout"] = TIMEOUT_SECONDS
+            upper = budget.bound(request)
+            for attempt in range(1, RATE_ATTEMPTS + 1):
+                try:
+                    with budget.reserve(request["model"], upper) as settle:
+                        response = create(**request)
+                        settle(response)
+                        return response
+                except (APIConnectionError, APIStatusError) as error:
+                    sleep(wait_before_retry(error, attempt))
+
+        client.chat.completions.create = metered_create
+        return client
+
+    metrics._create_openai_client = metered_judge
+
+    # The scorer raises on a judgement it cannot read, with the judge's words in the message. That would
+    # end a run after its last answer, and print them in a public log. Each attempt is a call of its own.
+    score = harness.score_prediction
+
+    def patient_score(row, config):
+        for attempt in range(1, ATTEMPTS + 1):
+            try:
+                return score(row, config)
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+                unreadable = UnreadableJudgement("The judge gave no readable judgement")
+            sleep(wait_before_retry(unreadable, attempt))
+
+    harness.score_prediction = patient_score
 
 
 def answer(args, ids, params, haystacks):
     ids = ids[:args.sample or None]
-    budget = AnswerBudget(int(args.max_usd * UNITS))
+    budget = AnswerBudget(int(args.max_usd * UNITS), (READER, JUDGE))
     budget.check(len(ids), params["maxTokens"])
     if args.preflight:
         return
@@ -218,8 +331,7 @@ def answer(args, ids, params, haystacks):
     wanted = {tid for key in ids for tid in haystacks[key]}
     register_memory(AgentOSMemory)
     run_eval.METHODS.update(METHODS)
-    # Each attempt needs its own reservation, so the retries are made here and not inside the SDK.
-    harness.OPENAI_MAX_RETRIES = metrics.OPENAI_MAX_RETRIES = 0
+    harness.OPENAI_MAX_RETRIES = 0
     run_eval.build_memory_config = lambda args, data_root: {
         "memory_type": AgentOSMemory.memory_type, "memory_params": params,
     }
@@ -244,6 +356,8 @@ def answer(args, ids, params, haystacks):
 
     harness.create_async_client = reader_client
 
+    kept = args.output_dir / "reader_replies.jsonl"
+
     async def strict_reader(client, args, messages):
         request = harness.build_reader_request(args, messages)
         if routing:
@@ -262,38 +376,19 @@ def answer(args, ids, params, haystacks):
                     if not text.strip():
                         raise EmptyReaderReply("Reader returned no text")
                     settle(response)
-                    return text, harness.extract_usage_dict(response)
+                    usage = harness.extract_usage_dict(response)
+                    # The harness writes its records at the very end. Until then this is the only copy.
+                    with open(kept, "a", encoding="utf-8") as replies:
+                        replies.write(json.dumps({"messages": sha256(json.dumps(messages).encode()).hexdigest(), "text": text, "usage": usage}) + "\n")
+                    return text, usage
             except (APIConnectionError, APIStatusError, EmptyReaderReply) as error:
                 # The harness would score a bad request as an empty answer.
                 if getattr(error, "status_code", None) == 400:
                     raise RuntimeError("Reader rejected the request (HTTP 400)") from None
                 await asyncio.sleep(wait_before_retry(error, attempt))
 
-    # The scorer discards usage after parsing the message. Account for it at
-    # the client's create boundary so the official judge prompt stays intact.
-    judge_client = metrics._create_openai_client
-
-    def metered_judge(**kwargs):
-        client = judge_client(**kwargs)
-        create = client.chat.completions.create
-
-        def metered_create(**request):
-            request["timeout"] = TIMEOUT_SECONDS
-            upper = budget.bound(request)
-            for attempt in range(1, RATE_ATTEMPTS + 1):
-                try:
-                    with budget.reserve(request["model"], upper) as settle:
-                        response = create(**request)
-                        settle(response)
-                        return response
-                except (APIConnectionError, APIStatusError) as error:
-                    sleep(wait_before_retry(error, attempt))
-
-        client.chat.completions.create = metered_create
-        return client
-
+    meter_judge(budget)
     harness.call_reader_model_async = strict_reader
-    metrics._create_openai_client = metered_judge
     sys.argv = [
         "evaluation.run_eval", "--method", args.method, "--data-root", str(args.data_root),
         "--tier", args.tier, "--domain", args.domain, "--output-dir", str(args.output_dir),
@@ -308,19 +403,37 @@ def answer(args, ids, params, haystacks):
     ]
     run_eval.main()
     print(f"Run spend including outstanding reservations USD {budget.used() / UNITS:.9f}")
+    if args.final:
+        report_final(args, ids, params)
+
+
+def report_final(args, ids, params):
+    """Mark a complete final run, the only kind to build a package from. The settings were tuned on
+    the development questions, so the others are the fairer figure."""
+    tuned = set(json.loads(subprocess.check_output(
+        ["node", HERE / "dev-split.mjs", "--questions", args.data_root / "questions.jsonl", "--domain", args.domain])))
+    rows = [json.loads(line) for line in (args.output_dir / "per_question.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    parts = {"development": [r for r in rows if r["question_id"] in tuned],
+             "held_out": [r for r in rows if r["question_id"] not in tuned]}
+    require(sorted(r["question_id"] for r in rows) == sorted(ids), "The records do not cover every question")
+    summary = {name: {"questions": len(part), "right": sum(bool(r["score_bool"]) for r in part) / (len(part) or 1)} for name, part in parts.items()}
+    write_json(args.output_dir / "final_run.json", {
+        "method": args.method, "tier": args.tier, "domain": args.domain, "questions": len(rows), "commit": os.environ.get("GITHUB_SHA"),
+        "settings": {key: value for key, value in params.items() if key != "index"}, "reader": READER, "judge": JUDGE, "accuracy": summary})
+    print(json.dumps({"final_run": summary}))
 
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("--stage", choices=["search-check", "answer"], required=True)
+    parser.add_argument("--stage", choices=["search-check", "brief-check", "answer"], required=True)
     parser.add_argument("--method", choices=METHODS, required=True)
     parser.add_argument("--domain", choices=["web", "enterprise"], required=True)
     parser.add_argument("--tier", choices=["small", "medium"], default="small")
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--index", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--notes-model", default="gpt-6-luna")
-    parser.add_argument("--override", default="{}", help="JSON with maxTokens, candidates, reranked or rounds for a tuning run")
+    parser.add_argument("--notes-model", default=NOTES)
+    parser.add_argument("--override", default="{}", help="JSON with settings to change for a tuning run")
     parser.add_argument("--prompt-build-max-workers", type=int, default=1)
     parser.add_argument("--max-usd", type=Decimal, required=True)
     parser.add_argument("--preflight", action="store_true")
@@ -339,6 +452,7 @@ def main():
     require(args.sample >= 0, "Sample must be nonnegative")
     require(not args.output_dir.exists() or not any(args.output_dir.iterdir()), "Use a fresh output directory")
     require(not args.final or args.stage == "answer", "--final applies only to answer")
+    require(not args.final or args.sample == 0, "A final run answers every question. Leave --sample at 0")
     # Only this allowlist can populate the harness arguments. An empty list means all upstream.
     command = ["node", HERE / "dev-split.mjs", "--questions", args.data_root / "questions.jsonl",
                "--domain", args.domain]
@@ -346,23 +460,29 @@ def main():
         command.append("--final")
     ids = json.loads(subprocess.check_output(command))
     require(ids, "No permitted questions")
+    require(not args.final or len(ids) == WHOLE[args.domain], f"A final run needs all {WHOLE[args.domain]} questions")
     setting = args.method.removeprefix("agentos_")
     params = json.loads((HERE / f"{setting}.json").read_text(encoding="utf-8"))
     override = json.loads(args.override or "{}")
-    numbers = {"maxTokens", "candidates", "rounds", "reranked", "briefTokens", "briefLimit"}
-    words = {"briefModel", "briefEffort"}
+    sampling = [name for name in ("READER_TEMPERATURE", "READER_TOP_P", "READER_TOP_K", "READER_MIN_P") if os.environ.get(name)]
+    require(not args.final or (not override and not sampling and args.notes_model == NOTES and "qwen3.5-9b" in READER.lower()),
+            f"A final run uses the setting as committed. Leave out --override, --notes-model and {', '.join(sampling) or 'another reader'}")
+    numbers = {"maxTokens", "candidates", "reranked", "briefRounds", "briefTokens", "briefLast", "briefLimit", "briefWords", "briefReadings"}
+    words = {"briefModel", "briefEffort", "briefLook", "briefTier"}
     require(isinstance(override, dict) and override.keys() <= numbers | words
-            and all(type(override[key]) is int and override[key] > 0 for key in override.keys() & numbers)
+            and all(type(override[key]) is int and override[key] >= (key != "briefRounds") for key in override.keys() & numbers)
             and all(type(override[key]) is str and override[key] for key in override.keys() & words),
-            "--override takes whole numbers for maxTokens, candidates, reranked, rounds, briefTokens and briefLimit, "
-            "and names for briefModel and briefEffort")
+            f"--override takes whole numbers for {', '.join(sorted(numbers))} and names for {', '.join(sorted(words))}")
     params.update(override, index=str(args.index.resolve()), notesModel=args.notes_model)
+    if args.stage == "search-check":
+        # It looks at the records a search returns, so nothing writes a brief.
+        params["briefModel"] = "none"
     if override:
         print(f"Tuning run with {json.dumps(override, sort_keys=True)}", flush=True)
     if not args.preflight:
         args.output_dir.mkdir(parents=True, exist_ok=True)
     haystacks = load_haystack(args.data_root, args.tier)
-    stage = search_check if args.stage == "search-check" else answer
+    stage = {"search-check": search_check, "brief-check": brief_check, "answer": answer}[args.stage]
     try:
         stage(args, ids, params, haystacks)
     except OpenAIError as exc:

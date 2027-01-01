@@ -35,10 +35,10 @@ serverTest('retrieves only inserted evidence, including when checking a named co
       join(vendor, 'build-index.mjs'), '--input', input, '--index', dir,
       '--notes-model', 'none', '--max-usd', '0',
     ], { env });
-    const config = { index: dir, setting: 'fast', notesModel: 'none' };
+    const config = { index: dir, setting: 'fast', briefModel: 'none', notesModel: 'none' };
     const commands = [
       { op: 'open', view: 'a', config },
-      { op: 'open', view: 'b', config: { ...config, maxTokens: 200 } },
+      { op: 'open', view: 'b', config: { ...config, maxTokens: 320 } },
       { op: 'insert', view: 'b', trajectory: hidden },
       { op: 'insert', view: 'a', trajectory: sea },
       { op: 'insert', view: 'a', trajectory: wind },
@@ -47,7 +47,7 @@ serverTest('retrieves only inserted evidence, including when checking a named co
       { op: 'query', view: 'a', question: 'Where is the `Vane pitch override` field?' },
       { op: 'query', view: 'a', question: 'Is the Tide offset field on the Observatory page?' },
       { op: 'query', view: 'a', question: 'Where is the "Tide offset" field?' },
-      { op: 'query', view: 'a', question: 'Which labels contain the substring "Van"?' },
+      { op: 'query', view: 'a', question: 'Which labels have the substring "Van"?' },
       { op: 'query', view: 'a', question: 'Which one?\nA. The "Amber" button\nB. The "Ivory" field' },
       { op: 'query', view: 'a', question: 'Which one?\n(A) The Amber button\n(B) The Ivory field' },
       { op: 'query', view: 'a', question: 'Enter a value such as "Ivory" in the "Tide offset" field.' },
@@ -73,19 +73,19 @@ serverTest('retrieves only inserted evidence, including when checking a named co
     // Every reply opens with the note on how to read the records. A premise line comes second.
     const firstRecord = (items: string[]) => items.find(item => item.startsWith('['));
     const real = replies[5].items;
-    expect(real[0]).toBe('Records of earlier sessions on these sites. A layout lists the controls recorded on one page in page order. Long tables and long option lists are cut short where the record says so. Steps are the actions of one session in order.\n\n');
+    expect(real[0]).toMatch(/^Records of earlier sessions on these sites\. A page record merges every recording of one page/);
     expect(real.every(item => item.endsWith('\n\n'))).toBe(true);
     expect(replies[7].items[1]).toMatch(/\n\n$/);
     expect(firstRecord(real)).toContain('Vane pitch');
     expect(real.join('\n')).not.toMatch(/no page|does not show|CANARY|Vault|\[42\]/i);
     expect(replies[6].items.join('\n')).toContain('CANARY');
-    expect(replies[6].items.join('').length).toBeLessThanOrEqual(640);
+    expect(replies[6].items.join('').length).toBeLessThanOrEqual(1024);
     expect(replies[6].items.join('\n')).not.toMatch(/Observatory|Harbour/);
     expect(replies[7].items[1]).toMatch(/No page in memory shows .*Vane pitch override.*Vane pitch.*Observatory/);
     expect(replies[7].items.join('\n')).not.toMatch(/CANARY|Vault/);
     expect(replies[8].items[1]).toMatch(/Observatory.*does not show.*Tide offset.*Harbour/);
     expect(firstRecord(replies[9].items)).toContain('Tide offset');
-    const layout = replies[9].items.find(item => item.startsWith('[layout') && item.includes('Harbour'));
+    const layout = replies[9].items.find(item => item.startsWith('[P') && item.includes('Harbour'));
     expect(layout).toContain('textbox "Tide offset" (= 3, required)');
     expect(layout).not.toContain('[42]');
     expect(layout?.match(/^row: (One|Two) \| Pale$/gm)).toHaveLength(2);
@@ -209,6 +209,32 @@ it('bounds mixed retries and only refunds confirmed refusals', () => {
     assert.deepEqual(waits, []);
     await embed(['abc'], budget);
     assert.deepEqual(waits, [60050]);
+    // A reply that ends halfway is asked for again, and the first call may have cost something.
+    let cut = 0;
+    const held = budget.reserved;
+    globalThis.fetch = async () => ++cut === 1 ? new Response('{"usage"') : Response.json({ usage: { prompt_tokens: 1 }, data: [] });
+    await request('embeddings', body, budget);
+    assert.equal(cut, 2);
+    assert.ok(budget.reserved > held);
+    // A call that stalls inside a query is given up early and sent again without a pause.
+    const limits = [];
+    const timeout = AbortSignal.timeout;
+    AbortSignal.timeout = ms => { limits.push(ms); return timeout(60_000); };
+    globalThis.fetch = async () => { throw new DOMException('slow', 'TimeoutError'); };
+    waits.length = 0;
+    await assert.rejects(request('chat/completions', { model: 'gpt-6-luna', max_completion_tokens: 9, messages: [] }, budget), /chat\/completions failed: TimeoutError/);
+    AbortSignal.timeout = timeout;
+    assert.deepEqual(limits, [10_000, 20_000, 45_000, 45_000, 45_000]);
+    assert.deepEqual(waits, []);
+    // Fast processing costs twice the standard rate, unless the provider answers at standard speed.
+    const paid = [];
+    for (const tier of ['fast', 'default']) {
+      globalThis.fetch = async () => Response.json({ service_tier: tier, usage: { prompt_tokens: 1000, completion_tokens: 100 }, choices: [] });
+      const before = budget.spent;
+      await request('chat/completions', { model: 'gpt-6-luna', max_completion_tokens: 200, service_tier: 'fast', messages: [] }, budget);
+      paid.push(budget.spent - before);
+    }
+    assert.ok(paid[1] > 0 && Math.abs(paid[0] - 2 * paid[1]) <= 2, paid.join());
   `, pathToFileURL(join(vendor, 'api.mjs')).href], {
     env: { ...env, LME_FAKE: '0', OPENAI_API_KEY: 'stub' }, timeout: 5000,
   });
@@ -287,9 +313,9 @@ serverTest('scores packed sessions as the AgentOS keyword index does', () => {
         rows.push(vector);
         return { kind: 'page', text, vector: Buffer.from(vector.buffer).toString('base64') };
       });
-      view.insert(prepareSession({ key: id, id, docs, pages: [{ title: id, url: id, names: [] }] }));
+      view.insert(prepareSession({ key: id, id, docs, pages: [{ title: id, url: id, kind: id, names: [] }] }));
     }
-    prepareSession({ key: 'other', id: 'other', pages: [{ title: 'Other', names: [] }],
+    prepareSession({ key: 'other', id: 'other', pages: [{ title: 'Other', kind: 'other', names: [] }],
       docs: [{ kind: 'page', text: 'amber unknown', vector: Buffer.from(rows[0].buffer).toString('base64') }] });
     for (const query of ['amber', 'Cedar, cedar and kelp', 'fjord unknown lagoon', 'unknown']) {
       const expected = new Map(library.search(query, 1000).map(({ id, score }) => [id, score]));
@@ -304,20 +330,16 @@ serverTest('scores packed sessions as the AgentOS keyword index does', () => {
     const expected = rows.map((row, n) => ({ n, score: dot(row) })).sort((a, b) => b.score - a.score).slice(0, 9);
     assert.deepEqual(view.dense(probe, 9).map(({ n }) => n), expected.map(({ n }) => n));
     assert.equal(view.dense(probe, 9)[0].n, 61);
-    assert.equal(view.slice(61).id, ids[61]);
+    assert.equal(view.slice(61, new Map()).id, ids[61]);
     const tied = new View();
     const reference = new BM25Index();
     const docs = ['basalt', 'amber'].map((text, i) => {
       reference.addDocument(String(i), text);
       return { kind: 'page', text, vector: Buffer.from(rows[i].buffer).toString('base64') };
     });
-    tied.insert(prepareSession({ key: 'tie', id: 'tie', docs, pages: [{ title: 'Tie', names: [] }] }));
+    tied.insert(prepareSession({ key: 'tie', id: 'tie', docs, pages: [{ title: 'Tie', kind: 'tie', names: [] }] }));
     assert.equal(tied.lexical('amber basalt', 1)[0].score, reference.search('amber basalt', 1)[0].score);
-    const first = { kind: 'layout', id: 'one', group: 'same', text: 'A' };
-    const order = pack([first, { ...first, id: 'two' }, { ...first, id: 'three', group: 'other', text: 'B' }],
-      null, 1000);
-    assert.deepEqual(order.slice(1).map(item => item.value.split('\n')[0]),
-      ['[layout · one]', '[layout · three]', '[layout · two]']);
+    const first = { kind: 'page', id: 'one', text: 'A' };
     const chunks = pack([{ ...first, text: 'a'.repeat(950) + '\n' + 'b'.repeat(4000) }], null, 750);
     assert.ok(chunks.every(item => item.value.length <= 1200));
     assert.ok(chunks[1].value.endsWith('a\n'));
@@ -330,7 +352,7 @@ serverTest('scores packed sessions as the AgentOS keyword index does', () => {
 it('writes a page once in plain words and names the element an action touched', () => {
   const report = execFileSync(process.execPath, ['--input-type=module', '-e', String.raw`
     import assert from 'node:assert/strict';
-    const { outline, readable } = await import(process.argv[1]);
+    const { identity, outline, readable, stateOf, withoutValue } = await import(process.argv[1]);
     const tree = [
       "RootWebArea 'Ledger | Depot', focused",
       "\t[7] navigation 'Main', visible",
@@ -400,11 +422,428 @@ it('writes a page once in plain words and names the element an action touched', 
       "textbox 'End' value='" + '\\'.repeat(128),
     ].join('\n')).lines, [
       'button "Go"', 'button "Go"', 'heading "Port"', 'link "Port"',
-      '2', 'link "Dock 2"', 'at', 'link "Status"', 'row: Old Monday Extra', 'textbox "End"',
+      '2', 'link "Dock 2"', 'at', 'link "Status"', 'row: Old Monday Extra', 'textbox "End" (empty)',
     ]);
+    // A state spoken in the name, a form laid out in one table cell, and the controls in a row of data.
+    const form = outline([
+      "textbox 'Mandatory - must be populated before Submit Holder'",
+      "combobox 'Read only - cannot be modified Type' value='Normal'",
+      "textbox 'Crew This field is required.' value='Ada'",
+      "row ''", "  cell ''", "    checkbox 'Varnish', checked='false'", "    checkbox 'Wax', checked='true'",
+      "row ''", "  cell 'Oak'", "  cell ''", "    button 'Ship'", "    link 'Oak 7'",
+    ].join('\n'));
+    assert.deepEqual(form.lines, [
+      'textbox "Holder" (empty, required)', 'combobox "Type" (= Normal, read only)', 'textbox "Crew" (= Ada, required)',
+      'checkbox "Varnish" (not checked)', 'checkbox "Wax" (checked)', 'row: Oak | button "Ship" link "Oak 7"',
+    ]);
+    assert.deepEqual(form.held, ['button "Ship"']);
+    assert.ok(form.names.has('Holder'));
+    assert.equal(withoutValue('textbox "Depth" (= 3 (low), required)'), 'textbox "Depth" (required)');
+    assert.equal(identity('combobox "Berth" (changed) has 2 options: None | [Berth 40021]'), identity('combobox "Berth" has 2 options: [None] | Berth 90022'));
+    assert.equal(identity('link "12 notes"'), identity('link "9 notes"'));
+    assert.notEqual(identity('radio "250 cm"'), identity('radio "400 cm"'));
+    assert.equal(stateOf('combobox "State" has 2 options: New | [Open]'), '[Open]');
     console.log('plain page');
   `, pathToFileURL(join(vendor, 'outline.mjs')).href], { env, encoding: 'utf8', timeout: 3000 });
   expect(report).toContain('plain page');
+});
+
+it('merges every recording of a page into one record', () => {
+  execFileSync(process.execPath, ['--input-type=module', '-e', String.raw`
+    import assert from 'node:assert/strict';
+    const { sliceSession } = await import(process.argv[1]);
+    const { Atlas, outlinesOf } = await import(process.argv[2]);
+    const { identity } = await import(process.argv[3]);
+    // Like the library's tokenizer, it drops the words that carry no meaning.
+    const atlas = new Atlas(text => text.toLowerCase().match(/\w+/g).filter(word => !/^(?:of|the|do|is|and|which|these|can)$/.test(word)));
+    const form = (name, menu = '') => "RootWebArea '" + name + " | Permit | Depot'" +
+      "\n  LabelText ''\n    StaticText '\\uf1dd'\n    StaticText 'Holder'" +
+      "\n  textbox '\\uf1ddHolder'\n  textbox 'Berth' value='4'\n  LabelText ''\n    StaticText 'Zone *'\n  combobox 'East'" +
+      "\n  [9] button 'Sort'" + menu;
+    const add = (id, states) => {
+      const { docs, pages } = sliceSession({ id, goal: 'Renew', outcome: 'done', states });
+      atlas.insert({ id, outlines: outlinesOf(docs), read: position => docs[position],
+        recorded: pages.map(page => ({ ...page, lines: page.lines.map(([line, after]) => [line, after, identity(line)]) })) });
+    };
+    // A menu is open on the second step, and the other session shows another holder's form.
+    add('one', [
+      { step: 0, url: 'https://depot14.test/permit.do?id=7', accessibility_tree: form('Ada') },
+      { step: 1, url: 'https://depot14.test/permit.do?id=7', action: "click('9')",
+        accessibility_tree: form('Ada', "\n  menu 'Sort'\n    menuitem 'Newest'\n    menuitem 'Oldest'") },
+    ]);
+    add('two', [{ step: 0, url: 'https://depot15.test/permit.do?id=8', accessibility_tree: form('Bo') }]);
+    add('three', [{ step: 0, url: 'https://depot15.test/berths.do', accessibility_tree: "RootWebArea 'Berths | Depot'\n  heading 'Berths'" }]);
+    assert.equal(atlas.pages.length, 2);
+    const [[page]] = atlas.named('Which field of the permits form is marked?');
+    const text = atlas.record(page);
+    assert.match(text, /Recorded in 2 sessions/);
+    assert.match(atlas.title(page), /^Permit \| Depot, for example "(Ada|Bo) \| Permit \| Depot"/);
+    assert.match(text, /textbox "Holder" \(empty, marked with an icon\)/);
+    assert.match(text, /combobox "East" labelled "Zone \*"/);
+    assert.match(text, /\nFields in the outline: 3\. Required: 1 \(Zone \*\), and by the icon before the name 1 \(Holder\)\.\n/);
+    const { pages } = sliceSession({ id: 'locks', goal: 'Close', outcome: 'done', states: ['', ', disabled=True'].map((lock, step) => ({
+      step, url: 'https://depot14.test/gate.do', accessibility_tree: "RootWebArea 'Gate | Depot'\n  button 'Open'" + lock })) });
+    assert.deepEqual(pages[0].lines.map(([line]) => line), ['button "Open"', 'button "Open" (disabled)']);
+    // The open menu stays out of the outline and is listed under the click that opened it.
+    const [outline, extras] = text.split('Also seen on this page');
+    assert.doesNotMatch(outline, /Newest/);
+    assert.match(extras, /After click button "Sort": .*menuitem "Newest" ; menuitem "Oldest"/);
+    assert.match(atlas.list(), /^P1 \| Permit .* \| 2$/m);
+    // A page can have more controls than are kept. Then its record does not claim to be whole.
+    const word = i => [...String(i)].map(digit => 'zyxwvutsrq'[digit]).join('');
+    add('four', [{ step: 0, url: 'https://depot15.test/index.do', accessibility_tree: "RootWebArea 'Index | Depot'" +
+      Array.from({ length: 430 }, (_, i) => "\n  link 'Berth " + word(i) + "'").join('') }]);
+    assert.match(atlas.record(atlas.named('The index page?')[0][0]), /at least 30 more controls than are kept for a page, so this list is not complete\)$/);
+    assert.doesNotMatch(text, /left out here|not complete/);
+    // Each page of a list is looked up by itself, whatever stands around the names.
+    const ids = question => atlas.named(question).map(pages => pages[0].id);
+    assert.deepEqual(ids('Which of these pages (permit/berths) can sort?'), ['P1', 'P2']);
+    assert.deepEqual(ids('Do the Berths and Permits lists differ?'), ['P2', 'P1']);
+    assert.deepEqual(ids('Which color is the harbour?'), []);
+  `, ...['slices.mjs', 'atlas.mjs', 'outline.mjs'].map(file => pathToFileURL(join(vendor, file)).href)], { env });
+});
+
+it('compares sibling pages and the states of one page, and keeps the header of a site once', () => {
+  execFileSync(process.execPath, ['--input-type=module', '-e', String.raw`
+    import assert from 'node:assert/strict';
+    const { Atlas, outlinesOf } = await import(process.argv[1]);
+    const { identity } = await import(process.argv[2]);
+    const words = text => text.toLowerCase().match(/\w+/g);
+    // Recordings of pages in one session: the lines each shows on arrival, and what a click brought up.
+    const visit = (atlas, id, pages) => atlas.insert({
+      id,
+      outlines: outlinesOf(pages.map(({ address, name, lines }, step) => ({ kind: 'layout', step, page: 'club.test/' + address,
+        text: 'Step ' + step + ' · ' + name + ' | Club (https://club.test/' + address + ')\nPage layout, top to bottom:\n' + lines.join('\n') }))),
+      recorded: pages.map(({ address, name, lines, later = [] }) => ({ kind: 'club.test/' + address, title: name + ' | Club', url: 'https://club.test/' + address,
+        lines: [...lines.map(line => [line, null, identity(line)]), ...later.map(line => [line, 'click button "More"', identity(line)])] })),
+    });
+    const atlas = new Atlas(words);
+    // Every page of the club has the same header.
+    const add = (id, address, name, own, later) => visit(atlas, id, [{ address, name, lines: ['link "Clubhouse"', ...own], later }]);
+    const shared = ['link "Matches"', 'link "Trophies"', 'button "Follow"', 'button "Report"', 'textbox "Note"'];
+    const post = word => Array.from({ length: 6 }, (_, i) => 'link "' + word + ' ' + 'abcdef'[i] + '"');
+    add('a', 'member/ada', 'Ada', [...shared, ...post('Rowing'), 'button "Retire member"']);
+    add('b', 'member/bo', 'Bo', [...shared.map(line => line === 'button "Report"' ? line + ' (disabled)' : line), ...post('Chess')]);
+    add('c', 'member/cy', 'Cy', [...shared, ...post('Golf')], ['button "Retire member"']);
+    // One address, an empty form and a saved one.
+    add('d', 'invoice', 'Invoice', ['textbox "Payee" (empty, required)', 'textbox "Amount" (empty)', 'combobox "Currency" (= EUR, read only)', 'button "Submit"', 'button "Reset"']);
+    add('e', 'invoice', 'Invoice', ['textbox "Payee" (= Ada, read only)', 'button "Void"', 'button "Print"', 'button "Duplicate"', 'tab "History"']);
+    // One address, two things for sale.
+    const sale = ['button "Order"', 'button "Keep"', 'combobox "Quantity"', 'heading "Price"'];
+    add('f', 'item', 'Oars', [...sale, 'checkbox "Varnish" (not checked)', 'radio "1000 mm"']);
+    add('g', 'item', 'Hull', [...sale, 'radio "2000 mm"'], ['button "Engrave"']);
+    // A tab with the name of a link in the header.
+    add('h', 'rota', 'Rota', ['link "Clubhouse"', 'link "Week"']);
+    // A header is told from a sidebar only on a site with a dozen pages.
+    for (const name of ['Tides', 'Boats', 'Coaches', 'Keys', 'Lockers', 'Ropes', 'Sails']) add(name, name.toLowerCase(), name, ['heading "' + name + '"']);
+    // The gate shows none of the header.
+    visit(atlas, 'gate', [{ address: 'gate', name: 'Gate', lines: ['textbox "Code"', 'button "Enter"'] }]);
+
+    const names = Object.fromEntries(atlas.pages.slice(0, 7).map(page => [atlas.title(page), page.id]));
+    assert.deepEqual(names, { 'Ada | Club': 'P1', 'Bo | Club': 'P2', 'Cy | Club': 'P3', 'Invoice | Club': 'P4', 'Oars | Club': 'P5', 'Hull | Club': 'P6', 'Rota | Club': 'P7' });
+    assert.equal(atlas.at('club.test/item', 'Hull | Club').id, 'P6');
+
+    // What each member posted hides neither that the pages are alike nor whose page has more.
+    const [members, items] = atlas.kinds().map(kind => atlas.kindRecord(kind));
+    assert.match(members, /3 pages of one kind under club\.test\/member\/\nP1 Ada \| Club\nP2 Bo \| Club\nP3 Cy \| Club\nOn all of them: /);
+    for (const line of shared) assert.ok(members.match(/On all of them: (.*)/)[1].includes(line), line);
+    assert.match(members, /button "Report" \(not in the same state on all\)/);
+    assert.match(members, /\nOnly on P1 \(1 of 3\), and after an action on P3: button "Retire member"/);
+    // Two lengths are two choices, and each item keeps its own.
+    assert.match(items, /2 pages of one kind under club\.test\/item\n[^]*\nOnly on P5 \(1 of 2\): checkbox "Varnish" \(not checked\) ; radio "1000 mm"\nOnly on P6 \(1 of 2\): radio "2000 mm"\nOnly after an action on P6: button "Engrave"$/);
+
+    const [first, other] = atlas.record(atlas.find('P4')).split('Another state of this page');
+    assert.match(first, /Recorded in 2 sessions/);
+    assert.match(first, /Fields in the outline: 3\. Required: 1 \(Payee\)\. Read only or disabled: 1 \(Currency\)\./);
+    assert.match(first, /button "Submit"/);
+    assert.match(other, /session e, step 0\)\nalso has: button "Void" ; .*tab "History"\ndoes not have: .*button "Submit"/);
+    assert.match(other, /\nNot in the same state in all recordings: textbox "Payee" read only or required$/);
+
+    assert.doesNotMatch(first + other + members, /Clubhouse/);
+    assert.match(first, /without the header and menu of S1/);
+    assert.match(atlas.siteRecord(atlas.findSite('S1')), /15 recorded pages\n.*\nlink "Clubhouse"$/);
+    assert.equal(atlas.record(atlas.find('P7')).match(/link "Clubhouse"/g).length, 1);
+    assert.match(atlas.record(atlas.find('P15')), /^Page P15 · Gate [^]*step 0\):\ntextbox "Code"\nbutton "Enter"$/);
+    assert.match(atlas.list(), /^S1 \| .*\nK1 \| 3 pages of one kind, such as Ada \| Club \| P1 P2 P3 \|/);
+
+    // One report under four filters fills a session. Its table is no part of a header.
+    const one = new Atlas(words);
+    const lines = ['button "Filter"', 'table columns: Item | Shelf'];
+    visit(one, 's', ['a', 'b', 'c', 'd'].map(filter => ({ address: 'stock/' + filter, name: 'Stock', lines })));
+    for (const line of lines) assert.ok(one.record(one.find('P1')).includes(line), line);
+
+    // A page with four hundred posts keeps the sidebar at its end, and says what it leaves out.
+    const posts = Array.from({ length: 400 }, (_, i) => ['link "A tale of ' + i + ' ships and their crews"', 'button "Cheer"']).flat();
+    visit(one, 't', [{ address: 'board', name: 'Board', lines: [...posts, 'heading "Tools"', 'link "Rename board"'] }]);
+    const [outlined] = one.record(one.find('P5')).split('Also seen on this page');
+    assert.match(outlined, /A tale of 0 ships[^]*lines left out here\)[^]*heading "Tools"\nlink "Rename board"\n\(397 repeats of these lines left out\)/);
+    assert.equal(outlined.match(/button "Cheer"/g).length, 3);
+
+    // A menu too long for the record is still named, with the number of its entries.
+    const entries = Array.from({ length: 300 }, (_, i) => 'menuitem "Entry ' + 'abcdefghij'[i % 10] + 'klmnopqrst'[(i / 10 | 0) % 10] + 'uvw'[i / 100 | 0] + ' of a menu with long names"');
+    visit(one, 'u', [{ address: 'menus', name: 'Menus', lines: ['button "More"'], later: entries }]);
+    const entriesIn = record => record.match(/menuitem "/g).length;
+    assert.match(one.record(one.find('P6')), /\nAfter click button "More": menuitem .* ; and \d+ more, left out here$/);
+    assert.ok(entriesIn(one.record(one.find('P6'), { said: one.words('What does the More menu offer?') })) > 2 * entriesIn(one.record(one.find('P6'))));
+  `, ...['atlas.mjs', 'outline.mjs'].map(file => pathToFileURL(join(vendor, file)).href)], { env });
+});
+
+serverTest('looks up every page a question names, though other pages say those words far more often', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lme-crowd-'));
+  try {
+    const grid = (id: string, title: string, body: string) => ({
+      id, goal: 'Tidy the harbour', outcome: 'success',
+      states: [{ step: 0, url: 'https://example.test/' + title.toLowerCase().replace(' ', '-'),
+        accessibility_tree: `RootWebArea '${title}'\n  heading '${title}'\n${body}` }],
+    });
+    const letters = [...'abcdefghijklmnopqrstuvwxyz'];
+    const rows = [
+      ...letters.map(letter => grid('b' + letter, 'Berths', `  button 'Export'\n  textbox 'Search ${letter}'`)),
+      // Thirty notes that only mention them would fill the evidence.
+      ...letters.map(letter => grid('n' + letter, 'Note ' + letter, "  StaticText 'crews lists crews lists crews lists crews lists'")),
+      grid('p', 'Crews', "  button 'Add a sailor'"), grid('q', 'Lists', "  button 'Add a row'"),
+    ];
+    const input = join(dir, 'sessions.jsonl');
+    writeFileSync(input, rows.map(row => JSON.stringify(row)).join('\n'));
+    execFileSync(process.execPath, [join(vendor, 'build-index.mjs'), '--input', input,
+      '--index', dir, '--notes-model', 'none', '--max-usd', '0'], { env });
+    const commands = [
+      { op: 'open', view: 'v', config: { index: dir, setting: 'fast', briefModel: 'none', notesModel: 'none' } },
+      ...rows.map(trajectory => ({ op: 'insert', view: 'v', trajectory })),
+      { op: 'query', view: 'v', question: 'Which of the Berths, Crews and Lists grids can be exported?' },
+      { op: 'close', view: 'v' },
+    ];
+    const stdout = execFileSync(process.execPath, [join(vendor, 'server.mjs')], {
+      env, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
+    });
+    const text = JSON.parse(stdout.trim().split('\n').at(-2)!).items.map((item: { value: string }) => item.value).join('');
+    expect(text).toMatch(/Page P\d+ · Berths .*\nRecorded in 26 sessions/);
+    expect(text).toMatch(/Page P\d+ · Crews /);
+    expect(text).toMatch(/Page P\d+ · Lists /);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+serverTest('gives a long session no more than its share', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lme-share-'));
+  try {
+    const voyage = (id: string, thoughts: string[]) => ({
+      id, goal: 'Sail', outcome: 'success', states: thoughts.map((thought, step) => ({
+        step, url: `https://example.test/${id}/${'abcdefghijklmnopqrst'[step]}`, thought,
+        accessibility_tree: `RootWebArea 'Chart ${id} ${'abcdefghijklmnopqrst'[step]}'\n  heading 'Chart'` })),
+    });
+    const rows = [
+      voyage('long', Array.from({ length: 20 }, () => 'anchor anchor anchor anchor anchor')),
+      ...['Oslo', 'Lima', 'Cork'].map(port => voyage(port, ['Drop the anchor near ' + port + ' before the evening tide comes in from the sea'])),
+    ];
+    const input = join(dir, 'sessions.jsonl');
+    writeFileSync(input, rows.map(row => JSON.stringify(row)).join('\n'));
+    execFileSync(process.execPath, [join(vendor, 'build-index.mjs'), '--input', input,
+      '--index', dir, '--notes-model', 'none', '--max-usd', '0'], { env });
+    const commands = [
+      { op: 'open', view: 'v', config: { index: dir, setting: 'fast', briefModel: 'none', candidates: 8, reranked: 8, notesModel: 'none' } },
+      ...rows.map(trajectory => ({ op: 'insert', view: 'v', trajectory })),
+      { op: 'query', view: 'v', question: 'Where was the anchor dropped?' },
+    ];
+    const stdout = execFileSync(process.execPath, [join(vendor, 'server.mjs')], {
+      env, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
+    });
+    const text = JSON.parse(stdout.trim().split('\n').at(-1)!).items.map((item: { value: string }) => item.value).join('');
+    for (const port of ['Oslo', 'Lima', 'Cork']) expect(text).toContain('anchor near ' + port);
+    expect(text.match(/^\[long\/\d+\]/gm)?.length).toBeLessThanOrEqual(3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+serverTest('keeps what only one recording of a page shows', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lme-beside-'));
+  try {
+    const notice = (id: string, text: string) => ({ id, goal: 'Pay', outcome: 'success', states: [{
+      step: 0, url: 'https://example.test/status', accessibility_tree: `RootWebArea 'Status'\n  heading 'Status'\n  button 'Refresh'\n  StaticText '${text}'` }] });
+    const rows = [notice('noon', 'Payment pending since breakfast'), notice('dusk', 'Payment failed because of frost')];
+    const input = join(dir, 'sessions.jsonl');
+    writeFileSync(input, rows.map(row => JSON.stringify(row)).join('\n'));
+    execFileSync(process.execPath, [join(vendor, 'build-index.mjs'), '--input', input,
+      '--index', dir, '--notes-model', 'none', '--max-usd', '0'], { env });
+    const commands = [
+      { op: 'open', view: 'v', config: { index: dir, setting: 'fast', briefModel: 'none', notesModel: 'none' } },
+      ...rows.map(trajectory => ({ op: 'insert', view: 'v', trajectory })),
+      { op: 'query', view: 'v', question: 'What does the status page say about frost?' },
+      { op: 'query', view: 'v', question: 'What does the status page say about breakfast?' },
+    ];
+    const replies = execFileSync(process.execPath, [join(vendor, 'server.mjs')], {
+      env, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
+    }).trim().split('\n').slice(-2).map(line => JSON.parse(line).items.map((item: { value: string }) => item.value).join(''));
+    // The record shows the outline of one of the two. The other one's notice is added when a question asks for it.
+    expect(replies[0].match(/^\[P1\] page record\n[^[]*/m)?.[0]).toContain('Payment failed because of frost');
+    expect(replies[1].match(/^\[P1\] page record\n[^[]*/m)?.[0]).toContain('Payment pending since breakfast');
+    expect(replies.join('')).toMatch(/From other recordings of this page that the search found\nSession \w+, step 0 showed: Payment/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+serverTest('lets the writer of a brief open pages and search, then puts what it cites first', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lme-brief-'));
+  try {
+    const input = join(dir, 'sessions.jsonl');
+    const stub = join(dir, 'model.mjs');
+    const log = join(dir, 'requests.jsonl');
+    const picture = join(dir, 'page.png');
+    writeFileSync(picture, 'pixels');
+    const rows = [session('wind', 'Observatory', 'Vane pitch'), session('sea', 'Harbour', 'Tide offset')];
+    writeFileSync(input, rows.map(row => JSON.stringify(row)).join('\n'));
+    writeFileSync(stub, String.raw`
+      import { appendFileSync } from 'node:fs';
+      let turn = 0;
+      const usage = { prompt_tokens: 20, completion_tokens: 5 };
+      const call = (id, name, args) => ({ id, type: 'function', function: { name, arguments: args } });
+      globalThis.fetch = async (url, options) => {
+        const body = JSON.parse(options.body);
+        if (url.endsWith('/embeddings')) return Response.json({ usage,
+          data: body.input.map((_, index) => ({ index, embedding: Array(256).fill(1) })) });
+        appendFileSync(process.env.STUB_LOG, options.body + '\n');
+        if (++turn === 2) return Response.json({ error: { code: 'too_long', message: 'CANARY' } }, { status: 400 });
+        if (turn > 5) return new Response(null, { status: 429, headers: { 'retry-after': '0' } });
+        const message = turn === 1 ? { content: null, tool_calls: [
+          call('a', 'open_pages', '{"pages":["P2","P99"]}'), call('b', 'search', '{"queries":["Vane pitch"]}'),
+          call('c', 'open_session', '{"session":"wind","from":0,"to":0}'), call('d', 'search', 'not json'),
+          call('e', 'search', '{"queries":"Tide offset"}'), call('f', 'open_pages', '{"pages":[null,""]}'),
+        ] } : { content: 'The Harbour page lists one field [P2].\nConclusion: ' + (turn === 3 ? 'The records do not establish the field.' : 'Tide offset') };
+        return Response.json({ usage, choices: [{ finish_reason: 'stop', message }] });
+      };
+    `);
+    const paid = { ...env, LME_FAKE: '0', OPENAI_API_KEY: 'stub', STUB_LOG: log, LME_MAX_USD: '5', LME_TRACE_FILE: join(dir, 'trace.jsonl') };
+    execFileSync(process.execPath, ['--import', stub, join(vendor, 'build-index.mjs'), '--input', input,
+      '--index', dir, '--notes-model', 'none', '--max-usd', '1'], { env: paid });
+    const commands = [
+      { op: 'open', view: 'v', config: { index: dir, setting: 'balanced', candidates: 2, notesModel: 'none',
+        briefRounds: 2, briefLook: 'none', briefTokens: 80000, briefLast: 50000 } },
+      ...rows.map(trajectory => ({ op: 'insert', view: 'v', trajectory })),
+      { op: 'query', view: 'v', question: 'Which field does the harbour page have?' },
+      { op: 'close', view: 'v' },
+      { op: 'open', view: 'w', config: { index: dir, setting: 'balanced', notesModel: 'none' } },
+      ...rows.map(trajectory => ({ op: 'insert', view: 'w', trajectory })),
+      { op: 'query', view: 'w', question: 'Which field does the picture show?', image: picture },
+      { op: 'query', view: 'w', question: 'Which field does the harbour page have?' },
+      { op: 'close', view: 'w' },
+    ];
+    const stdout = execFileSync(process.execPath, ['--import', stub, join(vendor, 'server.mjs')], {
+      env: paid, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
+    });
+    const replies = stdout.trim().split('\n').map(line => JSON.parse(line)).filter(({ items }) => items);
+    const items: string[] = replies[0].items.map((item: { value: string }) => item.value);
+    expect(items[1]).toContain('Conclusion: Tide offset');
+    expect(items.find(item => item.startsWith('['))).toMatch(/^\[P2\] page record\nPage P2 · Harbour/);
+    const sent = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const requests = sent.slice(0, 4);
+    // After the fifth reply the provider stays away. The records found still go to the reader.
+    expect(sent).toHaveLength(10);
+    const last = replies[2].items.map((item: { value: string }) => item.value).join('');
+    expect(last).toContain('textbox "Tide offset"');
+    expect(last).not.toContain('Evidence brief');
+    // The balanced setting reads once, with the picture, and has nothing to look things up with.
+    expect(sent[4].tools).toBeUndefined();
+    expect(sent[4].messages[0].content).not.toMatch(/Looking up|page list/);
+    expect(sent[4].messages[1].content[1].image_url.url).toBe('data:image/png;base64,' + Buffer.from('pixels').toString('base64'));
+    expect(replies[1].items.map((item: { value: string }) => item.value).join('')).toContain('Conclusion: Tide offset');
+    // The second request is refused. The brief is then asked for without further lookups, and with
+    // more thought. That brief leaves the question open, so the writer has to decide.
+    expect(requests.map(({ tool_choice }) => tool_choice)).toEqual(['auto', 'auto', undefined, undefined]);
+    expect(requests.map(({ reasoning_effort }) => reasoning_effort)).toEqual(['none', 'none', 'low', 'low']);
+    // It is a request of its own: the records asked for first, and nothing of the search.
+    expect(requests[2].messages.map(({ role }: { role: string }) => role)).toEqual(['system', 'user']);
+    expect(requests[2].messages[1].content[0].text).toMatch(/^Records, the ones looked up for the question first\n\n\[P2\] page record\n/);
+    expect(JSON.stringify(requests[2].messages)).not.toMatch(/the word ready|open_pages/);
+    expect(requests[3].messages.at(-1).content).toMatch(/leaves the question open/);
+    expect(requests[0].messages[1].content[0].text).toMatch(/P1 \| Observatory .*\nP2 \| Harbour/);
+    const answers = requests[1].messages.slice(3);
+    expect(answers.map((message: { tool_call_id: string }) => message.tool_call_id)).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
+    // What the first request already showed is named and not repeated.
+    expect(answers[0].content).toContain('Already shown above: P2');
+    // The first reading held two records of one page. The search and the opened session bring the other.
+    expect(requests[0].messages[1].content[0].text).not.toContain('textbox "Vane pitch"');
+    expect(answers[1].content).toContain('textbox "Vane pitch"');
+    expect(answers[2].content).toMatch(/^\[wind\/\d+\] /m);
+    expect(requests[2].messages[1].content[0].text).toContain('textbox "Vane pitch"');
+    for (const i of [3, 5]) expect(answers[i].content).toContain('Unknown request');
+    expect(answers[4].content).not.toContain('Unknown request');
+    expect(JSON.parse(readFileSync(paid.LME_TRACE_FILE, 'utf8').split('\n')[0]).cited).toEqual(['P2']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+serverTest('lets three readers conclude alone, and weighs their briefs only when they differ', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lme-readers-'));
+  try {
+    const input = join(dir, 'sessions.jsonl');
+    const stub = join(dir, 'model.mjs');
+    const log = join(dir, 'requests.jsonl');
+    const rows = [session('wind', 'Observatory', 'Vane pitch'), session('sea', 'Harbour', 'Tide offset')];
+    writeFileSync(input, rows.map(row => JSON.stringify(row)).join('\n'));
+    writeFileSync(stub, String.raw`
+      import { appendFileSync } from 'node:fs';
+      const usage = { prompt_tokens: 20, completion_tokens: 5 };
+      const said = [
+        // Two of three agree, in other words.
+        'Vane pitch [P1]', 'Tide offset [P2]', '“Tide offset.” (indirect evidence) [P2]',
+        // Nobody does, and one leaves it open. Then the weighing reply.
+        'C. The third [P1]', '\\boxed{\\text{B. Cannot\\ be\\ seen}} [P2]', 'The records do not say.', 'B. The second one [P2]',
+        // One reading is refused, and so is the weighing reply.
+        'refused', 'The records do not say.', 'C. The third [P1]', 'refused',
+      ];
+      const waiting = [];
+      globalThis.fetch = async (url, options) => {
+        const body = JSON.parse(options.body);
+        if (url.endsWith('/embeddings')) return Response.json({ usage,
+          data: body.input.map((_, index) => ({ index, embedding: Array(256).fill(1) })) });
+        appendFileSync(process.env.STUB_LOG, options.body + '\n');
+        const words = said.shift();
+        // The first three are answered only when all three have been asked.
+        if (waiting.length < 3) await new Promise(resolve => {
+          waiting.push(resolve);
+          if (waiting.length === 3) for (const go of waiting) go();
+        });
+        if (words === 'refused') return Response.json({ error: { code: 'invalid_prompt' } }, { status: 400 });
+        const [, cited] = words.match(/ (\[P\d\])$/) ?? [];
+        return Response.json({ usage, choices: [{ finish_reason: 'stop', message: { content: 'Seen in ' + (cited ?? 'none') + '.\nConclusion: ' + words.replace(/ \[P\d\]$/, '') } }] });
+      };
+    `);
+    const paid = { ...env, LME_FAKE: '0', OPENAI_API_KEY: 'stub', STUB_LOG: log, LME_MAX_USD: '5', LME_TRACE_FILE: '' };
+    execFileSync(process.execPath, ['--import', stub, join(vendor, 'build-index.mjs'), '--input', input,
+      '--index', dir, '--notes-model', 'none', '--max-usd', '1'], { env: paid });
+    const commands = [
+      { op: 'open', view: 'v', config: { index: dir, setting: 'accurate', notesModel: 'none' } },
+      ...rows.map(trajectory => ({ op: 'insert', view: 'v', trajectory })),
+      { op: 'query', view: 'v', question: 'Which field does the harbour page have?' },
+      { op: 'query', view: 'v', question: 'Which of these is right?' },
+      { op: 'query', view: 'v', question: 'And which of those?' },
+      { op: 'close', view: 'v' },
+    ];
+    const stdout = execFileSync(process.execPath, ['--import', stub, join(vendor, 'server.mjs')], {
+      env: paid, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
+    });
+    const replies = stdout.trim().split('\n').map(line => JSON.parse(line)).filter(({ items }) => items)
+      .map(({ items }) => items.map((item: { value: string }) => item.value).join(''));
+    const sent = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line).messages[1].content[0].text as string);
+    // Three readings settle the first question, and the others need one more reply.
+    expect(sent).toHaveLength(11);
+    expect(replies[0]).toContain('Conclusion: Tide offset');
+    expect(replies[1]).toContain('Conclusion: B. The second one');
+    // With a reading and the last reply refused, the one brief that concludes is left.
+    expect(replies[2]).toContain('Conclusion: C. The third');
+    // The same records, each time in another order.
+    const records = (text: string) => text.match(/^\[[^\]]+\] (?=page|site|kind|steps|change|layout|notes)/gm)!;
+    expect(new Set(sent.slice(0, 3)).size).toBe(3);
+    for (const text of sent.slice(1, 3)) expect(records(text).sort()).toEqual(records(sent[0]).sort());
+    // The last reply sees the briefs, the open one too, and the records they cite.
+    for (const part of ['Brief 1\n', 'Conclusion: B. Cannot be seen', 'Brief 3\n', 'The records do not say.', '[P1] page record', '[P2] page record']) expect(sent[6]).toContain(part);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 it('draws 45 ids per domain before sampling, independent of file order', () => {
@@ -497,10 +936,19 @@ def request(args, messages):
     return dict(model=run.READER, messages=messages, max_tokens=20000, timeout=args.timeout_seconds,
                 extra_body={"top_k": 20})
 
-harness = Box(BadRequestError=Status, build_reader_request=request, create_async_client=lambda *args: client(read),
+def scoring(row, config):
+    """Reads a judgement the way the official scorer does, and raises with the judge's words."""
+    reply = metrics._create_openai_client().chat.completions.create(model=run.JUDGE, max_completion_tokens=10)
+    label = json.loads(reply.choices[0].message.content)["label"]
+    if label not in {0, 1}:
+        raise ValueError("The reference says CANARY")
+    return bool(label), "", False
+
+harness = Box(BadRequestError=Status, score_prediction=scoring, build_reader_request=request, create_async_client=lambda *args: client(read),
               extract_text_from_response_message=lambda message: message.content.strip(),
               extract_usage_dict=lambda response: vars(response.usage))
-metrics = Box(_create_openai_client=lambda: client(judge))
+boxed = lambda text: text.split("\\boxed{")[-1].split("}")[0].strip()
+metrics = Box(_create_openai_client=lambda: client(judge), extract_boxed_answer=boxed)
 launcher = Box(METHODS=set())
 sys.modules["evaluation"] = Box(harness=harness, run_eval=launcher, qa_eval_metrics=metrics)
 sys.modules["data.public_data"] = Box(load_haystack=None, load_questions=None, resolve_question_image=None, write_json=None)
@@ -509,6 +957,41 @@ sys.modules["agentos_memory"] = Box(AgentOSMemory=Box(memory_type="agentos"))
 sys.modules["openai"] = Box(APIConnectionError=ConnectionError, APIStatusError=Status,
                             OpenAIError=Exception, RateLimitError=Limited)
 import run
+
+for brief, answer in [("Two rows [P1].\n**Conclusion:** Four", "Four"), ("[P1]\nConclusion: \\boxed{Four}", "Four"),
+                      ("\\boxed{Four}", "Four"), ("The records do not say.", "")]:
+    assert run.conclusion(brief) == answer, brief
+assert run.conclusion("Conclusion: C. “Blue anchor” [P3]", choice=True) == "C"
+assert run.conclusion("Conclusion: A list of both", choice=True) == "A list of both"
+
+# The brief check: one right, one wrong, one without a conclusion, one false premise seen through, one the judge cannot settle.
+cases = dict(right=("static", "[P3] has rows.\n\n[P4] has more.\n\nConclusion: Four"), wrong=("static", "Conclusion: Five"),
+             silent=("static", "The records are short."), flawed=("static-abs", "Conclusion: \\boxed{Four}"), mute=("static-abs", "Conclusion: Six"))
+def score(row, judge):
+    if row["response_raw"] == "Six":
+        raise run.UnreadableJudgement("none")
+    return row["response_parsed_boxed"] == "Four" and not row["is_unknown"], "", False
+saved, budgets = {}, []
+with patch.multiple(run, AnswerBudget=lambda limit, models: budgets.append(models), meter_judge=lambda budget: None, AgentOSMemory=Box(shutdown=lambda: None),
+                    load_questions=lambda root, domain: [dict(id=key, question_type=kind, question="?", answer="Four", eval_function="phrase|") for key, (kind, _) in cases.items()],
+                    ask=lambda args, rows, params, haystacks: ((row, "Note\n\nBrief:\n" + cases[row["id"]][1] + "\n\n[P4] page record\nConclusion: Nine", dict(seconds=2.0, tokens_kept=5)) for row in rows),
+                    write_json=lambda path, payload: saved.update({path.name: payload})):
+    harness.score_prediction = score
+    metrics.eval_name, metrics.is_unknown = (lambda spec: spec.split("|")[0]), (lambda text: text == "UNKNOWN")
+    check = Box(max_usd=1, data_root=Path("."), domain="web", sample=0, output_dir=Path("."))
+    run.brief_check(check, list(cases), {"brief": {}}, {})
+    try:
+        run.brief_check(check, list(cases), {"brief": {}, "briefModel": "none"}, {})
+        assert False
+    except RuntimeError as error:
+        assert "no brief" in str(error)
+# It pays the judge and no reader.
+assert budgets == [(run.JUDGE,)]
+summary = saved["brief_summary.json"]
+assert [summary[key] for key in ("count", "ordinary_count", "false_premise_count", "no_conclusion", "unscored")] == [5, 3, 2, 1, 1], summary
+assert summary["right"] == 0.4 and summary["false_premise"] == 0.5 and summary["mean_query_seconds"] == 2
+assert [row["right"] for row in saved["brief.json"]["results"]] == [True, False, False, True, False]
+harness.score_prediction = scoring
 
 calls = []
 async def read(**req):
@@ -520,9 +1003,10 @@ async def read(**req):
         raise result
     return result
 
+judgements = []
 def judge(**req):
     assert req["timeout"] == 600
-    return reply(count=0)
+    return judgements.pop(0) if judgements else reply(count=0)
 
 async def exercise():
     reader = harness.create_async_client(None, None, None)
@@ -550,6 +1034,20 @@ async def exercise():
     except RuntimeError as error:
         assert "usage" in str(error)
     assert int(path.read_text()) > before
+
+    # A judge whose reply cannot be read is asked again, and never quoted.
+    with patch.object(run, "sleep"):
+        judgements.extend([Box(choices=[], usage=Box(prompt_tokens=4, completion_tokens=2)), reply('{"label": []}'), reply('{"label": 7}'), reply('{"label": 1}')])
+        assert harness.score_prediction({}, {})[0] is True and not judgements
+        judgements.extend([reply("The reference says CANARY")] * 5)
+        try:
+            harness.score_prediction({}, {})
+            assert False
+        except run.UnreadableJudgement as error:
+            assert "CANARY" not in str(error) and error.__suppress_context__
+    # Every reply of the reader that was paid for is on disk before the run ends.
+    kept = [json.loads(line) for line in (path.parent / "reader_replies.jsonl").read_text().splitlines()]
+    assert [row["text"] for row in kept] == ["ok"] and kept[0]["usage"]["completion_tokens"] == 2
 
     # Seven large requests fit together. Let one settle before the eighth polls again.
     waiting, resume = asyncio.Event(), asyncio.Event()
@@ -595,8 +1093,32 @@ with tempfile.TemporaryDirectory() as root:
         assert sys.argv[-2:] == ["--timeout-seconds", "600"]
         asyncio.run(exercise())
     harness.main = harness_main
-    args = Box(sample=1, max_usd=1, preflight=False, method="agentos_fast", data_root=root, tier="small",
-               domain="web", output_dir=root, prompt_build_max_workers=1)
+    final = ["run.py", "--stage", "answer", "--method", "agentos_fast", "--domain", "web", "--data-root", root, "--index", root,
+             "--output-dir", root + "/new", "--max-usd", "1", "--final"]
+    with patch.object(run.subprocess, "check_output", lambda command: json.dumps(["q"] * 240)):
+        for more, reason in [(["--sample", "2"], "every question"), (["--override", '{"candidates": 9}'], "as committed"), (["--notes-model", "none"], "as committed")]:
+            sys.argv = final + more
+            try:
+                run.main()
+                assert False
+            except RuntimeError as error:
+                assert reason in str(error), error
+    # Only a complete final run is marked as one.
+    os.makedirs(root + "/done")
+    Path(root, "done/per_question.jsonl").write_text('{"question_id": "a", "score_bool": true}\n{"question_id": "b", "score_bool": false}\n')
+    done = Box(method="agentos_fast", tier="small", domain="web", data_root=Path(root), output_dir=Path(root, "done"))
+    with patch.object(run.subprocess, "check_output", lambda command: '["a"]'), patch.object(run, "write_json", lambda path, payload: saved.update({path.name: payload})):
+        run.report_final(done, ["b", "a"], {"index": "/secret/place", "candidates": 40})
+        try:
+            run.report_final(done, ["a", "b", "c"], {})
+            assert False
+        except RuntimeError as error:
+            assert "every question" in str(error)
+    marker = saved["final_run.json"]
+    assert marker["accuracy"] == {"development": {"questions": 1, "right": 1.0}, "held_out": {"questions": 1, "right": 0.0}}
+    assert marker["questions"] == 2 and marker["settings"] == {"candidates": 40}
+    args = Box(sample=1, max_usd=1, preflight=False, final=False, method="agentos_fast", data_root=root, tier="small",
+               domain="web", output_dir=Path(root), prompt_build_max_workers=1)
     run.answer(args, ["q"], {"maxTokens": 100}, {"q": []})
 `], { env, cwd: vendor, timeout: 10000 });
 });

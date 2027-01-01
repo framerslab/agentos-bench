@@ -29,6 +29,14 @@ export function preparePages(records) {
   return { pages, byPair, fallback: [first.next().value, first.next().value].filter(Boolean) };
 }
 
+// The words a question uses for a control it names.
+const controls = 'field|button|tab|module|status|link|option|menu|checkbox|column|dropdown';
+const named = {
+  after: new RegExp('^\\s*(?:' + controls + ')\\b', 'i'),
+  before: new RegExp('\\b(?:' + controls + ')\\s+(?:named |called |labeled )$', 'i'),
+  called: new RegExp('\\b(?:' + controls + ') (?:named|called|labeled) ([A-Z][\\w-]*(?: [A-Z][\\w-]*){0,4})\\b', 'g'),
+};
+
 function candidates(question) {
   const names = new Set();
   const pages = new Set();
@@ -43,19 +51,19 @@ function candidates(question) {
     const before = question.slice(0, hit.index);
     if (/^\s*(?:page|screen|view)\b/i.test(after) || /\b(?:page|screen|view) (?:named )?$/i.test(before)) {
       pages.add(normalize(name));
-    } else if (/^\s*(?:field|button|tab|module|status)\b/i.test(after) ||
-        /\b(?:field|button|tab|module|status)\s+(?:named |called |labeled )$/i.test(before)) {
+    } else if (named.after.test(after) ||
+        named.before.test(before)) {
       names.add(name);
     }
   }
   const plain = question.replace(quoted, ' ');
-  const suffix = /\b(?:the|The|click|Click|Select|Open) (\p{Lu}[\p{L}\d_-]*(?: [\p{L}\d_-]+){0,4}?) (field|button|tab|module|status|page|screen|view)\b/gu;
+  const suffix = new RegExp('\\b(?:the|The|click|Click|Select|Open) (\\p{Lu}[\\p{L}\\d_-]*(?: [\\p{L}\\d_-]+){0,4}?) (' + controls + '|page|screen|view)\\b', 'gu');
   for (const [, name, role] of plain.matchAll(suffix)) {
     if (/\b(?:the|from|which|can|my|your|on|in|is|to|with|for|using|what|where|how|does|click|select|open)\b/i.test(name)) continue;
     if (['page', 'screen', 'view'].includes(role)) pages.add(normalize(name));
     else names.add(name);
   }
-  for (const [, name] of plain.matchAll(/\b(?:field|button|tab|module|status) (?:named|called|labeled) ([A-Z][\w-]*(?: [A-Z][\w-]*){0,4})\b/g)) {
+  for (const [, name] of plain.matchAll(named.called)) {
     names.add(name);
   }
   return { names, pages };
