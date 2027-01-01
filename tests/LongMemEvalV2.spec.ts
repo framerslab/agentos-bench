@@ -904,7 +904,7 @@ serverTest('lets three readers conclude alone, and weighs their briefs only when
         // One reading is refused, and so is the weighing reply.
         'refused', 'The records do not say.', 'C. The third [P1]', 'refused',
         // Two of three name the same two choices, in another order.
-        'A, D [P1]', 'A, C [P2]', 'C and A [P1]',
+        'A. Blue and D. Red [P1]', 'A, C [P2]', 'C and A [P1]',
         // What the site does not support is an answer. What the records do not support is none.
         'Attachments are not supported. [P1]', 'The claim is not supported by any of the records.', 'Attachments are not supported [P2]',
       ];

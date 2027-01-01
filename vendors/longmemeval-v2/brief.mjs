@@ -230,8 +230,9 @@ const orders = [undefined, records => [...records].reverse(), records => [...rec
 // every sign and decimal point of a number. "B or C" and "True or False, it depends" stay what they are.
 function gist(text) {
   const conclusion = conclusionOf(text).replace(/\(?indirect evidence\)?/gi, '').replace(/\(([A-Z])\)/g, '$1').trim();
-  const [, letters] = conclusion.match(/^\W*(?:[Oo]ptions? |[Cc]hoices? )?([A-Z](?:(?:\s*[,/&]\s*(?:and )?|\s+and\s+)[A-Z])*)(?=\s*(?:[^\w\s]|$))/) ?? [];
-  if (letters && !/\b(?:or|nor)\s+[A-Z]\b/.test(conclusion)) return [...new Set(letters.match(/[A-Z]/g))].sort().join(' ');
+  const [found, letters] = conclusion.match(/^\W*(?:[Oo]ptions? |[Cc]hoices? )?([A-Z](?:(?:\s*[,/&]\s*(?:and )?|\s+and\s+)[A-Z])*)(?=\s*(?:[^\w\s]|$))/) ?? [];
+  // "A. Blue and C. Green" names a second choice further on, so its words count.
+  if (letters && !/\b(?:or|and|nor)\s+[A-Z]\b/.test(conclusion.slice(found.length))) return [...new Set(letters.match(/[A-Z]/g))].sort().join(' ');
   const [, claim] = conclusion.match(/^\W*(true|false)\b/i) ?? [];
   if (claim && !/\b(?:or|nor)\b/i.test(conclusion)) return claim.toLowerCase();
   return (conclusion.toLowerCase().match(/(?<![\p{L}\p{N}])-?\d+(?:[.,]\d+)*(?!\p{L})|[\p{L}\p{N}]+/gu) ?? []).join(' ');
