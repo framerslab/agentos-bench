@@ -255,6 +255,8 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           touch "$ROOT/index-start"
+          # A final run uses the index that the settings were tried on. New notes would make it another one.
+          if [[ "$FINAL" == true ]]; then MAX_USD=0; fi
           node "$VENDOR/build-index.mjs" --input "$ROOT/data/trajectories.jsonl" \
             --haystack "$ROOT/data/haystacks/lme_v2_$TIER.json" --index "$ROOT/index" \
             --domain "$DOMAIN" --max-usd "$MAX_USD"

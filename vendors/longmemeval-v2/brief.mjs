@@ -279,5 +279,5 @@ export async function investigate(settings, question, image, look, budget) {
     appendFile(process.env.LME_TRACE_FILE, JSON.stringify({ question, trace, brief: text, cited: cited.map(({ id }) => id), read: [...seen.keys()] }) + '\n')
       .catch(error => console.error('Trace not written:', error.message));
   }
-  return { text, cited, others, seen: [...seen.values()] };
+  return { text, cited, others, seen: [...seen.values()], failed: !text && trace.some(({ name }) => name === 'failed') };
 }

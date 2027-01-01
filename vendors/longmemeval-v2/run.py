@@ -1,6 +1,7 @@
 """Run with the pinned harness directory on PYTHONPATH."""
 import argparse
 import asyncio
+from collections import Counter
 from contextlib import contextmanager
 from decimal import Decimal, ROUND_CEILING
 from email.utils import parsedate_to_datetime
@@ -35,7 +36,6 @@ JUDGE_OUTPUT = 4096
 READERS_AT_ONCE = 16
 WHOLE = {"web": 240, "enterprise": 211}
 ATTEMPTS = 5
-RATE_ATTEMPTS = 10
 # A provider can be away for minutes, and a run that ends cannot go on from its files. With a minute
 # at most between two calls, these are a quarter of an hour. Calls that fail slowly get little more.
 AWAY_ATTEMPTS = 20
@@ -134,35 +134,39 @@ class UnreadableJudgement(RuntimeError):
 
 
 class Retries:
-    """How often one call is made, whatever it fails with."""
-    attempt = 0
-    since = None
+    """How often one call is made. A provider that comes back can time out or reply without a word at
+    first, so those failures are counted apart from the ones of its absence."""
+
+    def __init__(self):
+        self.counts = Counter()
+        self.since = None
 
     def wait(self, error):
         """Seconds to wait, or the error again after the last attempt, without what led to it."""
-        self.attempt += 1
         self.since = self.since or monotonic()
-        limited = isinstance(error, RateLimitError)
         # A call that timed out has taken ten minutes already.
         away = isinstance(error, (APIConnectionError, APIStatusError)) and not isinstance(error, APITimeoutError)
-        ceiling = RATE_ATTEMPTS if limited else AWAY_ATTEMPTS if away and monotonic() - self.since < AWAY_SECONDS else ATTEMPTS
-        if self.attempt >= ceiling or (isinstance(error, APIStatusError) and
-                                       error.status_code < 500 and error.status_code not in (408, 409, 429)):
+        self.counts[away] += 1
+        attempt = self.counts[away]
+        ceiling = AWAY_ATTEMPTS if away and monotonic() - self.since < AWAY_SECONDS else ATTEMPTS
+        if attempt >= ceiling or (isinstance(error, APIStatusError) and
+                                  error.status_code < 500 and error.status_code not in (408, 409, 429)):
             raise error from None
-        print(f"{type(error).__name__}, attempt {self.attempt} of {ceiling}", file=sys.stderr, flush=True)
-        delay = min(60, 2 ** (self.attempt - 1))
-        if not limited:
+        print(f"{type(error).__name__}, attempt {attempt} of {ceiling}", file=sys.stderr, flush=True)
+        delay = min(60, 2 ** (attempt - 1))
+        if not isinstance(error, RateLimitError):
             return delay
+        # Many calls wait for the same limit. A short Retry-After would use up every attempt in seconds.
         after = error.response.headers.get("retry-after")
         if after:
             try:
-                delay = float(after)
+                delay = max(delay, float(after))
             except ValueError:
                 try:
-                    delay = parsedate_to_datetime(after).timestamp() - time()
+                    delay = max(delay, parsedate_to_datetime(after).timestamp() - time())
                 except (ValueError, TypeError, OverflowError):
                     print("Invalid Retry-After header, using backoff", file=sys.stderr, flush=True)
-        return min(65, max(0, delay) + random())
+        return min(65, delay + random())
 
 
 def trajectories(path, wanted):

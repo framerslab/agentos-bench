@@ -8,7 +8,9 @@ answering.
 Deploy with the workflow "LongMemEval-V2 reader". The key the harness sends is the Modal secret
 `lme-v2-reader-key`, which that workflow writes.
 """
+import os
 import subprocess
+import threading
 
 import modal
 
@@ -40,10 +42,12 @@ weights = modal.Volume.from_name("lme-v2-reader-weights", create_if_missing=True
 @modal.web_server(port=8000, startup_timeout=20 * 60)
 def serve():
     # vLLM reads the key from VLLM_API_KEY, which the secret provides.
-    subprocess.Popen([
+    server = subprocess.Popen([
         "vllm", "serve", MODEL, "--revision", REVISION, "--served-model-name", MODEL,
         "--host", "0.0.0.0", "--port", "8000",
         # The longest prompt here is about 30,000 tokens and an answer at most 20,000.
         "--max-model-len", "65536",
         "--reasoning-parser", "qwen3",
     ])
+    # Without its server a container would go on and answer with errors. End it, so that a fresh one starts.
+    threading.Thread(target=lambda: os._exit(server.wait() or 1), daemon=True).start()

@@ -388,6 +388,8 @@ function takeTurns(lists, count, companions) {
 // Copies of a page collapse into one record, so each search looks deeper than it returns.
 const depth = 240;
 let unembedded = 0;
+// Queries without vectors or a brief: those in a row, and all that an outage cost.
+let streak = 0;
 let outages = 0;
 
 async function retrieve(view, loaded, queries, count, budget, { stories = 0, meanwhile = () => {} } = {}) {
@@ -515,9 +517,10 @@ export async function query(view, config, question, image, budget) {
   } });
   let docs = first;
   let notes = [premise];
+  let bare = false;
   if (config.brief) {
     const since = performance.now();
-    const { text, cited, others, seen } = await investigate(config.brief, question, image, {
+    const { text, cited, others, seen, failed } = await investigate(config.brief, question, image, {
       first, listing: config.brief.rounds ? view.atlas.list() : '', hint: premise,
       search: queries => retrieve(view, loaded, queries, 8 * queries.length, budget),
       pages: ids => ids.flatMap(id => view.record(id, loaded) ?? []),
@@ -525,9 +528,10 @@ export async function query(view, config, question, image, budget) {
       session: (id, from, to) => view.span(id, from, to, loaded),
     }, budget);
     spent('brief', since);
-    // Without a brief the reader has the records alone. One question can be refused, and ten in a row cannot.
+    // Without a brief the reader has the records alone.
     if (text) notes = ['Evidence brief, written by a model that read the records found for this question:\n' + text];
-    else budget.outage = true;
+    bare = !text;
+    budget.outage ||= failed;
     // The reader has less room than the writer had. Long records share it, so that none is cut away.
     const room = config.maxTokens - Math.ceil((text.length + reading.length) / 3.2);
     const share = Math.max(100, Math.floor(0.9 * room / (cited.length || 1)));
@@ -554,8 +558,12 @@ export async function query(view, config, question, image, budget) {
   }
   const items = pack(docs, notes, config.maxTokens);
   spent('query', begun);
-  // A query without vectors or a brief still has an answer. Ten in a row mean that something is broken.
-  outages = budget.outage ? outages + 1 : 0;
-  requireValue(outages < 10, 'Ten queries in a row had no vectors or no brief');
+  // Such a query still has an answer, and the provider may refuse a question or two. Ten in a row mean
+  // that something is broken. Twelve lost to outages are a twentieth of a domain. The reader has not been
+  // asked by then, so the domain can be run again.
+  streak = budget.outage || bare ? streak + 1 : 0;
+  if (budget.outage) outages++;
+  requireValue(streak < 10, 'Ten queries in a row had no vectors or no brief');
+  requireValue(outages < 12, 'Twelve queries lost their vectors or their brief to outages');
   return items;
 }

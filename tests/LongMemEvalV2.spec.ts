@@ -741,21 +741,24 @@ serverTest('keeps the matched lines of a cited record that is too long', () => {
   }
 });
 
-serverTest('goes on after an outage, and stops at ten queries in a row', () => {
+serverTest('goes on without a brief, and stops when too many queries have none', () => {
   const dir = mkdtempSync(join(tmpdir(), 'lme-outage-'));
   try {
     const input = join(dir, 'sessions.jsonl');
     const stub = join(dir, 'model.mjs');
     const wind = session('wind', 'Observatory', 'Vane pitch');
     writeFileSync(input, JSON.stringify(wind));
-    // No brief for the first nine questions, no vectors after the tenth. Nothing waits between two calls.
+    // The provider refuses every "refused" question but the tenth. Of three "away" questions it has no
+    // vectors for the first, no brief for the second and all for the third. Nothing waits between two calls.
     writeFileSync(stub, String.raw`
       Math.random = () => 0;
       const usage = { prompt_tokens: 20, completion_tokens: 5 };
       globalThis.fetch = async (url, options) => {
-        const [, number] = options.body.match(/question (\d+)/) ?? [];
-        if (url.endsWith('/embeddings') ? number > 10 : number < 10) return new Response(null, { status: 429, headers: { 'retry-after': '0' } });
-        return Response.json(url.endsWith('/embeddings')
+        const [, kind, number] = options.body.match(/(refused|away) (\d+)/) ?? [];
+        const embedding = url.endsWith('/embeddings');
+        if (kind === 'refused' && !embedding && number !== '10') return Response.json({ error: { code: 'invalid_prompt' } }, { status: 400 });
+        if (kind === 'away' && number % 3 === (embedding ? 1 : 2)) return new Response(null, { status: 429, headers: { 'retry-after': '0' } });
+        return Response.json(embedding
           ? { usage, data: JSON.parse(options.body).input.map((_, index) => ({ index, embedding: Array(256).fill(1) })) }
           : { usage, choices: [{ finish_reason: 'stop', message: { content: 'Conclusion: Vane pitch' } }] });
       };
@@ -763,22 +766,29 @@ serverTest('goes on after an outage, and stops at ten queries in a row', () => {
     const paid = { ...env, LME_FAKE: '0', OPENAI_API_KEY: 'stub', LME_MAX_USD: '5', LME_TRACE_FILE: '' };
     execFileSync(process.execPath, ['--import', stub, join(vendor, 'build-index.mjs'), '--input', input,
       '--index', dir, '--notes-model', 'none', '--max-usd', '1'], { env: paid });
-    const commands = [
-      { op: 'open', view: 'v', config: { index: dir, setting: 'balanced', notesModel: 'none' } },
-      { op: 'insert', view: 'v', trajectory: wind },
-      ...Array.from({ length: 21 }, (_, i) => ({ op: 'query', view: 'v', question: 'Which field answers question ' + (i + 1) + '?' })),
-    ];
-    const { status, stdout } = spawnSync(process.execPath, ['--import', stub, join(vendor, 'server.mjs')], {
-      env: paid, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
-    });
-    const replies = stdout.trim().split('\n').map(line => JSON.parse(line));
-    // The tenth question has both, so the count starts again after it. Each of them has records.
-    const answered = replies.filter(({ items }) => items).map(({ items }) => items.map((item: { value: string }) => item.value).join(''));
-    expect(answered).toHaveLength(19);
-    for (const text of answered) expect(text).toContain('textbox "Vane pitch"');
-    expect(answered.map(text => text.includes('Evidence brief')).indexOf(true)).toBe(9);
-    expect(replies.at(-1)).toEqual({ ok: false, error: 'Ten queries in a row had no vectors or no brief' });
-    expect(status).toBe(1);
+    const ask = (kind: string) => {
+      const commands = [
+        { op: 'open', view: 'v', config: { index: dir, setting: 'balanced', notesModel: 'none' } },
+        { op: 'insert', view: 'v', trajectory: wind },
+        ...Array.from({ length: 30 }, (_, i) => ({ op: 'query', view: 'v', question: 'Which field is meant by ' + kind + ' ' + (i + 1) + '?' })),
+      ];
+      const { status, stdout } = spawnSync(process.execPath, ['--import', stub, join(vendor, 'server.mjs')], {
+        env: paid, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
+      });
+      expect(status).toBe(1);
+      const replies = stdout.trim().split('\n').map(line => JSON.parse(line));
+      const answered: string[] = replies.filter(({ items }) => items).map(({ items }) => items.map((item: { value: string }) => item.value).join(''));
+      for (const text of answered) expect(text).toContain('textbox "Vane pitch"');
+      return { briefs: answered.map(text => text.includes('Evidence brief')), error: replies.at(-1).error };
+    };
+    // Nine refusals, a brief, and nine more. A refusal is no outage, so only the tenth in a row ends it.
+    const refused = ask('refused');
+    expect(refused.briefs).toEqual(Array.from({ length: 19 }, (_, i) => i === 9));
+    expect(refused.error).toBe('Ten queries in a row had no vectors or no brief');
+    // Two of three are lost to the outage, so the twelfth is question 17. Without vectors there is a brief.
+    const away = ask('away');
+    expect(away.briefs).toEqual(Array.from({ length: 16 }, (_, i) => i % 3 !== 1));
+    expect(away.error).toBe('Twelve queries lost their vectors or their brief to outages');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1073,12 +1083,16 @@ def waits(error, each=0):
                 total += retries.wait(error) + each
             except Exception as last:
                 assert last is error
-                return retries.attempt, total
+                return sum(retries.counts.values()), total
 assert waits(Status(503)) == (20, 843) and waits(ConnectionError()) == (20, 843)
+# A limit that says "in a second" is waited for as long.
+hasty = Limited(429)
+hasty.response = Box(headers={"retry-after": "1"})
+assert waits(hasty)[0] == 20 and waits(hasty)[1] >= 843
 # An outage whose every call takes ten minutes to fail may not fill the hours of a run.
 assert waits(Status(503), each=599)[0] == 5
 assert waits(Slow()) == (5, 15) and waits(run.EmptyReaderReply()) == (5, 15)
-assert waits(Status(404)) == (1, 0) and waits(Limited(429))[0] == 10
+assert waits(Status(404)) == (1, 0) and waits(Limited(429))[0] == 20
 
 for brief, answer in [("Two rows [P1].\n**Conclusion:** Four", "Four"), ("[P1]\nConclusion: \\boxed{Four}", "Four"),
                       ("\\boxed{Four}", "Four"), ("The records do not say.", "")]:
@@ -1172,9 +1186,9 @@ async def exercise():
             assert "CANARY" not in str(error) and error.__suppress_context__
     # Both wait through an outage of more calls than any other failure is allowed.
     with patch.object(asyncio, "sleep"), patch.object(run, "sleep"):
-        responses.extend([Status(409)] * 15 + [reply()])
+        responses.extend([Status(409)] * 15 + [reply("  "), Status(409), reply()])
         assert (await ask())[0] == "ok" and not responses
-        judgements.extend([Status(503)] * 15 + [reply('{"label": 1}')])
+        judgements.extend([Status(503)] * 15 + [Slow(), Status(503), reply('{"label": 1}')])
         assert harness.score_prediction({}, {})[0] is True and not judgements
     # Every reply of the reader that was paid for is on disk before the run ends.
     kept = [json.loads(line) for line in (path.parent / "reader_replies.jsonl").read_text().splitlines()]
