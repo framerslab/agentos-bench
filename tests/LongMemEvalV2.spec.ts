@@ -579,7 +579,7 @@ serverTest('compares sibling pages and the states of one page, and keeps the hea
 
     assert.doesNotMatch(first + other + members, /Clubhouse/);
     assert.match(first, /without the header and menu of S1/);
-    assert.match(atlas.siteRecord(atlas.findSite('S1')), /15 recorded pages[^\n]*\n.*\nlink "Clubhouse"$/);
+    assert.match(atlas.siteRecord(atlas.findSite('S1')), /15 recorded pages[^\n]*\nlink "Clubhouse"$/);
     assert.equal(atlas.record(atlas.find('P7')).match(/link "Clubhouse"/g).length, 1);
     assert.match(atlas.record(atlas.find('P15')), /^Page P15 · Gate [^]*step 0\):\ntextbox "Code"\nbutton "Enter"$/);
     assert.match(atlas.list(), /^S1 \| .*\nK1 \| 3 pages of one kind, such as Ada \| Club \| P1 P2 P3 \|/);
@@ -1199,13 +1199,13 @@ async def exercise():
             assert "empty text" in str(error)
         assert len(responses) == 1
         responses.clear()
-        for bad, retained in [(Status(400), False), (reply(count=0), True)]:
+        for bad, retained, expected_cls in [(Status(400), False, harness.BadRequestError), (reply(count=0), True, RuntimeError)]:
             before = int(path.read_text())
             responses.append(bad)
             try:
                 await ask()
                 assert False
-            except RuntimeError as error:
+            except expected_cls as error:
                 assert "400" in str(error) or "usage" in str(error)
             assert int(path.read_text()) == before + (upper * 1000 if retained else 0)
     before = int(path.read_text())
@@ -1516,7 +1516,7 @@ with patch('agentos_memory.subprocess.Popen', lambda cmd, **kw: spawn([sys.execu
     memory.clear_query_context()
     recorded_wire = json.loads(items[0]['value'])
     ops = [entry['op'] for entry in recorded_wire]
-    assert ops == ['open', 'insert', 'finalize', 'query'], ops
+    assert ops == ['open', 'insert', 'query'], ops
     query_wire = recorded_wire[-1]
     assert sorted(query_wire.keys()) == ['image', 'op', 'question', 'view'], query_wire
     wire_dump = json.dumps(recorded_wire)
@@ -1573,12 +1573,13 @@ print(json.dumps(items))
     expect(joined).toContain('textbox "Azimuth dial"');
     expect(joined).not.toMatch(/Records of earlier sessions on these sites/);
 
-    const nonFakeEnv: NodeJS.ProcessEnv = { ...env, LME_MAX_USD: '0' };
+    const nonFakeEnv: NodeJS.ProcessEnv = { ...env, LME_MAX_USD: '0', LME_ALLOW_NO_RERANKER: '1' };
     delete nonFakeEnv.LME_FAKE;
     execFileSync('python3', ['-B', '-c', String.raw`
 import sys
-from agentos_page_atlas_memory import AgentOSMemory
+from agentos_page_atlas_memory import AgentOSMemory, METHODS
 
+assert set(METHODS) == {"agentos_evidence", "agentos_fast", "agentos_balanced", "agentos_accurate"}
 memory = AgentOSMemory({"index": sys.argv[1], "setting": "evidence", "notesModel": "none"})
 memory.close()
 AgentOSMemory.shutdown()

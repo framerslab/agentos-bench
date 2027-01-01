@@ -144,9 +144,22 @@ function collectBundleFiles() {
   const resolver = createRequire(existsSync(vendorPkgPath) ? vendorPkgPath : import.meta.url);
   const pageAtlasEntry = resolver.resolve('@framers/agentos/memory/page-atlas');
   const bm25Candidate = resolve(dirname(pageAtlasEntry), '..', '..', 'rag', 'search', 'BM25Index.js');
-  const agentosEntries = existsSync(bm25Candidate)
-    ? [pageAtlasEntry, bm25Candidate]
-    : [pageAtlasEntry];
+  const rerankEntryCandidate = resolve(dirname(pageAtlasEntry), '..', '..', 'rag', 'reranking', 'index.js');
+  const rerankWorkerCandidate = resolve(
+    dirname(pageAtlasEntry),
+    '..',
+    '..',
+    'rag',
+    'reranking',
+    'providers',
+    'localRerankWorker.js',
+  );
+  const agentosEntries = [
+    pageAtlasEntry,
+    ...[bm25Candidate, rerankEntryCandidate, rerankWorkerCandidate].filter(candidate =>
+      existsSync(candidate),
+    ),
+  ];
   tracePackageFiles(agentosEntries, '@framers/agentos', 'node_modules/@framers/agentos', files);
 
   return Object.fromEntries(Object.keys(files).sort().map(key => [key, files[key]]));
@@ -191,9 +204,10 @@ from uuid import uuid4
 import weakref
 
 try:
-    from memory_modules.memory import Memory, MemoryContextItem, require
+    from memory_modules.memory import Memory, MemoryContextItem, register_memory, require
 except ModuleNotFoundError:
     MemoryContextItem = dict  # type: ignore[misc,assignment]
+    register_memory = None  # type: ignore[assignment]
 
     def require(condition: bool, message: str) -> None:
         if not condition:
@@ -228,6 +242,7 @@ _EXTRACTED_ROOT: Path | None = None
 
 
 def _link_host_node_modules(staging: Path) -> None:
+    """Link optional native/external third-party Node dependencies without replacing pinned @framers/agentos."""
     bundled_nm = staging / "node_modules"
     candidates: list[Path] = []
     env_nm = os.environ.get("AGENTOS_NODE_MODULES")
@@ -245,25 +260,9 @@ def _link_host_node_modules(staging: Path) -> None:
         if not host_nm.is_dir():
             continue
         for entry in host_nm.iterdir():
-            if entry.name.startswith("."):
+            if entry.name.startswith(".") or entry.name in ("@framers", "gpt-tokenizer"):
                 continue
             dest = bundled_nm / entry.name
-            if entry.name == "@framers" and entry.is_dir():
-                dest.mkdir(parents=True, exist_ok=True)
-                host_agentos = entry / "agentos"
-                rerank_js = host_agentos / "dist" / "cognition" / "rag" / "reranking" / "index.js"
-                page_atlas_js = host_agentos / "dist" / "cognition" / "memory" / "page-atlas" / "index.js"
-                if rerank_js.is_file() and page_atlas_js.is_file():
-                    bundled_agentos = dest / "agentos"
-                    if bundled_agentos.exists() and not bundled_agentos.is_symlink():
-                        shutil.rmtree(bundled_agentos)
-                    if not bundled_agentos.exists():
-                        bundled_agentos.symlink_to(host_agentos.resolve())
-                for sub in entry.iterdir():
-                    sub_dest = dest / sub.name
-                    if not sub_dest.exists():
-                        sub_dest.symlink_to(sub.resolve())
-                continue
             if not dest.exists():
                 dest.symlink_to(entry.resolve())
 
@@ -444,11 +443,40 @@ class AgentOSMemory(Memory):
         parent_setter = getattr(super(), "set_query_context", None)
         if callable(parent_setter):
             parent_setter(query_invocation_id=query_invocation_id)
-        self.finalize()
 
     def query(self, query: str, query_image: str | None = None) -> list[MemoryContextItem]:
         self._dirty = False
         return _server.send("query", view=self.view, question=query, image=query_image)["items"]
+
+
+METHODS = {
+    "agentos_evidence": "evidence",
+    "agentos_fast": "fast",
+    "agentos_balanced": "balanced",
+    "agentos_accurate": "accurate",
+}
+
+if callable(register_memory):
+    register_memory(AgentOSMemory)
+
+
+def register_with_harness(index_dir: str | Path, *, notes_model: str | None = None) -> None:
+    """Register AgentOSMemory and all four operating points with LongMemEval-V2 evaluation.run_eval."""
+    from evaluation import run_eval  # type: ignore[import-not-found]
+    from memory_modules.memory import register_memory as _reg  # type: ignore[import-not-found]
+
+    _reg(AgentOSMemory)
+    run_eval.METHODS.update(METHODS)
+    resolved_index = str(Path(index_dir).resolve())
+
+    def _build_config(args, _data_root):
+        setting = METHODS[args.method]
+        params: dict[str, object] = {"index": resolved_index, "setting": setting}
+        if notes_model is not None:
+            params["notesModel"] = notes_model
+        return {"memory_type": AgentOSMemory.memory_type, "memory_params": params}
+
+    run_eval.build_memory_config = _build_config
 
 
 if __name__ == "__main__":

@@ -183,7 +183,6 @@ def ask(args, rows, params, haystacks):
         memory = AgentOSMemory(params)
         for tid in haystacks[row["id"]]:
             memory.insert(pool[tid])
-        memory.finalize()
         image = resolve_question_image(args.data_root, row.get("image"))
         start = perf_counter()
         items = memory.query(row["question"], image)
@@ -390,9 +389,18 @@ def answer(args, ids, params, haystacks):
                     settle(response)
                     break
             except (APIConnectionError, APIStatusError) as error:
-                # The harness would print the provider error message verbatim before continuing.
-                if getattr(error, "status_code", None) == 400:
-                    raise RuntimeError("Reader rejected the request (HTTP 400)") from None
+                # Preserve upstream BadRequestError recovery while redacting any echoed prompt body.
+                if isinstance(error, harness.BadRequestError) or getattr(error, "status_code", None) == 400:
+                    try:
+                        redacted = harness.BadRequestError(
+                            "Reader rejected the request (HTTP 400)",
+                            response=getattr(error, "response", None),
+                            body=None,
+                        )
+                    except TypeError:
+                        redacted = harness.BadRequestError(400)
+                        redacted.args = ("Reader rejected the request (HTTP 400)",)
+                    raise redacted from None
                 await asyncio.sleep(retries.wait(error))
         choices = getattr(response, "choices", None)
         message = getattr(choices[0], "message", None) if choices else None

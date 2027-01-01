@@ -154,7 +154,6 @@ class AgentOSMemory(Memory):
         parent_setter = getattr(super(), "set_query_context", None)
         if callable(parent_setter):
             parent_setter(query_invocation_id=query_invocation_id)
-        self.finalize()
 
     def query(self, query: str, query_image: str | None = None) -> list[MemoryContextItem]:
         self._dirty = False

@@ -8,7 +8,7 @@ import { BM25Index, loadReranking, pageAtlas } from './runtime.mjs';
 export { BM25Index };
 
 let encoder;
-let standaloneRerankWarned = false;
+let noRerankerWarned = false;
 export async function warm() {
   if (fake || encoder) return;
   try {
@@ -22,11 +22,11 @@ export async function warm() {
     await candidate.initialize();
     encoder = candidate;
   } catch (error) {
-    if (process.env.AGENTOS_STANDALONE_BUNDLE !== '1') throw error;
-    if (!standaloneRerankWarned) {
-      standaloneRerankWarned = true;
+    if (process.env.LME_ALLOW_NO_RERANKER !== '1') throw error;
+    if (!noRerankerWarned) {
+      noRerankerWarned = true;
       console.error(
-        'Local cross-encoder unavailable in standalone bundle without host @huggingface/transformers; using hybrid RRF order:',
+        'Local cross-encoder skipped via LME_ALLOW_NO_RERANKER=1; using hybrid RRF order:',
         error?.message ?? String(error),
       );
     }
@@ -69,7 +69,7 @@ export function prepareSession(artifact) {
 }
 
 const INDEX_OMISSION_RE =
-  /\(\d+ more (?:rows|changed|appeared|disappeared)\)|\(\d+ (?:lines|repeats of these lines|more groups) left out here\)|; and \d+ more, left out here|not complete\)/;
+  /\(\d+ more (?:rows|changed|appeared|disappeared)\)|\(\d+ (?:lines|repeats of these lines|more groups) left out here\)|; and \d+ more, left out here|\|\s*and \d+ more\b|not complete\)/;
 
 export class View extends pageAtlas.PackedHybridView {
   constructor(options = {}) {

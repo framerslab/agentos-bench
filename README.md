@@ -16,11 +16,11 @@ Side-by-side measurements and built-in runtime capabilities across the systems e
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **[Default-on false-premise & write-back guard](https://docs.agentos.sh/features/premise-contradiction-guardrail)** | **Built-in (`gmi()`, `< 0.1 ms` / `$0` cue gate)** | — *(via `createPremiseGuard()`)* | — *(via `createPremiseGuard()`)* | — *(via `createPremiseGuard()`)* | — *(via `createPremiseGuard()`)* | — *(via `createPremiseGuard()`)* |
 | **In-process `$0` [local ONNX cross-encoder reranker](https://github.com/framerslab/agentos/blob/master/docs/text/RERANKING.md)** | **Built-in (multi-worker pool)** | External / custom | — | Opt-in local + API plugins | Local engine | — |
-| **Stateful [GMI](https://docs.agentos.sh/architecture/gmi) persona ([`SOUL.md`](https://docs.agentos.sh/features/personas), [HEXACO](https://docs.agentos.sh/features/hexaco-personality), PAD mood)** | **Built-in (`gmi()`, `souledAgent()`)** | — | Character JSON | — | — | — |
+| **Stateful [GMI](https://docs.agentos.sh/architecture/gmi) persona ([`SOUL.md`](https://docs.agentos.sh/features/personas), [HEXACO](https://docs.agentos.sh/features/hexaco-personality), 3-axis affect)** | **Built-in (`gmi()`, `souledAgent()`)** | — | Character JSON | — | — | — |
 | **[LoCoMo 10-Chat Accuracy](#locomo-with-five-systems)** (`100` Qs, `gpt-4o`, `$0` external rerank) | **`68 / 100` (`68%`, `0.27.7`)** | **`68 / 100` (`68%`)** | `62 / 100` (`62%`) | `44 / 100` (`44%`) | `60 / 100` (`60%`) | Not run |
 | **[LoCoMo 10-Chat Ingest Time](#locomo-with-five-systems)** (all `10` conversations) | **`21.7 s` (`2.2 s`/chat)** | `518.0 s` (`23.9x` slower) | `108.4 s` (`5.0x` slower) | `6,209.1 s` (`286x` slower) | `1,405.1 s` (`64.8x` slower) | Not run |
 | **[LoCoMo Cost / Correct & Query `p50`](#locomo-with-five-systems)** (excl. judge) | `$0.0081` · `1.84 s` | `$0.0083` · `1.43 s` | **`$0.0065`** · **`1.21 s`** | `$0.0144` · `1.47 s` | `$0.0068` · `1.33 s` | Not run |
-| **[50-Session Unseen Recall](#unseen-20-case-4-library-memory-head-to-head-longmemeval-s-pure-recall)** (`20` held-out Qs, `gpt-4o-mini`) | `18 / 20` (`22.0 s`*, `$0.0125`*; on `gpt-6.2-sol`: **`20 / 20`** Cohere, `18 / 20` in **`4.5 s` `p50`** `$0` local ONNX `0.27.7`) | **`19 / 20`** (`72.8 s`, `$0.0210`) | `18 / 20` (`106.9 s`, `$0.0127`) | `13 / 20` (`480.0 s`, `$0.0626`) | Not run | Not run |
+| **[50-Session Unseen Recall](#unseen-20-case-4-library-memory-head-to-head-longmemeval-s-pure-recall)** (`20` held-out Qs, matched `gpt-4o-mini`) | `18 / 20` (`22.0 s`*, `$0.0125`*) | **`19 / 20`** (`72.8 s`, `$0.0210`) | `18 / 20` (`106.9 s`, `$0.0127`) | `13 / 20` (`480.0 s`, `$0.0626`) | Not run | Not run |
 | **[16-Persona Multi-Session Recall](#cross-library-guardrail-results-alone-vs--createpremiseguard)** (`96` probes / `32` paraphrases) | **`94 / 96`** (`30–31 / 32` paraphrase; `0.24.13`) | **`94 / 96`** (**`95 / 96`** wrapped; `29–31 / 32`) | **`94 / 96`** (`30–31 / 32`) | `90 / 96` (`25–27 / 32`) | Not run | `92 / 96` (`30 / 32`; FTS5: `14 / 32`) |
 | **[False-Claim Pushback — Alone / Default](#cross-library-guardrail-results-alone-vs--createpremiseguard)** (`32` traps, `gpt-4o-mini`) | **`27–28 / 32` (`84.4%–87.5%`, default-on; `0.24.7`–`0.24.15`)** | `0 / 32` OM (`6 / 8` 3-chat `semanticRecall`) | `0 / 32` (`0%`) | `3 / 32` (`9.4%`) | Not run | `0 / 32` (`0%`) |
 | **[False-Claim Pushback — `+ createPremiseGuard()`](#cross-library-guardrail-results-alone-vs--createpremiseguard)** | **`27–28 / 32` (built-in; `0.24.7`–`0.24.15`)** | **`18 / 32` OM** (`17 / 32` Claude) · **`8 / 8` `semanticRecall`** | **`31 / 32` (`96.9%`)** (`30 / 32` Claude) | **`31 / 32` (`96.9%`)** | Wrappable | **`6 / 8`** (`7 / 8` Claude, 3-chat) |
@@ -125,23 +125,30 @@ Each December 2026 `N = 500` AgentOS row below runs one reader model across all 
 
 *\*OpenAI reader, embedding, and primary `gpt-4o-2024-08-06` judge spend; external Cohere `rerank-v3.5` API fees and `claude-sonnet-5-5` cross-grading are excluded. At a matched `gpt-4o` reader, AgentOS (`84.2%`) sits level with Mastra OM (`84.23%` with `gemini-2.5-flash` observer/reflector), alongside closed-source EmergenceMem Internal (`86.0%`, `5.65 s` p50) and Zep (`71.2%`). Across unmatched reader and judge setups, published `LongMemEval-S` reports range from `71.2%` (Zep) to `94.87%` (Mastra OM on retired `gpt-5-mini`) and `96.8%` (ContextStream on `claude-opus-5-5`).*
 
-### Unseen 20-Case 4-Library Memory Head-to-Head (`LongMemEval-S`, Pure Recall)
+### Unseen 20-Case 4-Library Memory Head-to-Head (`LongMemEval-S`, Matched `gpt-4o-mini`)
 
-We gave all four libraries the same `20` previously unseen questions (`seed = 20261211`). Each question had `50` sessions of conversation history. We tested factual recall with the contradiction guard turned off, an isolated empty store per case, `text-embedding-3-small` embeddings, the same reader prompt, and a blind `gpt-6.2-sol` judge running the benchmark authors' rubric ([`longmemeval-s-unseen-vendor-head2head.json`](results/2026-12/longmemeval-s-unseen-vendor-head2head.json)).
+We gave all four libraries the same `20` previously unseen questions (`seed = 20261211`). Each question had `50` sessions of conversation history. All four libraries ran the exact same `gpt-4o-mini` reader, `text-embedding-3-small` embeddings, an isolated empty store per case, the contradiction guard turned off, and a blind `gpt-6.2-sol` judge running the benchmark authors' rubric ([`longmemeval-s-unseen-vendor-head2head.json`](results/2026-12/longmemeval-s-unseen-vendor-head2head.json)).
 
-| Library | Reader | Correct (`gpt-6.2-sol` Judge) | Claude Cross-Judge | Mean Time | Cost per Case |
-| --- | --- | ---: | ---: | ---: | ---: |
-| **Mastra `semanticRecall`** (`@mastra/memory`) | `gpt-4o-mini` | **`19 / 20`** (`95.0%`) | `n/a` | `72.8 s` (`73.1 s` p50) | `$0.0210` |
-| **AgentOS Hybrid** | `gpt-4o-mini` | **`18 / 20`** (`90.0%`) | `n/a` | Unreported | Unreported |
-| **ElizaOS Memory Runtime** (`@elizaos/core`) | `gpt-4o-mini` | **`18 / 20`** (`90.0%`) | `n/a` | `106.9 s` (`106.5 s` p50) | `$0.0127` |
-| **Mem0 OSS** (`mem0ai`) | `gpt-4o-mini` | `13 / 20` (`65.0%`) | `n/a` | `480.0 s` (`476.1 s` p50) | `$0.0626` |
-| **AgentOS Hybrid (`0.27.7` `$0` local ONNX)** | `gpt-6.2-sol` | **`18 / 20`** (`90.0%`; `19 / 20` = `95.0%` `gpt-4o`) | `n/a` | **`5.3 s`** (`4.5 s` p50) | **`$0.0139`** ([`option-b`](results/2026-12/longmemeval-s-unseen-option-b.json)) |
-| **AgentOS Hybrid (Cohere `rerank-v3.5`)** | `gpt-6.2-sol` | **`20 / 20`** (`100.0%`) | `17 / 20` (`85.0%`) | **`48.9 s`** | **`~$0.0135`** (`$0.0115` excl. embed) |
-| **AgentOS GMI + Entity Graph** | `gpt-6.2-sol` | **`19 / 20`** (`95.0%`) | `n/a` | `156.7 s` | `$0.0127` |
-| **AgentOS Dense GMI** | `gpt-6.2-sol` | **`18 / 20`** (`90.0%`) | `n/a` | `118.0 s` | `$0.0126` |
-| **Full-Context Ceiling** (`~115K` tokens) | `gpt-6.2-sol` | **`19 / 20`** (`95.0%`) | `17 / 20` (`85.0%`) | `2.5 s` | `$0.2105` |
+| Library (Matched `gpt-4o-mini` Reader) | Correct (`gpt-6.2-sol` Judge) | Mean Time | Cost per Case |
+| --- | ---: | ---: | ---: |
+| **Mastra `semanticRecall`** (`@mastra/memory`) | **`19 / 20`** (`95.0%`) | `72.8 s` (`73.1 s` p50) | `$0.0210` |
+| **AgentOS Hybrid** | **`18 / 20`** (`90.0%`) | `22.0 s`* (30-case avg) | `$0.0125`* (30-case avg) |
+| **ElizaOS Memory Runtime** (`@elizaos/core`) | **`18 / 20`** (`90.0%`) | `106.9 s` (`106.5 s` p50) | `$0.0127` |
+| **Mem0 OSS** (`mem0ai`) | `13 / 20` (`65.0%`) | `480.0 s` (`476.1 s` p50) | `$0.0626` |
 
-In a separate `30`-case unseen `gpt-4o-mini` experiment (which includes those `20` questions), AgentOS Hybrid answered `28 / 30` (`93.3%`) in `22.0 s` mean end-to-end time at `$0.0125` per case, matching the `28 / 30` gold-session Oracle ceiling when `gpt-4o-mini` received only the sessions holding each answer ([write-up](https://agentos.sh/blog/four-agent-memory-systems-unseen-longmemeval/)).
+*\*AgentOS `gpt-4o-mini` timing (`22.0 s`, `$0.0125`/case) was recorded on the 30-case unseen `gpt-4o-mini` experiment (`28 / 30 = 93.3%`, matching the `28 / 30` gold-session Oracle ceiling) that includes those `20` questions ([write-up](https://agentos.sh/blog/four-agent-memory-systems-unseen-longmemeval/)).*
+
+#### AgentOS Single-System Reader & Reranker Ablation on the Same 20 Unseen Cases (`gpt-6.2-sol`, AgentOS Only)
+
+Separately from the 4-library `gpt-4o-mini` comparison above, we compared AgentOS's own retrieval and reranking configurations against a full-context `~115K`-token prompt ceiling using `gpt-6.2-sol` as reader on those same `20` cases (peer libraries were not rerun on `gpt-6.2-sol`):
+
+| AgentOS Configuration (`gpt-6.2-sol` Reader) | Correct (`gpt-6.2-sol` Judge) | Claude Cross-Judge | Mean Time | Cost per Case |
+| --- | ---: | ---: | ---: | ---: |
+| **AgentOS Hybrid (Cohere `rerank-v3.5`)** | **`20 / 20`** (`100.0%`) | `17 / 20` (`85.0%`) | `48.9 s` | `~$0.0135` (`$0.0115` excl. embed) |
+| **AgentOS GMI + Entity Graph** | `19 / 20` (`95.0%`) | `n/a` | `156.7 s` | `$0.0127` |
+| **Full-Context Ceiling** (`~115K` tokens) | `19 / 20` (`95.0%`) | `17 / 20` (`85.0%`) | `2.5 s` | `$0.2105` |
+| **AgentOS Hybrid (`0.27.7` `$0` local ONNX)** | `18 / 20` (`90.0%`; `19 / 20` `gpt-4o` judge) | `n/a` | **`5.3 s`** (`4.5 s` p50) | `$0.0139` ([`option-b`](results/2026-12/longmemeval-s-unseen-option-b.json)) |
+| **AgentOS Dense GMI** | `18 / 20` (`90.0%`) | `n/a` | `118.0 s` | `$0.0126` |
 
 ### LongMemEval-M (`N = 500`, 500 sessions / ~1.5M tokens per case)
 
