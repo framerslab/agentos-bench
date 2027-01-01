@@ -2,7 +2,7 @@
 
 vLLM, the released weights at full precision, thinking on by default, and an OpenAI-compatible
 address that the official harness calls. It runs on Modal, on two GPUs while a run sends many
-requests, and stops by itself after three idle minutes, so it costs compute only while a run is
+requests, and stops by itself after one idle minute, so it costs compute only while a run is
 answering.
 
 Deploy with the workflow "LongMemEval-V2 reader". The key the harness sends is the Modal secret
@@ -33,7 +33,7 @@ weights = modal.Volume.from_name("lme-v2-reader-weights", create_if_missing=True
     # One run sends 32 requests at once. One GPU writes about 450 tokens a second, however many wait, so
     # two halve the time at the same cost. Two at most, so a mistake cannot multiply the compute used.
     max_containers=2,
-    scaledown_window=180,
+    scaledown_window=60,
     timeout=60 * 60,
     volumes={"/root/.cache/huggingface": weights},
     secrets=[modal.Secret.from_name("lme-v2-reader-key")],
