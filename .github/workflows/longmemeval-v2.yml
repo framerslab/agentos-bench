@@ -64,7 +64,7 @@ permissions:
   contents: read
 
 env:
-  AGENTOS_COMMIT: 5ba1c865bb3a449f4179e97d54fb2577e7831f37
+  AGENTOS_COMMIT: a4452ffa6a3d25d8b34ca1aa336ec1274662b9fd
 
 concurrency:
   group: lme-v2-${{ github.event.pull_request.number || github.run_id }}
@@ -96,6 +96,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm --dir .agentos-src install --frozen-lockfile
+          pnpm --dir .agentos-src run build:knowledge
           pnpm --dir .agentos-src run build
           tarball=$(npm pack ./.agentos-src | tail -n 1)
           npm install --prefix vendors/agentos --no-package-lock --no-audit --no-fund
@@ -186,6 +187,7 @@ jobs:
           mkdir -p "$ROOT"/{index,results}
           pnpm install --frozen-lockfile
           pnpm --dir .agentos-src install --frozen-lockfile
+          pnpm --dir .agentos-src run build:knowledge
           pnpm --dir .agentos-src run build
           tarball=$(npm pack ./.agentos-src | tail -n 1)
           npm install --prefix vendors/agentos --no-package-lock --no-audit --no-fund
