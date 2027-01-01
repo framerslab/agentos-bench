@@ -134,16 +134,18 @@ describe('Option B aggregator percentiles, reranker attribution, and shard valid
         ['local', 'local:cross-encoder/ms-marco-MiniLM-L6-v2', 'local MiniLM-L6 ONNX cross-encoder ($0)'],
         ['cohere', 'cohere:rerank-v3.5', 'Cohere rerank-v3.5'],
       ] as const) {
-        const modeReceipt = await optionBAgg.aggregateLongMemEvalOptionB({
+        const modeReceipt = await optionBAgg.aggregateOptionBRun({
           suite: 'longmemeval-s-unseen',
-          shardPaths: [shardFile],
-          datasetPath: datasetFile,
+          shardFiles: [shardPath],
+          datasetPath: dsPath,
           readerModel: 'gpt-6.2-sol',
-          embedderModel: 'text-embedding-3-small',
           rerankMode: mode,
           fprProbes: 0,
-          crossJudgeModel: 'off',
-          invokeChatFn: async () => ({ text: 'yes', tokensIn: 10, tokensOut: 1 }),
+          shards: 1,
+          maxUsd: 1.0,
+          outputPath: path.join(tmpDir, `receipt-${mode}.json`),
+          anthropicKeyPresentOverride: false,
+          invokeChatOverride: async () => ({ text: 'yes', tokensIn: 10, tokensOut: 1 }),
         });
         const modeCfg = Object.values(modeReceipt.configurations)[0] as {
           reranker: string;
@@ -413,6 +415,7 @@ results = {
     "no_yesterday": mod.parse_judge_verdict("No, yesterday was Tuesday."),
     "no_then_yes": mod.parse_judge_verdict("**No**, yes was mentioned earlier."),
     "mid_sentence_yes": mod.parse_judge_verdict("The prediction does not match, though yes was mentioned."),
+    "classify_unmatched": mod.classify_judge_verdict("The answer is yes"),
     "verdict_yes": mod.parse_judge_verdict("Verdict: YES - matches the reference answer."),
     "markdown_bold_yes": mod.parse_judge_verdict("**Yes**"),
     "quoted_yes": mod.parse_judge_verdict('"yes"'),
@@ -432,6 +435,7 @@ print(json.dumps(results))
     expect(parsed.no_yesterday).toBe(false);
     expect(parsed.no_then_yes).toBe(false);
     expect(parsed.mid_sentence_yes).toBe(false);
+    expect(parsed.classify_unmatched).toBeNull();
     expect(parsed.verdict_yes).toBe(true);
     expect(parsed.markdown_bold_yes).toBe(true);
     expect(parsed.quoted_yes).toBe(true);

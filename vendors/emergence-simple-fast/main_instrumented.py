@@ -84,10 +84,17 @@ def cost_for_call(model: str, prompt_tokens: int, completion_tokens: int) -> flo
     return input_usd + output_usd
 
 
+def classify_judge_verdict(text: str) -> bool | None:
+    """Classify an anchored leading yes/no verdict, returning None when unmatched."""
+    match = _LEADING_VERDICT_RE.match(text or "")
+    if not match:
+        return None
+    return match.group(1).lower() == "yes"
+
+
 def parse_judge_verdict(text: str) -> bool:
     """Parse an anchored leading yes/no verdict without matching interior substrings."""
-    match = _LEADING_VERDICT_RE.match(text or "")
-    return bool(match and match.group(1).lower() == "yes")
+    return bool(classify_judge_verdict(text))
 
 
 # ---------------------------------------------------------------------------
@@ -257,8 +264,27 @@ def judge_case(
         model="gpt-4o-2024-08-06",
         max_tokens=32,
     )
-    label = parse_judge_verdict(judge["text"])
-    return label, judge
+    verdict = classify_judge_verdict(judge["text"])
+    if verdict is None:
+        retry = callgpt(
+            messages=[
+                {"role": "system", "content": "Respond with a single word only: yes or no."},
+                {"role": "user", "content": prompt},
+            ],
+            model="gpt-4o-2024-08-06",
+            max_tokens=32,
+        )
+        judge = {
+            "text": retry["text"],
+            "prompt_tokens": judge["prompt_tokens"] + retry["prompt_tokens"],
+            "completion_tokens": judge["completion_tokens"] + retry["completion_tokens"],
+            "model": retry["model"],
+            "cost_usd": judge["cost_usd"] + retry["cost_usd"],
+        }
+        verdict = classify_judge_verdict(judge["text"])
+        if verdict is None:
+            raise RuntimeError("Judge returned an unparseable verdict (expected leading yes or no)")
+    return verdict, judge
 
 
 # ---------------------------------------------------------------------------

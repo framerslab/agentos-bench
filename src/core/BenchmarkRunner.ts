@@ -369,8 +369,11 @@ export function redactSecretsFromConfig(cfg: RunConfig): RunConfig {
  *        marks the readerTopK-helper extraction (no user-visible
  *        behavior change on the default path, but clean slate lets
  *        the K=10 baseline reflect post-revert code accurately).
+ *   v9 — Historical `at` timestamps on encode/retrieve, factual
+ *        scoring weights, pre-cutoff typedNetwork fusion, per-case
+ *        SessionSummaryStore isolation, and LoCoMo blip_caption text.
  */
-const CASE_RUN_SCHEMA_VERSION = 'v8';
+const CASE_RUN_SCHEMA_VERSION = 'v9';
 
 /**
  * Why a run's agent driver memory controls cannot act, or null: `--memory-framing` is the agent driver's, and
