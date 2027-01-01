@@ -414,7 +414,7 @@ async function retrieve(view, loaded, queries, count, budget, { stories = 0, mea
   since = performance.now();
   const ranked = sparse.map((words, i) => vectors ? fuse(view.dense(vectors[i], depth), words).map(({ id }) => Number(id)) : words.map(({ n }) => n));
   for (const word of view.rare(queries.join(' '))) loaded.words.add(word);
-  for (const list of ranked) for (const [rank, n] of list.slice(0, 60).entries()) {
+  for (const list of ranked) for (const [rank, n] of list.entries()) {
     const { session, position } = view.locate(n);
     const page = session.kinds[position] === 'layout' && view.atlas.at(...session.pageOf[position]);
     if (!page) continue;
@@ -541,7 +541,8 @@ export async function query(view, config, question, image, budget) {
       if (!doc.page) return { ...doc, text: within(doc.text, size) };
       // What the search matched on the page stays, and the rest of its record gives way.
       const beside = within(view.beside(doc.page, loaded), size >> 1);
-      const record = view.atlas.record(doc.page, { limit: Math.floor(share * 0.6), room: Math.floor(share * 0.15), said: loaded.said });
+      const left = (size - beside.length) / 3.2;
+      const record = view.atlas.record(doc.page, { limit: Math.floor(left * 0.6), room: Math.floor(left * 0.15), said: loaded.said });
       return { ...doc, text: within(record, size - beside.length) + beside };
     });
     docs = [...fitted, ...new Set([...others, ...first, ...seen].filter(doc => !cited.includes(doc)))];

@@ -549,7 +549,7 @@ it('compares sibling pages and the states of one page, and keeps the header of a
     assert.match(members, /3 pages of one kind under club\.test\/member\/\nP1 Ada \| Club\nP2 Bo \| Club\nP3 Cy \| Club\nOn all of them: /);
     for (const line of shared) assert.ok(members.match(/On all of them: (.*)/)[1].includes(line), line);
     assert.match(members, /button "Report" \(not in the same state on all\)/);
-    assert.match(members, /combobox "Rank" has 2 options: Mate \| Skipper \(required on all\)/);
+    assert.match(members, /combobox "Rank" \(required on all\) has 2 options: Mate \| Skipper/);
     assert.match(members, /\nOnly on P1 \(1 of 3\), and after an action on P3: button "Retire member"/);
     // Two lengths are two choices, and each item keeps its own.
     assert.match(items, /2 pages of one kind under club\.test\/item\n[^]*\nOnly on P5 \(1 of 2\): checkbox "Varnish" \(not checked\) ; radio "1000 mm"\nOnly on P6 \(1 of 2\): radio "2000 mm"\nOnly after an action on P6: button "Engrave"$/);
@@ -905,6 +905,8 @@ serverTest('lets three readers conclude alone, and weighs their briefs only when
         'refused', 'The records do not say.', 'C. The third [P1]', 'refused',
         // Two of three name the same two choices, in another order.
         'A, D [P1]', 'A, C [P2]', 'C and A [P1]',
+        // What the site does not support is an answer. What the records do not support is none.
+        'Attachments are not supported. [P1]', 'The claim is not supported by any of the records.', 'Attachments are not supported [P2]',
       ];
       const waiting = [];
       globalThis.fetch = async (url, options) => {
@@ -933,6 +935,7 @@ serverTest('lets three readers conclude alone, and weighs their briefs only when
       { op: 'query', view: 'v', question: 'Which of these is right?' },
       { op: 'query', view: 'v', question: 'And which of those?' },
       { op: 'query', view: 'v', question: 'Which two are right?' },
+      { op: 'query', view: 'v', question: 'Can a file be attached?' },
       { op: 'close', view: 'v' },
     ];
     const stdout = execFileSync(process.execPath, ['--import', stub, join(vendor, 'server.mjs')], {
@@ -942,12 +945,13 @@ serverTest('lets three readers conclude alone, and weighs their briefs only when
       .map(({ items }) => items.map((item: { value: string }) => item.value).join(''));
     const sent = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line).messages[1].content[0].text as string);
     // Three readings settle the first question, and the others need one more reply.
-    expect(sent).toHaveLength(14);
+    expect(sent).toHaveLength(17);
     expect(replies[0]).toContain('Conclusion: Tide offset');
     expect(replies[1]).toContain('Conclusion: B. The second one');
     // With a reading and the last reply refused, the one brief that concludes is left.
     expect(replies[2]).toContain('Conclusion: C. The third');
     expect(replies[3]).toContain('Conclusion: A, C');
+    expect(replies[4]).toContain('Conclusion: Attachments are not supported');
     // The same records, each time in another order.
     const records = (text: string) => text.match(/^\[[^\]]+\] (?=page|site|kind|steps|change|layout|notes)/gm)!;
     expect(new Set(sent.slice(0, 3)).size).toBe(3);

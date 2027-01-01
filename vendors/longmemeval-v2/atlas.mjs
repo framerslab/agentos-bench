@@ -74,7 +74,11 @@ function inCommon(lines) {
   if (different.length === 1) return different[0];
   const names = new Set(different.map(controlOf));
   const [state, ...others] = new Set(different.map(stateIn));
-  return (names.size === 1 ? [...names][0] : unnumbered(different[0])) + (others.length ? ' (not in the same state on all)' : state ? ' (' + state + ' on all)' : '');
+  const name = names.size === 1 ? [...names][0] : unnumbered(different[0]);
+  const note = others.length ? ' (not in the same state on all)' : state ? ' (' + state + ' on all)' : '';
+  // A long list of options is cut at its end, so the state stands before it.
+  const options = name.search(/ has \d+ options?: /);
+  return options < 0 ? name + note : name.slice(0, options) + note + name.slice(options);
 }
 
 // A long page in fewer lines. The buttons under each of fifty posts are written three times, and what
