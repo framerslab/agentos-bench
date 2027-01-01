@@ -120,10 +120,25 @@ function collectBundleFiles() {
     files[`vendors/longmemeval-v2/${name}`] = readFileSync(resolve(here, name), 'utf8');
   }
 
-  const tokenizerEntries = ['gpt-tokenizer', 'gpt-tokenizer/encoding/cl100k_base'].map(spec =>
-    fileURLToPath(import.meta.resolve(spec)),
+  const tokenizerMain = fileURLToPath(import.meta.resolve('gpt-tokenizer'));
+  const tokenizerCl100k = fileURLToPath(import.meta.resolve('gpt-tokenizer/encoding/cl100k_base'));
+  tracePackageFiles(
+    [tokenizerMain, tokenizerCl100k],
+    'gpt-tokenizer',
+    'node_modules/gpt-tokenizer',
+    files,
   );
-  tracePackageFiles(tokenizerEntries, 'gpt-tokenizer', 'node_modules/gpt-tokenizer', files);
+  const tokenizerRoot = findPackageRoot(tokenizerMain, 'gpt-tokenizer');
+  const tokenizerPkg = JSON.parse(files['node_modules/gpt-tokenizer/package.json']);
+  tokenizerPkg.exports = {
+    ...(typeof tokenizerPkg.exports === 'object' && tokenizerPkg.exports !== null
+      ? tokenizerPkg.exports
+      : {}),
+    '.': './' + toPosix(relative(tokenizerRoot, tokenizerMain)),
+    './encoding/cl100k_base': './' + toPosix(relative(tokenizerRoot, tokenizerCl100k)),
+    './encoding/cl100k_base.js': './' + toPosix(relative(tokenizerRoot, tokenizerCl100k)),
+  };
+  files['node_modules/gpt-tokenizer/package.json'] = JSON.stringify(tokenizerPkg, null, 2) + '\n';
 
   const vendorPkgPath = resolve(repoRoot, 'vendors', 'agentos', 'package.json');
   const resolver = createRequire(existsSync(vendorPkgPath) ? vendorPkgPath : import.meta.url);
