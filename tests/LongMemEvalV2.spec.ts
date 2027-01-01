@@ -1615,11 +1615,16 @@ AgentOSMemory.shutdown()
         const atlasMod = await import(pathToFileURL(join(root, 'vendors/longmemeval-v2/atlas.mjs')).href);
         const bm25 = new runtime.BM25Index();
         const probe = 'The operator went through and between panels about calibrate_azimuth';
-        const bm25Tokens = bm25.tokenize(probe);
+        bm25.addDocument('doc-1', probe);
+        const stopHits = Object.fromEntries(
+          ['through', 'between', 'about'].map(w => [w, bm25.search(w, 5).length]),
+        );
+        const operatorHits = bm25.search('operator', 5).length;
         const atlasWords = [...new atlasMod.PageAtlas().words(probe)];
         console.log(JSON.stringify({
           stopwords: bundledNatural.stopwords,
-          bm25Tokens,
+          stopHits,
+          operatorHits,
           atlasWords,
         }));
       `;
@@ -1646,9 +1651,11 @@ print(out, end="")
       // Words in natural.stopwords ('through', 'between', 'about') must be filtered just like CI.
       for (const stop of ['through', 'between', 'about']) {
         expect(expectedStopwords).toContain(stop);
-        expect(parity.bm25Tokens).not.toContain(stop);
+        expect(parity.stopHits[stop]).toBe(0);
+        expect(parity.atlasWords).not.toContain(stop);
       }
-      expect(parity.bm25Tokens).toContain('operator');
+      expect(parity.operatorHits).toBe(1);
+      expect(parity.atlasWords).toContain('operator');
     } finally {
       rmSync(emptyHostNm, { recursive: true, force: true });
     }
