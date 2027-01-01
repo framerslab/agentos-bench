@@ -501,7 +501,7 @@ serverTest('merges every recording of a page into one record', () => {
       step, url: 'https://depot14.test/gate.do', accessibility_tree: "RootWebArea 'Gate | Depot'\n  button 'Open'" + lock })) });
     assert.deepEqual(pages[0].lines.map(([line]) => line), ['button "Open"', 'button "Open" (disabled)']);
     // The open menu stays out of the outline and is listed under the click that opened it.
-    const [outline, extras] = text.split('Also seen on this page');
+    const [outline, extras] = text.split('\nAlso seen on ');
     assert.doesNotMatch(outline, /Newest/);
     assert.match(extras, /After click button "Sort": .*menuitem "Newest" ; menuitem "Oldest"/);
     assert.match(atlas.list(), /^P1 \| Permit .* \| 2$/m);
@@ -579,7 +579,7 @@ serverTest('compares sibling pages and the states of one page, and keeps the hea
 
     assert.doesNotMatch(first + other + members, /Clubhouse/);
     assert.match(first, /without the header and menu of S1/);
-    assert.match(atlas.siteRecord(atlas.findSite('S1')), /15 recorded pages\n.*\nlink "Clubhouse"$/);
+    assert.match(atlas.siteRecord(atlas.findSite('S1')), /15 recorded pages[^\n]*\n.*\nlink "Clubhouse"$/);
     assert.equal(atlas.record(atlas.find('P7')).match(/link "Clubhouse"/g).length, 1);
     assert.match(atlas.record(atlas.find('P15')), /^Page P15 · Gate [^]*step 0\):\ntextbox "Code"\nbutton "Enter"$/);
     assert.match(atlas.list(), /^S1 \| .*\nK1 \| 3 pages of one kind, such as Ada \| Club \| P1 P2 P3 \|/);
@@ -609,8 +609,8 @@ serverTest('compares sibling pages and the states of one page, and keeps the hea
     // A page with four hundred posts keeps the sidebar at its end, and says what it leaves out.
     const posts = Array.from({ length: 400 }, (_, i) => ['link "A tale of ' + i + ' ships and their crews"', 'button "Cheer"']).flat();
     visit(one, 't', [{ address: 'board', name: 'Board', lines: [...posts, 'heading "Tools"', 'link "Rename board"'] }]);
-    const [outlined] = one.record(one.find('P5')).split('Also seen on this page');
-    assert.match(outlined, /A tale of 0 ships[^]*lines left out here\)[^]*heading "Tools"\nlink "Rename board"\n\(397 repeats of these lines left out\)/);
+    const [outlined] = one.record(one.find('P5')).split('\nAlso seen on ');
+    assert.match(outlined, /A tale of 0 ships[^]*lines left out here\)[^]*heading "Tools"\nlink "Rename board"\n\(397 repeats of these lines left out here\)/);
     assert.equal(outlined.match(/button "Cheer"/g).length, 3);
 
     // A menu too long for the record is still named, with the number of its entries.
@@ -651,7 +651,7 @@ serverTest('looks up every page a question names, though other pages say those w
       env, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
     });
     const text = JSON.parse(stdout.trim().split('\n').at(-2)!).items.map((item: { value: string }) => item.value).join('');
-    expect(text).toMatch(/Page P\d+ · Berths .*\nRecorded in 26 sessions/);
+    expect(text).toMatch(/Page P\d+ · Berths [^\n]* · Recorded in 26 sessions/);
     expect(text).toMatch(/Page P\d+ · Crews /);
     expect(text).toMatch(/Page P\d+ · Lists /);
   } finally {
