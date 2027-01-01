@@ -22,9 +22,11 @@ Set `max_usd` once for the whole workflow. Search checks, answers and any new in
 - **Search check** adds query embeddings and any Luna calls. BM25, fusion, the premise check and the cross-encoder run locally.
 - **Answer** adds the reader and judge. Neither has an exact entry in the shared table. Set the Actions repository variable `LME_ANSWER_PRICES` to a JSON object keyed by `qwen/qwen3.5-9b` and `gpt-5.2`. Each entry needs positive numeric `promptPer1k` and `completionPer1k` rates in USD per thousand tokens. Use the rates for your endpoints. Missing rates stop the run.
 
+If the reader's endpoint is a router, set the variable `LME_READER_ROUTING` to its provider object, for example `{"quantizations":["bf16"],"require_parameters":true}`. It limits which hosts may answer. The messages and the sampling stay the harness's own.
+
 Before indexing and again before answering, the launcher estimates one reader and one judge call per selected question. It allows the text budget plus 2,048 input tokens for the reader and 4,096 input tokens for the judge. It includes both output limits of 20,000 and 4,096 tokens. If the estimate exceeds the remaining balance, the run stops.
 
-Each request reserves serialized input bytes plus framing and maximum output at the configured rates. Reported usage replaces the reservation. Uncertain attempts retain theirs. Every retry needs another reservation. This can stop a run below the cap, especially with images. Verify rates before spending. The estimates do not control provider pricing.
+Each request reserves serialized input bytes plus framing and maximum output at the configured rates. Reported usage replaces the reservation. A refused call gives its reservation back. A call that never answered keeps it, because it may have been billed. Readers run eight at a time. Reader and judge calls are tried up to five times on a connection error, a rate limit or a server error. This can stop a run below the cap, especially with images. Verify rates before spending. The estimates do not control provider pricing.
 
 ## Selection and retrieval
 

@@ -85,7 +85,8 @@ export function prepareSession({ key, id, docs, pages }) {
     for (const [j, pair] of pairs.entries()) postings.set(pair, (starts[i] + j) * 2);
   }
   return {
-    key, id, count: docs.length, kinds: docs.map(doc => doc.kind), pages: preparePages(pages),
+    key, id, count: docs.length, kinds: docs.map(doc => doc.kind), groups: docs.map(doc => doc.group),
+    pages: preparePages(pages),
     vectors, text: Buffer.concat(texts), ends, lengths: Uint32Array.from(documents, ([, length]) => length),
     words: Uint32Array.from(rows, ([number]) => number), starts, postings,
   };
@@ -194,7 +195,7 @@ export class View {
 
 function read(session, position) {
   return {
-    id: session.id + '/' + position, kind: session.kinds[position], session, position,
+    id: session.id + '/' + position, kind: session.kinds[position], group: session.groups[position], session, position,
     text: session.text.toString('utf8', position ? session.ends[position - 1] : 0, session.ends[position]),
   };
 }
@@ -339,13 +340,29 @@ function openSession(anchor, open, part, loaded) {
     ', nearest steps first\n' + chunks.join('') };
 }
 
+const reading = 'Records of earlier sessions on these sites. A layout lists everything recorded on one page, ' +
+  'so a control or an option it does not list was not on that page. Steps are the actions of one session in order.';
+
+// Many sessions show the same page. Its outline is given once, and the repeats come after everything else.
+function oneOfEachPage(docs) {
+  const seen = new Set();
+  const repeats = [];
+  const first = docs.filter(({ kind, group }) => {
+    if (kind !== 'layout') return true;
+    if (!seen.has(group)) return seen.add(group);
+    repeats.push(group);
+    return false;
+  });
+  return repeats.length ? [...first, ...docs.filter(doc => !first.includes(doc))] : first;
+}
+
 function pack(docs, premise, limit) {
   const items = [];
   // The harness counts reader tokens after timing query(). Leave it frequent
   // item boundaries so it can trim a long layout without losing the whole page.
   let remaining = Math.floor(limit * 3.2);
-  for (const doc of new Set([null, ...docs])) {
-    const text = doc ? format(doc) : premise;
+  for (const doc of new Set([reading, premise, ...oneOfEachPage(docs)])) {
+    const text = typeof doc === 'object' ? format(doc) : doc;
     if (!text) continue;
     for (let start = 0; start < text.length && remaining > 0;) {
       let end = Math.min(text.length, start + Math.min(3840, remaining));
