@@ -9,6 +9,7 @@ import { keyFor } from './slices.mjs';
 console.log = console.info = console.debug = console.error;
 const { View, prepareSession, query, reportPhases, shutdown, warm } = await import('./search.mjs');
 const budget = new Budget(fake ? 0 : Number(process.env.LME_MAX_USD));
+budget.rateLimits = { attempts: 3, waitSeconds: 8 };
 const pool = new Map();
 const views = new Map();
 
@@ -52,6 +53,8 @@ async function handle(command) {
   if (op === 'insert') return insert(state, command);
   if (op === 'close') return views.delete(view);
   if (op === 'query') {
+    // All controller and embedding calls share the time left before the bridge closes at 180 s.
+    budget.querySignal = AbortSignal.timeout(165_000);
     const items = await query(state.sessions, state.config, command.question, command.image, budget);
     return { items };
   }

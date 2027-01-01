@@ -1,19 +1,22 @@
 """Run with the pinned harness directory on PYTHONPATH."""
 import argparse
 import asyncio
+from contextlib import contextmanager
 from decimal import Decimal, ROUND_CEILING
+from email.utils import parsedate_to_datetime
 import json
 import os
 from pathlib import Path
+from random import random
 import subprocess
 import sys
-from time import perf_counter, sleep
+from time import perf_counter, sleep, time
 
 from data.public_data import load_haystack, load_questions, resolve_question_image, write_json
 from evaluation import harness, run_eval
 from evaluation import qa_eval_metrics as metrics
 from memory_modules.memory import register_memory, require
-from openai import APIConnectionError, InternalServerError, OpenAIError, RateLimitError
+from openai import APIConnectionError, APIStatusError, OpenAIError, RateLimitError
 
 from agentos_memory import AgentOSMemory
 
@@ -28,6 +31,8 @@ READER_OUTPUT = 20000
 JUDGE_OUTPUT = 4096
 READERS_AT_ONCE = 8
 ATTEMPTS = 5
+RATE_ATTEMPTS = 10
+TIMEOUT_SECONDS = 600
 UNITS = 1_000_000_000
 
 
@@ -38,6 +43,7 @@ class AnswerBudget:
         # The query server writes the same file until the last query. This process owns it from
         # the first reader call, so the total is read then and kept here.
         self.total = None
+        self.in_flight = 0
         # Neither endpoint has an exact entry in the shared table. An approximate
         # model family price could understate the bill for a custom reader.
         raw = os.environ.get("LME_ANSWER_PRICES")
@@ -75,43 +81,67 @@ class AnswerBudget:
         temp.write_text(str(used), encoding="ascii")
         temp.replace(self.path)
 
-    def reserve(self, request):
-        """Set aside the most a call can cost. Several readers hold a reservation at the same time."""
-        model = request["model"]
+    def bound(self, request):
         inputs = len(json.dumps(request).encode("ascii")) + 128
         outputs = request.get("max_tokens") or request["max_completion_tokens"]
+        return self.cost(request["model"], inputs, outputs)
+
+    @contextmanager
+    def reserve(self, model, upper):
+        """Only calls still in flight can return money to a waiting reader."""
         if self.total is None:
             self.total = self.used()
-        upper = self.cost(model, inputs, outputs)
         require(self.total + upper <= self.limit, f"Run allowance exhausted before {model}")
         self.total += upper
         self.save(self.total)
 
-        def settle(usage):
-            prompt = usage.get("prompt_tokens")
-            completion = usage.get("completion_tokens")
-            require(type(prompt) is int and prompt > 0 and type(completion) is int and completion >= 0,
+        def settle(response):
+            usage = getattr(response, "usage", None)
+            prompt = getattr(usage, "prompt_tokens", None)
+            completion = getattr(usage, "completion_tokens", None)
+            require(type(prompt) is int and prompt > 0 and type(completion) is int and completion > 0,
                     f"Missing usage for {model}")
             self.total += self.cost(model, prompt, completion) - upper
             self.save(self.total)
             require(self.total <= self.limit, f"Reported usage exceeded allowance for {model}")
 
-        def refused():
-            self.total -= upper
-            self.save(self.total)
+        self.in_flight += 1
+        try:
+            yield settle
+        except APIStatusError as error:
+            if 400 <= error.status_code < 500 and error.status_code != 408:
+                self.total -= upper
+                self.save(self.total)
+            raise
+        finally:
+            self.in_flight -= 1
 
-        return settle, refused
+
+class EmptyReaderReply(RuntimeError):
+    pass
 
 
-def wait_before_retry(error, attempt, refused):
+def wait_before_retry(error, attempt):
     """Seconds to wait, or the error again after the last attempt."""
-    # A refused request was not billed. One that never answered may have been, so it stays reserved.
-    if isinstance(error, (RateLimitError, InternalServerError)):
-        refused()
-    if attempt == ATTEMPTS:
+    limited = isinstance(error, RateLimitError)
+    ceiling = RATE_ATTEMPTS if limited else ATTEMPTS
+    if attempt >= ceiling or (isinstance(error, APIStatusError) and
+                              error.status_code < 500 and error.status_code not in (408, 409, 429)):
         raise error
-    print(f"{type(error).__name__}, attempt {attempt} of {ATTEMPTS}", file=sys.stderr, flush=True)
-    return 2 ** attempt
+    print(f"{type(error).__name__}, attempt {attempt} of {ceiling}", file=sys.stderr, flush=True)
+    delay = 2 ** (attempt - 1)
+    if not limited:
+        return delay
+    after = error.response.headers.get("retry-after")
+    if after:
+        try:
+            delay = float(after)
+        except ValueError:
+            try:
+                delay = parsedate_to_datetime(after).timestamp() - time()
+            except (ValueError, TypeError, OverflowError):
+                print("Invalid Retry-After header, using backoff", file=sys.stderr, flush=True)
+    return min(65, max(0, delay) + random())
 
 
 def trajectories(path, wanted):
@@ -153,13 +183,18 @@ def search_check(args, ids, params, haystacks):
         items = memory.query(row["question"], image)
         seconds = perf_counter() - start
         memory.close()
-        text = "\n".join(item["value"] for item in items)
+        kept, _, tokens = harness.truncate_memory_context(
+            items, max_tokens=params["maxTokens"], question_id=row["id"])
+        text = "".join(item["value"] for item in kept)
         found = metrics.norm_phrase_set_match(text, row["answer"], **options)
-        results.append({"id": row["id"], "all_phrases": found, "seconds": seconds})
+        results.append({"id": row["id"], "all_phrases": found, "seconds": seconds,
+                        "items_returned": len(items), "items_kept": len(kept), "tokens_kept": tokens})
     summary = {
         "count": len(results),
         "all_phrases_fraction": sum(r["all_phrases"] for r in results) / len(results),
         "mean_query_seconds": sum(r["seconds"] for r in results) / len(results),
+        **{f"mean_{key}": sum(r[key] for r in results) / len(results)
+           for key in ("items_returned", "items_kept", "tokens_kept")},
     }
     print(json.dumps(summary))
     write_json(args.output_dir / "search_summary.json", summary)
@@ -184,40 +219,49 @@ def answer(args, ids, params, haystacks):
     }
     harness.load_trajectories = lambda path: trajectories(path, wanted)
 
-    # Keep the address out of run_args.json. The official reader catches HTTP 400
-    # and scores empty text, so convert that failure before it reaches the handler.
+    # run_eval builds a separate argument list and exposes neither timeout.
+    harness_main = harness.main
+
+    def timed_harness():
+        # Keep run_args.json consistent with the timeout enforced at the judge client.
+        sys.argv.extend(["--evaluator-timeout-seconds", str(TIMEOUT_SECONDS),
+                         "--timeout-seconds", str(TIMEOUT_SECONDS)])
+        return harness_main()
+
+    harness.main = timed_harness
+    # Keep the address out of run_args.json.
     client = harness.create_async_client
-    read = harness.call_reader_model_async
     routing = json.loads(os.environ.get("LME_READER_ROUTING") or "null")
 
     def reader_client(base_url, api_key_env, api_key_file):
-        connection = client(os.environ["READER_BASE_URL"], api_key_env, api_key_file)
-        if routing:
-            # A router picks a host for each call. This limits it to hosts that serve the fixed
-            # reader at the precision it was released in. The messages and sampling stay official.
-            create = connection.chat.completions.create
-
-            async def routed_create(**request):
-                extra = {**(request.pop("extra_body", None) or {}), "provider": routing}
-                return await create(**request, extra_body=extra)
-
-            connection.chat.completions.create = routed_create
-        return connection
+        return client(os.environ["READER_BASE_URL"], api_key_env, api_key_file)
 
     harness.create_async_client = reader_client
 
     async def strict_reader(client, args, messages):
-        for attempt in range(1, ATTEMPTS + 1):
-            settle, refused = budget.reserve(harness.build_reader_request(args, messages))
+        request = harness.build_reader_request(args, messages)
+        if routing:
+            request["extra_body"] = {**(request.get("extra_body") or {}), "provider": routing}
+        upper = budget.bound(request)
+        for attempt in range(1, RATE_ATTEMPTS + 1):
+            # No await between the last check and reserve. All readers share one event loop.
+            while budget.in_flight and budget.total + upper > budget.limit:
+                await asyncio.sleep(1)
             try:
-                text, usage = await read(client, args, messages)
-            except harness.BadRequestError:
-                raise RuntimeError("Reader rejected the request (HTTP 400)") from None
-            except (APIConnectionError, RateLimitError, InternalServerError) as error:
-                await asyncio.sleep(wait_before_retry(error, attempt, refused))
-                continue
-            settle(usage)
-            return text, usage
+                with budget.reserve(request["model"], upper) as settle:
+                    response = await client.chat.completions.create(**request)
+                    choices = getattr(response, "choices", None)
+                    message = getattr(choices[0], "message", None) if choices else None
+                    text = harness.extract_text_from_response_message(message) if message else ""
+                    if not text.strip():
+                        raise EmptyReaderReply("Reader returned no text")
+                    settle(response)
+                    return text, harness.extract_usage_dict(response)
+            except (APIConnectionError, APIStatusError, EmptyReaderReply) as error:
+                # The harness would score a bad request as an empty answer.
+                if getattr(error, "status_code", None) == 400:
+                    raise RuntimeError("Reader rejected the request (HTTP 400)") from None
+                await asyncio.sleep(wait_before_retry(error, attempt))
 
     # The scorer discards usage after parsing the message. Account for it at
     # the client's create boundary so the official judge prompt stays intact.
@@ -228,15 +272,16 @@ def answer(args, ids, params, haystacks):
         create = client.chat.completions.create
 
         def metered_create(**request):
-            for attempt in range(1, ATTEMPTS + 1):
-                settle, refused = budget.reserve(request)
+            request["timeout"] = TIMEOUT_SECONDS
+            upper = budget.bound(request)
+            for attempt in range(1, RATE_ATTEMPTS + 1):
                 try:
-                    response = create(**request)
-                except (APIConnectionError, RateLimitError, InternalServerError) as error:
-                    sleep(wait_before_retry(error, attempt, refused))
-                    continue
-                settle(harness.extract_usage_dict(response))
-                return response
+                    with budget.reserve(request["model"], upper) as settle:
+                        response = create(**request)
+                        settle(response)
+                        return response
+                except (APIConnectionError, APIStatusError) as error:
+                    sleep(wait_before_retry(error, attempt))
 
         client.chat.completions.create = metered_create
         return client

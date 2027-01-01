@@ -179,7 +179,7 @@ async function build({ key, path, trajectory }) {
   let owners = [];
   let size = 0;
   async function flush() {
-    const vectors = await embed(inputs, budget);
+    const vectors = await embed(inputs, budget, size);
     for (const [i, vector] of vectors.entries()) {
       const doc = owners[i];
       if (!doc.vector) doc.vector = vector;

@@ -96,7 +96,7 @@ export class Budget extends Usage {
       this.persist();
       requireValue(this.prior + this.spent + this.reserved <= this.limit, 'Reported usage exceeded run allowance');
     };
-    // A request the provider refused was never billed.
+    // Only a confirmed refusal can give the allowance back.
     settle.release = () => {
       this.reserved -= upper;
       this.persist();
@@ -107,13 +107,18 @@ export class Budget extends Usage {
 
 // Seconds until the provider's token window has room again, as its headers say.
 function resetSeconds(headers) {
-  const after = Number(headers.get('retry-after'));
-  if (after > 0) return after;
+  const after = headers.get('retry-after');
+  if (after !== null) {
+    const seconds = Number(after);
+    if (Number.isFinite(seconds) && seconds >= 0) return seconds;
+    const date = Date.parse(after);
+    if (Number.isFinite(date)) return Math.max(0, (date - Date.now()) / 1000);
+  }
   let seconds = 0;
   for (const [, value, unit] of (headers.get('x-ratelimit-reset-tokens') ?? '').matchAll(/([\d.]+)(ms|s|m|h)/g)) {
     seconds += value * { ms: 0.001, s: 1, m: 60, h: 3600 }[unit];
   }
-  return seconds;
+  return seconds > 0 ? seconds : undefined;
 }
 
 export async function request(path, body, budget, { raw = false, retry = true, signal } = {}) {
@@ -123,7 +128,12 @@ export async function request(path, body, budget, { raw = false, retry = true, s
   if (path === 'embeddings' || path === 'chat/completions') {
     requireValue(budget, 'Paid requests require a run allowance');
   }
-  for (let attempt = 0; ; attempt++) {
+  const query = budget?.querySignal;
+  if (query) signal = signal ? AbortSignal.any([signal, query]) : query;
+  const { attempts = 10, waitSeconds = 65 } = budget?.rateLimits ?? {};
+  let ceiling = retry ? 10 : 1;
+  for (let attempt = 1; attempt <= ceiling; attempt++) {
+    signal?.throwIfAborted();
     const settle = budget?.reserve(body);
     let response;
     try {
@@ -135,7 +145,7 @@ export async function request(path, body, budget, { raw = false, retry = true, s
       });
     } catch (error) {
       signal?.throwIfAborted();
-      if (!retry || attempt === 4) throw new Error(path + ' failed: ' + error.message);
+      if (attempt >= Math.min(5, ceiling)) throw new Error(path + ' failed: ' + error.message);
     }
     if (response?.ok) {
       if (raw) return response.text();
@@ -143,18 +153,22 @@ export async function request(path, body, budget, { raw = false, retry = true, s
       settle?.(data.usage);
       return data;
     }
-    if (response) settle?.release();
-    // A rate limit clears within a minute, so it gets more tries than a server error.
-    const limited = response?.status === 429;
-    if (response && (!retry || attempt === (limited ? 9 : 4) || (response.status < 500 && !limited))) {
+    const status = response?.status;
+    if (status >= 400 && status < 500 && status !== 408) settle?.release();
+    const limited = status === 429;
+    if (limited) ceiling = Math.min(ceiling, attempts);
+    if (response && (attempt >= (limited ? ceiling : Math.min(5, ceiling)) ||
+        (status < 500 && !limited && status !== 408))) {
       throw new Error(path + ' failed with HTTP ' + response.status + ' (request ' +
         response.headers.get('x-request-id') + ')');
     }
-    console.error('Retrying', path, response?.status ?? 'transport error', attempt + 1);
-    const wait = limited ? Math.min(65, Math.max(resetSeconds(response.headers), 2 ** attempt)) + Math.random()
-      : 2 ** Math.min(attempt, 4);
+    console.error('Retrying', path, status ?? 'transport error', attempt);
+    const backoff = 2 ** (attempt - 1);
+    const wait = limited ? Math.min(waitSeconds, (resetSeconds(response.headers) ?? backoff) + Math.random())
+      : backoff;
     await sleep(1000 * wait, undefined, { signal });
   }
+  throw new Error(path + ' exceeded the request attempt limit');
 }
 
 // Equal dense scores leave the first hit to BM25 and rank fusion in the server spec.
@@ -166,22 +180,22 @@ function fakeVector() {
 
 // The key is shared with live products. Each job stays well under the account's tokens a minute.
 const sent = [];
-async function pace(input) {
+async function pace(tokens, signal) {
   const limit = Number(process.env.LME_EMBED_TPM ?? 1_500_000);
-  const tokens = Math.ceil(input.reduce((sum, text) => sum + Buffer.byteLength(text), 0) / 3);
   for (;;) {
     const now = Date.now();
     while (sent.length && now - sent[0].at > 60_000) sent.shift();
     if (!sent.length || sent.reduce((sum, row) => sum + row.tokens, 0) + tokens <= limit) break;
-    await sleep(sent[0].at + 60_050 - now);
+    await sleep(sent[0].at + 60_050 - now, undefined, { signal });
   }
   sent.push({ at: Date.now(), tokens });
 }
 
-export async function embed(input, budget) {
+export async function embed(input, budget, tokenCount) {
   requireValue(input.length && input.every(s => s.trim()), 'Empty embedding input');
   if (fake) return input.map(fakeVector);
-  await pace(input);
+  const tokens = tokenCount ?? Math.ceil(input.reduce((sum, text) => sum + Buffer.byteLength(text), 0) / 2);
+  await pace(tokens, budget.querySignal);
   const { data } = await request('embeddings', { model: embeddingModel, input, dimensions }, budget);
   requireValue(data?.length === input.length, 'Incomplete embedding response');
   return data.sort((a, b) => a.index - b.index).map(({ index, embedding }, i) => {
