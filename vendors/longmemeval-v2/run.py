@@ -1,6 +1,7 @@
 """Run with the pinned harness directory on PYTHONPATH."""
 import argparse
 import asyncio
+from collections import Counter
 from contextlib import contextmanager
 from decimal import Decimal, ROUND_CEILING
 from email.utils import parsedate_to_datetime
@@ -12,13 +13,13 @@ from pathlib import Path
 from random import random
 import subprocess
 import sys
-from time import perf_counter, sleep, time
+from time import monotonic, perf_counter, sleep, time
 
 from data.public_data import load_haystack, load_questions, resolve_question_image, write_json
 from evaluation import harness, run_eval
 from evaluation import qa_eval_metrics as metrics
 from memory_modules.memory import register_memory, require
-from openai import APIConnectionError, APIStatusError, OpenAIError, RateLimitError
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAIError, RateLimitError
 
 from agentos_memory import AgentOSMemory
 
@@ -35,7 +36,10 @@ JUDGE_OUTPUT = 4096
 READERS_AT_ONCE = 16
 WHOLE = {"web": 240, "enterprise": 211}
 ATTEMPTS = 5
-RATE_ATTEMPTS = 10
+# A provider can be away for minutes, and a run that ends cannot go on from its files. With a minute
+# at most between two calls, these are a quarter of an hour. Calls that fail slowly get little more.
+AWAY_ATTEMPTS = 20
+AWAY_SECONDS = 1200
 TIMEOUT_SECONDS = 600
 UNITS = 1_000_000_000
 
@@ -129,27 +133,40 @@ class UnreadableJudgement(RuntimeError):
     pass
 
 
-def wait_before_retry(error, attempt):
-    """Seconds to wait, or the error again after the last attempt, without what led to it."""
-    limited = isinstance(error, RateLimitError)
-    ceiling = RATE_ATTEMPTS if limited else ATTEMPTS
-    if attempt >= ceiling or (isinstance(error, APIStatusError) and
-                              error.status_code < 500 and error.status_code not in (408, 409, 429)):
-        raise error from None
-    print(f"{type(error).__name__}, attempt {attempt} of {ceiling}", file=sys.stderr, flush=True)
-    delay = 2 ** (attempt - 1)
-    if not limited:
-        return delay
-    after = error.response.headers.get("retry-after")
-    if after:
-        try:
-            delay = float(after)
-        except ValueError:
+class Retries:
+    """How often one call is made. A provider that comes back can time out or reply without a word at
+    first, so those failures are counted apart from the ones of its absence."""
+
+    def __init__(self):
+        self.counts = Counter()
+        self.since = None
+
+    def wait(self, error):
+        """Seconds to wait, or the error again after the last attempt, without what led to it."""
+        self.since = self.since or monotonic()
+        # A call that timed out has taken ten minutes already.
+        away = isinstance(error, (APIConnectionError, APIStatusError)) and not isinstance(error, APITimeoutError)
+        self.counts[away] += 1
+        attempt = self.counts[away]
+        ceiling = AWAY_ATTEMPTS if away and monotonic() - self.since < AWAY_SECONDS else ATTEMPTS
+        if attempt >= ceiling or (isinstance(error, APIStatusError) and
+                                  error.status_code < 500 and error.status_code not in (408, 409, 429)):
+            raise error from None
+        print(f"{type(error).__name__}, attempt {attempt} of {ceiling}", file=sys.stderr, flush=True)
+        delay = min(60, 2 ** (attempt - 1))
+        if not isinstance(error, RateLimitError):
+            return delay
+        # Many calls wait for the same limit. A short Retry-After would use up every attempt in seconds.
+        after = error.response.headers.get("retry-after")
+        if after:
             try:
-                delay = parsedate_to_datetime(after).timestamp() - time()
-            except (ValueError, TypeError, OverflowError):
-                print("Invalid Retry-After header, using backoff", file=sys.stderr, flush=True)
-    return min(65, max(0, delay) + random())
+                delay = max(delay, float(after))
+            except ValueError:
+                try:
+                    delay = max(delay, parsedate_to_datetime(after).timestamp() - time())
+                except (ValueError, TypeError, OverflowError):
+                    print("Invalid Retry-After header, using backoff", file=sys.stderr, flush=True)
+        return min(65, delay + random())
 
 
 def trajectories(path, wanted):
@@ -291,14 +308,15 @@ def meter_judge(budget):
         def metered_create(**request):
             request["timeout"] = TIMEOUT_SECONDS
             upper = budget.bound(request)
-            for attempt in range(1, RATE_ATTEMPTS + 1):
+            retries = Retries()
+            while True:
                 try:
                     with budget.reserve(request["model"], upper) as settle:
                         response = create(**request)
                         settle(response)
                         return response
                 except (APIConnectionError, APIStatusError) as error:
-                    sleep(wait_before_retry(error, attempt))
+                    sleep(retries.wait(error))
 
         client.chat.completions.create = metered_create
         return client
@@ -310,12 +328,13 @@ def meter_judge(budget):
     score = harness.score_prediction
 
     def patient_score(row, config):
-        for attempt in range(1, ATTEMPTS + 1):
+        retries = Retries()
+        while True:
             try:
                 return score(row, config)
             except (ValueError, TypeError, KeyError, IndexError, AttributeError):
                 unreadable = UnreadableJudgement("The judge gave no readable judgement")
-            sleep(wait_before_retry(unreadable, attempt))
+            sleep(retries.wait(unreadable))
 
     harness.score_prediction = patient_score
 
@@ -363,7 +382,8 @@ def answer(args, ids, params, haystacks):
         if routing:
             request["extra_body"] = {**(request.get("extra_body") or {}), "provider": routing}
         upper = budget.bound(request)
-        for attempt in range(1, RATE_ATTEMPTS + 1):
+        retries = Retries()
+        while True:
             # No await between the last check and reserve. All readers share one event loop.
             while budget.in_flight and budget.total + upper > budget.limit:
                 await asyncio.sleep(1)
@@ -385,7 +405,7 @@ def answer(args, ids, params, haystacks):
                 # The harness would score a bad request as an empty answer.
                 if getattr(error, "status_code", None) == 400:
                     raise RuntimeError("Reader rejected the request (HTTP 400)") from None
-                await asyncio.sleep(wait_before_retry(error, attempt))
+                await asyncio.sleep(retries.wait(error))
 
     meter_judge(budget)
     harness.call_reader_model_async = strict_reader
@@ -419,7 +439,9 @@ def report_final(args, ids, params):
     summary = {name: {"questions": len(part), "right": sum(bool(r["score_bool"]) for r in part) / (len(part) or 1)} for name, part in parts.items()}
     write_json(args.output_dir / "final_run.json", {
         "method": args.method, "tier": args.tier, "domain": args.domain, "questions": len(rows), "commit": os.environ.get("GITHUB_SHA"),
-        "settings": {key: value for key, value in params.items() if key != "index"}, "reader": READER, "judge": JUDGE, "accuracy": summary})
+        "settings": {key: value for key, value in params.items() if key != "index"}, "reader": READER, "judge": JUDGE, "accuracy": summary,
+        # The reader had the records alone for these.
+        "without_brief": sum("Evidence brief, written by a model" not in json.dumps(r.get("memory_context")) for r in rows)})
     print(json.dumps({"final_run": summary}))
 
 

@@ -1,4 +1,8 @@
 name: LongMemEval-V2
+# The title tells runs apart. A final run is used once, so nobody may start a second one by mistake.
+run-name: >-
+  ${{ github.event_name == 'pull_request' && github.event.pull_request.title
+  || format('{0} {1} {2}{3}{4}', inputs.stage, inputs.tier, inputs.setting, inputs.final && ' final' || '', inputs.domain != 'both' && format(' {0}', inputs.domain) || '') }}
 
 # A pull request that touches the module runs its tests, with no key and no dataset.
 # Everything else is started by hand.
@@ -26,12 +30,17 @@ on:
         type: choice
         options: [index, search-check, brief-check, answer]
         required: true
+      domain:
+        description: One domain alone, to repeat it after a failure
+        type: choice
+        options: [both, web, enterprise]
+        default: both
       sample:
         description: Questions per domain after selection (0 uses all selected)
         type: number
         default: 0
       max_usd:
-        description: Total USD for both domains and all calls (0 only for a cached index)
+        description: Total USD for all calls, split when both domains run (0 only for a cached index)
         type: number
         required: true
       final:
@@ -89,7 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        domain: [web, enterprise]
+        domain: ${{ fromJSON(inputs.domain == 'web' && '["web"]' || inputs.domain == 'enterprise' && '["enterprise"]' || '["web", "enterprise"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
@@ -111,6 +120,7 @@ jobs:
       LME_READER_MODEL: ${{ vars.LME_READER_MODEL }}
       OVERRIDES: ${{ inputs.overrides }}
       TOTAL_USD: ${{ inputs.max_usd }}
+      DOMAINS: ${{ inputs.domain }}
       FINAL: ${{ inputs.final }}
       SCREENSHOTS: ${{ inputs.screenshots }}
       NODE_OPTIONS: --max-old-space-size=5120
@@ -147,7 +157,7 @@ jobs:
           if total and int(os.environ["GITHUB_RUN_ATTEMPT"]) > 1:
               raise SystemExit("A retry cannot recover both spend files. Dispatch a new run with a fresh allowance.")
           with open(os.environ["GITHUB_ENV"], "a") as out:
-              print(f"MAX_USD={total / 2}", file=out)
+              print(f"MAX_USD={total / (2 if os.environ['DOMAINS'] == 'both' else 1)}", file=out)
           PY
           sudo install -d -o "$(id -u)" -g "$(id -g)" "$ROOT"
           mkdir -p "$ROOT"/{index,results}
@@ -245,6 +255,8 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           touch "$ROOT/index-start"
+          # A final run uses the index that the settings were tried on. New notes would make it another one.
+          if [[ "$FINAL" == true ]]; then MAX_USD=0; fi
           node "$VENDOR/build-index.mjs" --input "$ROOT/data/trajectories.jsonl" \
             --haystack "$ROOT/data/haystacks/lme_v2_$TIER.json" --index "$ROOT/index" \
             --domain "$DOMAIN" --max-usd "$MAX_USD"

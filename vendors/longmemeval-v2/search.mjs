@@ -6,7 +6,7 @@ import { Atlas, outlinesOf, place, titleOf } from './atlas.mjs';
 import { investigate, missed, show, tally } from './brief.mjs';
 import { identity } from './outline.mjs';
 import { checkPremise, preparePages } from './premise.mjs';
-import { clip, shorter } from './slices.mjs';
+import { clip } from './slices.mjs';
 
 const vendor = createRequire(new URL('../agentos/package.json', import.meta.url));
 const pinned = vendor('./package.json').dependencies['@framers/agentos'];
@@ -388,6 +388,8 @@ function takeTurns(lists, count, companions) {
 // Copies of a page collapse into one record, so each search looks deeper than it returns.
 const depth = 240;
 let unembedded = 0;
+// Queries without vectors or a brief: those in a row, and all that an outage cost.
+let streak = 0;
 let outages = 0;
 
 async function retrieve(view, loaded, queries, count, budget, { stories = 0, meanwhile = () => {} } = {}) {
@@ -412,7 +414,7 @@ async function retrieve(view, loaded, queries, count, budget, { stories = 0, mea
   since = performance.now();
   const ranked = sparse.map((words, i) => vectors ? fuse(view.dense(vectors[i], depth), words).map(({ id }) => Number(id)) : words.map(({ n }) => n));
   for (const word of view.rare(queries.join(' '))) loaded.words.add(word);
-  for (const list of ranked) for (const [rank, n] of list.slice(0, 60).entries()) {
+  for (const list of ranked) for (const [rank, n] of list.entries()) {
     const { session, position } = view.locate(n);
     const page = session.kinds[position] === 'layout' && view.atlas.at(...session.pageOf[position]);
     if (!page) continue;
@@ -496,6 +498,9 @@ export function pack(docs, notes, limit) {
   return items;
 }
 
+// A record in fewer characters, cut at the end of a line when one is near. It says that it was cut.
+const within = (text, size) => text.length <= size ? text : text.slice(0, boundary(text, 0, size - cut.length)).trimEnd() + cut.trimEnd();
+
 // Every lookup, including the ones the brief's writer asks for, stays in this view.
 export async function query(view, config, question, image, budget) {
   requireValue(view.sessions.size && question?.trim(), 'Query needs an inserted session and a question');
@@ -512,9 +517,10 @@ export async function query(view, config, question, image, budget) {
   } });
   let docs = first;
   let notes = [premise];
+  let bare = false;
   if (config.brief) {
     const since = performance.now();
-    const { text, cited, others, seen } = await investigate(config.brief, question, image, {
+    const { text, cited, others, seen, failed } = await investigate(config.brief, question, image, {
       first, listing: config.brief.rounds ? view.atlas.list() : '', hint: premise,
       search: queries => retrieve(view, loaded, queries, 8 * queries.length, budget),
       pages: ids => ids.flatMap(id => view.record(id, loaded) ?? []),
@@ -522,13 +528,23 @@ export async function query(view, config, question, image, budget) {
       session: (id, from, to) => view.span(id, from, to, loaded),
     }, budget);
     spent('brief', since);
-    // A reply with no text leaves the reader the records alone.
+    // Without a brief the reader has the records alone.
     if (text) notes = ['Evidence brief, written by a model that read the records found for this question:\n' + text];
+    bare = !text;
+    budget.outage ||= failed;
     // The reader has less room than the writer had. Long records share it, so that none is cut away.
     const room = config.maxTokens - Math.ceil((text.length + reading.length) / 3.2);
-    const share = Math.max(500, Math.floor(0.9 * room / (cited.length || 1)));
-    const fitted = cited.map(doc => doc.text.length <= share * 3.2 ? doc : { ...doc, text: shorter(doc.page ?
-      view.atlas.record(doc.page, { limit: Math.floor(share * 0.6), room: Math.floor(share * 0.15), said: loaded.said }) + view.beside(doc.page, loaded) : doc.text, share) });
+    const share = Math.max(100, Math.floor(0.9 * room / (cited.length || 1)));
+    const size = Math.floor(share * 3.2);
+    const fitted = cited.map(doc => {
+      if (doc.text.length <= size) return doc;
+      if (!doc.page) return { ...doc, text: within(doc.text, size) };
+      // What the search matched on the page stays, and the rest of its record gives way.
+      const beside = within(view.beside(doc.page, loaded), size >> 1);
+      const left = (size - beside.length) / 3.2;
+      const record = view.atlas.record(doc.page, { limit: Math.floor(left * 0.6), room: Math.floor(left * 0.15), said: loaded.said });
+      return { ...doc, text: within(record, size - beside.length) + beside };
+    });
     docs = [...fitted, ...new Set([...others, ...first, ...seen].filter(doc => !cited.includes(doc)))];
   } else {
     const since = performance.now();
@@ -543,7 +559,12 @@ export async function query(view, config, question, image, budget) {
   }
   const items = pack(docs, notes, config.maxTokens);
   spent('query', begun);
-  // A query with an outage still has an answer. Ten of them mean that the provider is down.
-  if (budget.outage) requireValue(++outages < 10, 'The provider failed in ten queries');
+  // Such a query still has an answer, and the provider may refuse a question or two. Ten in a row mean
+  // that something is broken. Twelve lost to outages are a twentieth of a domain. The reader has not been
+  // asked by then, so the domain can be run again.
+  streak = budget.outage || bare ? streak + 1 : 0;
+  if (budget.outage) outages++;
+  requireValue(streak < 10, 'Ten queries in a row had no vectors or no brief');
+  requireValue(outages < 12, 'Twelve queries lost their vectors or their brief to outages');
   return items;
 }

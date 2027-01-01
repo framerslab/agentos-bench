@@ -508,7 +508,7 @@ it('compares sibling pages and the states of one page, and keeps the header of a
     import assert from 'node:assert/strict';
     const { Atlas, outlinesOf } = await import(process.argv[1]);
     const { identity } = await import(process.argv[2]);
-    const words = text => text.toLowerCase().match(/\w+/g);
+    const words = text => text.toLowerCase().match(/\w+/g) ?? [];
     // Recordings of pages in one session: the lines each shows on arrival, and what a click brought up.
     const visit = (atlas, id, pages) => atlas.insert({
       id,
@@ -522,9 +522,10 @@ it('compares sibling pages and the states of one page, and keeps the header of a
     const add = (id, address, name, own, later) => visit(atlas, id, [{ address, name, lines: ['link "Clubhouse"', ...own], later }]);
     const shared = ['link "Matches"', 'link "Trophies"', 'button "Follow"', 'button "Report"', 'textbox "Note"'];
     const post = word => Array.from({ length: 6 }, (_, i) => 'link "' + word + ' ' + 'abcdef'[i] + '"');
-    add('a', 'member/ada', 'Ada', [...shared, ...post('Rowing'), 'button "Retire member"']);
-    add('b', 'member/bo', 'Bo', [...shared.map(line => line === 'button "Report"' ? line + ' (disabled)' : line), ...post('Chess')]);
-    add('c', 'member/cy', 'Cy', [...shared, ...post('Golf')], ['button "Retire member"']);
+    const [mate, skipper] = ['[Mate] | Skipper', 'Mate | [Skipper]'].map(ranks => 'combobox "Rank" (required) has 2 options: ' + ranks);
+    add('a', 'member/ada', 'Ada', [...shared, mate, ...post('Rowing'), 'button "Retire member"']);
+    add('b', 'member/bo', 'Bo', [...shared.map(line => line === 'button "Report"' ? line + ' (disabled)' : line), skipper, ...post('Chess')]);
+    add('c', 'member/cy', 'Cy', [...shared, mate, ...post('Golf')], ['button "Retire member"']);
     // One address, an empty form and a saved one.
     add('d', 'invoice', 'Invoice', ['textbox "Payee" (empty, required)', 'textbox "Amount" (empty)', 'combobox "Currency" (= EUR, read only)', 'button "Submit"', 'button "Reset"']);
     add('e', 'invoice', 'Invoice', ['textbox "Payee" (= Ada, read only)', 'button "Void"', 'button "Print"', 'button "Duplicate"', 'tab "History"']);
@@ -548,6 +549,7 @@ it('compares sibling pages and the states of one page, and keeps the header of a
     assert.match(members, /3 pages of one kind under club\.test\/member\/\nP1 Ada \| Club\nP2 Bo \| Club\nP3 Cy \| Club\nOn all of them: /);
     for (const line of shared) assert.ok(members.match(/On all of them: (.*)/)[1].includes(line), line);
     assert.match(members, /button "Report" \(not in the same state on all\)/);
+    assert.match(members, /combobox "Rank" \(required on all\) has 2 options: Mate \| Skipper/);
     assert.match(members, /\nOnly on P1 \(1 of 3\), and after an action on P3: button "Retire member"/);
     // Two lengths are two choices, and each item keeps its own.
     assert.match(items, /2 pages of one kind under club\.test\/item\n[^]*\nOnly on P5 \(1 of 2\): checkbox "Varnish" \(not checked\) ; radio "1000 mm"\nOnly on P6 \(1 of 2\): radio "2000 mm"\nOnly after an action on P6: button "Engrave"$/);
@@ -565,6 +567,22 @@ it('compares sibling pages and the states of one page, and keeps the header of a
     assert.equal(atlas.record(atlas.find('P7')).match(/link "Clubhouse"/g).length, 1);
     assert.match(atlas.record(atlas.find('P15')), /^Page P15 · Gate [^]*step 0\):\ntextbox "Code"\nbutton "Enter"$/);
     assert.match(atlas.list(), /^S1 \| .*\nK1 \| 3 pages of one kind, such as Ada \| Club \| P1 P2 P3 \|/);
+
+    // Members share one address here, and only their names tell them apart. The digits belong to them.
+    const crew = new Atlas(words);
+    for (const name of ['Tides', 'Boats', 'Coaches', 'Keys', 'Lockers']) visit(crew, name, [{ address: name.toLowerCase(), name, lines: ['heading "' + name + '"'] }]);
+    for (const name of ['skipper136', 'mate288']) visit(crew, name, [{ address: 'member/#', name, lines: [...shared, 'heading "' + name + '"'] }]);
+    assert.deepEqual(crew.pages.slice(5).map(page => crew.title(page)), ['skipper136 | Club', 'mate288 | Club']);
+    assert.equal(crew.named('Does the mate288 page differ?')[0][0].id, 'P7');
+
+    // A link of the header that one page shows only behind a menu is listed there.
+    const shy = new Atlas(words);
+    const header = ['link "Clubhouse"', 'link "Notices"', 'link "Ferry"'];
+    for (const room of 'abcdefghijkl') visit(shy, room, [{ address: 'room/' + room, name: 'Room ' + room, lines: [...header, 'heading "' + room + '"'] }]);
+    visit(shy, 'm', [{ address: 'room/m', name: 'Room m', lines: [header[0], header[1], 'button "More"'], later: [header[2]] }]);
+    const behind = shy.record(shy.find('P13'));
+    assert.match(behind, /without the header and menu of S1, of which it lacks link "ferry"/);
+    assert.match(behind, /\nAfter click button "More": link "Ferry"$/);
 
     // One report under four filters fills a session. Its table is no part of a header.
     const one = new Atlas(words);
@@ -685,6 +703,97 @@ serverTest('keeps what only one recording of a page shows', () => {
   }
 });
 
+serverTest('keeps the matched lines of a cited record that is too long', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lme-cited-'));
+  try {
+    const notice = (id: string, text: string, offices: string) => ({ id, goal: 'Pay', outcome: 'success', states: [{
+      step: 0, url: 'https://example.test/status', accessibility_tree: `RootWebArea 'Status'\n  heading 'Status'\n` +
+        offices.split(' ').map(office => `  button '${office} office gets ${'a copy of the receipt and '.repeat(4)}a stamp'\n`).join('') + `  StaticText '${text}'` }] });
+    const rows = [
+      notice('noon', 'Payment pending since breakfast', 'Amber Basalt Cedar Delta Ember Fjord Glade Harbor'),
+      notice('dusk', 'Payment failed because of frost', 'Inlet Jetty Kelp Lagoon Marsh North Ocean Pier'),
+    ];
+    const input = join(dir, 'sessions.jsonl');
+    const stub = join(dir, 'model.mjs');
+    writeFileSync(input, rows.map(row => JSON.stringify(row)).join('\n'));
+    writeFileSync(stub, String.raw`
+      const usage = { prompt_tokens: 20, completion_tokens: 5 };
+      globalThis.fetch = async (url, options) => Response.json(url.endsWith('/embeddings')
+        ? { usage, data: JSON.parse(options.body).input.map((_, index) => ({ index, embedding: Array(256).fill(1) })) }
+        : { usage, choices: [{ finish_reason: 'stop', message: { content: 'Seen on [P1].\nConclusion: It failed' } }] });
+    `);
+    const paid = { ...env, LME_FAKE: '0', OPENAI_API_KEY: 'stub', LME_MAX_USD: '5', LME_TRACE_FILE: '' };
+    execFileSync(process.execPath, ['--import', stub, join(vendor, 'build-index.mjs'), '--input', input,
+      '--index', dir, '--notes-model', 'none', '--max-usd', '1'], { env: paid });
+    const commands = [
+      { op: 'open', view: 'v', config: { index: dir, setting: 'balanced', maxTokens: 900, notesModel: 'none' } },
+      ...rows.map(trajectory => ({ op: 'insert', view: 'v', trajectory })),
+      { op: 'query', view: 'v', question: 'What does the status page say about frost?' },
+    ];
+    const stdout = execFileSync(process.execPath, ['--import', stub, join(vendor, 'server.mjs')], {
+      env: paid, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
+    });
+    const text = JSON.parse(stdout.trim().split('\n').at(-1)!).items.map((item: { value: string }) => item.value).join('');
+    // The outline gives way, and what the search found in the other recording stays.
+    expect(text).toMatch(/\n\[P1\] page record, \d+ characters\nPage P1 · Status [^]*\n\(record cut here\)\nFrom other recordings of this page that the search found\nSession dusk, step 0 showed: Payment failed because of frost/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+serverTest('goes on without a brief, and stops when too many queries have none', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lme-outage-'));
+  try {
+    const input = join(dir, 'sessions.jsonl');
+    const stub = join(dir, 'model.mjs');
+    const wind = session('wind', 'Observatory', 'Vane pitch');
+    writeFileSync(input, JSON.stringify(wind));
+    // The provider refuses every "refused" question but the tenth. Of three "away" questions it has no
+    // vectors for the first, no brief for the second and all for the third. Nothing waits between two calls.
+    writeFileSync(stub, String.raw`
+      Math.random = () => 0;
+      const usage = { prompt_tokens: 20, completion_tokens: 5 };
+      globalThis.fetch = async (url, options) => {
+        const [, kind, number] = options.body.match(/(refused|away) (\d+)/) ?? [];
+        const embedding = url.endsWith('/embeddings');
+        if (kind === 'refused' && !embedding && number !== '10') return Response.json({ error: { code: 'invalid_prompt' } }, { status: 400 });
+        if (kind === 'away' && number % 3 === (embedding ? 1 : 2)) return new Response(null, { status: 429, headers: { 'retry-after': '0' } });
+        return Response.json(embedding
+          ? { usage, data: JSON.parse(options.body).input.map((_, index) => ({ index, embedding: Array(256).fill(1) })) }
+          : { usage, choices: [{ finish_reason: 'stop', message: { content: 'Conclusion: Vane pitch' } }] });
+      };
+    `);
+    const paid = { ...env, LME_FAKE: '0', OPENAI_API_KEY: 'stub', LME_MAX_USD: '5', LME_TRACE_FILE: '' };
+    execFileSync(process.execPath, ['--import', stub, join(vendor, 'build-index.mjs'), '--input', input,
+      '--index', dir, '--notes-model', 'none', '--max-usd', '1'], { env: paid });
+    const ask = (kind: string) => {
+      const commands = [
+        { op: 'open', view: 'v', config: { index: dir, setting: 'balanced', notesModel: 'none' } },
+        { op: 'insert', view: 'v', trajectory: wind },
+        ...Array.from({ length: 30 }, (_, i) => ({ op: 'query', view: 'v', question: 'Which field is meant by ' + kind + ' ' + (i + 1) + '?' })),
+      ];
+      const { status, stdout } = spawnSync(process.execPath, ['--import', stub, join(vendor, 'server.mjs')], {
+        env: paid, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
+      });
+      expect(status).toBe(1);
+      const replies = stdout.trim().split('\n').map(line => JSON.parse(line));
+      const answered: string[] = replies.filter(({ items }) => items).map(({ items }) => items.map((item: { value: string }) => item.value).join(''));
+      for (const text of answered) expect(text).toContain('textbox "Vane pitch"');
+      return { briefs: answered.map(text => text.includes('Evidence brief')), error: replies.at(-1).error };
+    };
+    // Nine refusals, a brief, and nine more. A refusal is no outage, so only the tenth in a row ends it.
+    const refused = ask('refused');
+    expect(refused.briefs).toEqual(Array.from({ length: 19 }, (_, i) => i === 9));
+    expect(refused.error).toBe('Ten queries in a row had no vectors or no brief');
+    // Two of three are lost to the outage, so the twelfth is question 17. Without vectors there is a brief.
+    const away = ask('away');
+    expect(away.briefs).toEqual(Array.from({ length: 16 }, (_, i) => i % 3 !== 1));
+    expect(away.error).toBe('Twelve queries lost their vectors or their brief to outages');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 serverTest('lets the writer of a brief open pages and search, then puts what it cites first', () => {
   const dir = mkdtempSync(join(tmpdir(), 'lme-brief-'));
   try {
@@ -794,6 +903,10 @@ serverTest('lets three readers conclude alone, and weighs their briefs only when
         'C. The third [P1]', '\\boxed{\\text{B. Cannot\\ be\\ seen}} [P2]', 'The records do not say.', 'B. The second one [P2]',
         // One reading is refused, and so is the weighing reply.
         'refused', 'The records do not say.', 'C. The third [P1]', 'refused',
+        // Two of three name the same two choices, in another order.
+        'A. Blue and D. Red [P1]', 'A, C [P2]', 'C and A [P1]',
+        // What the site does not support is an answer. What the records do not support is none.
+        'Attachments are not supported. [P1]', 'The claim is not supported by any of the records.', 'Attachments are not supported [P2]',
       ];
       const waiting = [];
       globalThis.fetch = async (url, options) => {
@@ -816,11 +929,13 @@ serverTest('lets three readers conclude alone, and weighs their briefs only when
     execFileSync(process.execPath, ['--import', stub, join(vendor, 'build-index.mjs'), '--input', input,
       '--index', dir, '--notes-model', 'none', '--max-usd', '1'], { env: paid });
     const commands = [
-      { op: 'open', view: 'v', config: { index: dir, setting: 'accurate', notesModel: 'none' } },
+      { op: 'open', view: 'v', config: { index: dir, setting: 'accurate', briefReadings: 3, notesModel: 'none' } },
       ...rows.map(trajectory => ({ op: 'insert', view: 'v', trajectory })),
       { op: 'query', view: 'v', question: 'Which field does the harbour page have?' },
       { op: 'query', view: 'v', question: 'Which of these is right?' },
       { op: 'query', view: 'v', question: 'And which of those?' },
+      { op: 'query', view: 'v', question: 'Which two are right?' },
+      { op: 'query', view: 'v', question: 'Can a file be attached?' },
       { op: 'close', view: 'v' },
     ];
     const stdout = execFileSync(process.execPath, ['--import', stub, join(vendor, 'server.mjs')], {
@@ -830,11 +945,13 @@ serverTest('lets three readers conclude alone, and weighs their briefs only when
       .map(({ items }) => items.map((item: { value: string }) => item.value).join(''));
     const sent = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line).messages[1].content[0].text as string);
     // Three readings settle the first question, and the others need one more reply.
-    expect(sent).toHaveLength(11);
+    expect(sent).toHaveLength(17);
     expect(replies[0]).toContain('Conclusion: Tide offset');
     expect(replies[1]).toContain('Conclusion: B. The second one');
     // With a reading and the last reply refused, the one brief that concludes is left.
     expect(replies[2]).toContain('Conclusion: C. The third');
+    expect(replies[3]).toContain('Conclusion: A, C');
+    expect(replies[4]).toContain('Conclusion: Attachments are not supported');
     // The same records, each time in another order.
     const records = (text: string) => text.match(/^\[[^\]]+\] (?=page|site|kind|steps|change|layout|notes)/gm)!;
     expect(new Set(sent.slice(0, 3)).size).toBe(3);
@@ -926,6 +1043,9 @@ class Status(Exception):
 class Limited(Status):
     pass
 
+class Slow(ConnectionError):
+    pass
+
 def client(create):
     return Box(chat=Box(completions=Box(create=create)))
 
@@ -954,9 +1074,29 @@ sys.modules["evaluation"] = Box(harness=harness, run_eval=launcher, qa_eval_metr
 sys.modules["data.public_data"] = Box(load_haystack=None, load_questions=None, resolve_question_image=None, write_json=None)
 sys.modules["memory_modules.memory"] = Box(register_memory=lambda cls: None, require=require)
 sys.modules["agentos_memory"] = Box(AgentOSMemory=Box(memory_type="agentos"))
-sys.modules["openai"] = Box(APIConnectionError=ConnectionError, APIStatusError=Status,
+sys.modules["openai"] = Box(APIConnectionError=ConnectionError, APIStatusError=Status, APITimeoutError=Slow,
                             OpenAIError=Exception, RateLimitError=Limited)
 import run
+
+# How long a call is made again: an outage for a quarter of an hour, a slow or unreadable reply five times.
+def waits(error, each=0):
+    retries, total = run.Retries(), 0
+    with patch.object(run, "monotonic", lambda: 1 + total):
+        while True:
+            try:
+                total += retries.wait(error) + each
+            except Exception as last:
+                assert last is error
+                return sum(retries.counts.values()), total
+assert waits(Status(503)) == (20, 843) and waits(ConnectionError()) == (20, 843)
+# A limit that says "in a second" is waited for as long.
+hasty = Limited(429)
+hasty.response = Box(headers={"retry-after": "1"})
+assert waits(hasty)[0] == 20 and waits(hasty)[1] >= 843
+# An outage whose every call takes ten minutes to fail may not fill the hours of a run.
+assert waits(Status(503), each=599)[0] == 5
+assert waits(Slow()) == (5, 15) and waits(run.EmptyReaderReply()) == (5, 15)
+assert waits(Status(404)) == (1, 0) and waits(Limited(429))[0] == 20
 
 for brief, answer in [("Two rows [P1].\n**Conclusion:** Four", "Four"), ("[P1]\nConclusion: \\boxed{Four}", "Four"),
                       ("\\boxed{Four}", "Four"), ("The records do not say.", "")]:
@@ -1006,7 +1146,10 @@ async def read(**req):
 judgements = []
 def judge(**req):
     assert req["timeout"] == 600
-    return judgements.pop(0) if judgements else reply(count=0)
+    result = judgements.pop(0) if judgements else reply(count=0)
+    if isinstance(result, Exception):
+        raise result
+    return result
 
 async def exercise():
     reader = harness.create_async_client(None, None, None)
@@ -1045,9 +1188,15 @@ async def exercise():
             assert False
         except run.UnreadableJudgement as error:
             assert "CANARY" not in str(error) and error.__suppress_context__
+    # Both wait through an outage of more calls than any other failure is allowed.
+    with patch.object(asyncio, "sleep"), patch.object(run, "sleep"):
+        responses.extend([Status(409)] * 15 + [reply("  "), Status(409), reply()])
+        assert (await ask())[0] == "ok" and not responses
+        judgements.extend([Status(503)] * 15 + [Slow(), Status(503), reply('{"label": 1}')])
+        assert harness.score_prediction({}, {})[0] is True and not judgements
     # Every reply of the reader that was paid for is on disk before the run ends.
     kept = [json.loads(line) for line in (path.parent / "reader_replies.jsonl").read_text().splitlines()]
-    assert [row["text"] for row in kept] == ["ok"] and kept[0]["usage"]["completion_tokens"] == 2
+    assert [row["text"] for row in kept] == ["ok", "ok"] and kept[0]["usage"]["completion_tokens"] == 2
 
     # Seven large requests fit together. Let one settle before the eighth polls again.
     waiting, resume = asyncio.Event(), asyncio.Event()
@@ -1105,7 +1254,7 @@ with tempfile.TemporaryDirectory() as root:
                 assert reason in str(error), error
     # Only a complete final run is marked as one.
     os.makedirs(root + "/done")
-    Path(root, "done/per_question.jsonl").write_text('{"question_id": "a", "score_bool": true}\n{"question_id": "b", "score_bool": false}\n')
+    Path(root, "done/per_question.jsonl").write_text('{"question_id": "a", "score_bool": true, "memory_context": [{"value": "Evidence brief, written by a model"}]}\n{"question_id": "b", "score_bool": false}\n')
     done = Box(method="agentos_fast", tier="small", domain="web", data_root=Path(root), output_dir=Path(root, "done"))
     with patch.object(run.subprocess, "check_output", lambda command: '["a"]'), patch.object(run, "write_json", lambda path, payload: saved.update({path.name: payload})):
         run.report_final(done, ["b", "a"], {"index": "/secret/place", "candidates": 40})
@@ -1116,7 +1265,7 @@ with tempfile.TemporaryDirectory() as root:
             assert "every question" in str(error)
     marker = saved["final_run.json"]
     assert marker["accuracy"] == {"development": {"questions": 1, "right": 1.0}, "held_out": {"questions": 1, "right": 0.0}}
-    assert marker["questions"] == 2 and marker["settings"] == {"candidates": 40}
+    assert marker["questions"] == 2 and marker["settings"] == {"candidates": 40} and marker["without_brief"] == 1
     args = Box(sample=1, max_usd=1, preflight=False, final=False, method="agentos_fast", data_root=root, tier="small",
                domain="web", output_dir=Path(root), prompt_build_max_workers=1)
     run.answer(args, ["q"], {"maxTokens": 100}, {"q": []})

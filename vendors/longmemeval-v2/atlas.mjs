@@ -7,8 +7,8 @@ import { controlOf, identity, stateIn, unnumbered } from './outline.mjs';
 import { clip, shorter } from './slices.mjs';
 
 const mostListed = 240;
-// The number of a record, as a word of a title: inc0010123, 000000148.
-const numbered = /\d{5}|^[a-z]{2,}\d{3}/;
+// The number of a record, as a word of a title: inc0010123, 000000148. A member can be called skipper136.
+const numbered = /\d{5}|^[a-z]{2,4}\d{4,}$/;
 // What stands between the parts of a title.
 const between = / [|/·-] /;
 // A word without its plural, so that "the berth page" finds Berths.
@@ -73,7 +73,12 @@ function inCommon(lines) {
   const different = [...new Set(lines)];
   if (different.length === 1) return different[0];
   const names = new Set(different.map(controlOf));
-  return (names.size === 1 ? [...names][0] : unnumbered(different[0])) + (new Set(different.map(stateIn)).size > 1 ? ' (not in the same state on all)' : '');
+  const [state, ...others] = new Set(different.map(stateIn));
+  const name = names.size === 1 ? [...names][0] : unnumbered(different[0]);
+  const note = others.length ? ' (not in the same state on all)' : state ? ' (' + state + ' on all)' : '';
+  // A long list of options is cut at its end, so the state stands before it.
+  const options = name.search(/ has \d+ options?: /);
+  return options < 0 ? name + note : name.slice(0, options) + note + name.slice(options);
 }
 
 // A long page in fewer lines. The buttons under each of fifty posts are written three times, and what
@@ -285,9 +290,12 @@ export class Atlas {
     return count;
   }
 
-  // A title without the number of its record. A short number stays, as in the name of a model.
+  // A title without the number of its record. A short number stays, as in the name of a model. Nothing
+  // else tells two pages apart when their titles are numbers, so then those stay too.
   nameOf(part) {
-    return [...this.words(part)].filter(word => !numbered.test(word)).join(' ');
+    const words = [...this.words(part)];
+    const named = words.filter(word => !numbered.test(word));
+    return (named.length ? named : words).join(' ');
   }
 
   // For each page a question names, the recorded pages that fit the name best.
@@ -460,7 +468,7 @@ export class Atlas {
     });
     const short = shorten(own, limit);
     const shown = new Set(short.keys);
-    for (const key of page.lines.keys()) if (this.inFrame(page, key)) shown.add(key);
+    for (const [key, { after }] of page.lines) if (!after && this.inFrame(page, key)) shown.add(key);
     // One address can show two states: an empty form and a saved record, an owner's view and a
     // visitor's. Name what the other state has and lacks.
     let state = '';
@@ -502,9 +510,11 @@ export class Atlas {
     const extras = [];
     let unnamed = 0;
     let left = room * 3.2;
+    // A question names a menu or two. On a list, every filter shares a word with it.
+    let named = 3;
     for (const [when, { lines, asked }] of [...groups].sort((a, b) => b[1].asked - a[1].asked || b[1].sessions - a[1].sessions)) {
       const parts = [];
-      if (asked) left += room * 1.6;
+      if (asked && named-- > 0) left += room * 1.6;
       // In page order, so that "the fourth" and "below" can be read off.
       for (const { line } of lines) {
         const part = shorter(line, 70);
