@@ -99,6 +99,7 @@ jobs:
       RUN_DIR: /mnt/lme/results/agentos_${{ inputs.setting }}_${{ matrix.domain }}_${{ inputs.tier }}
       LME_SPEND_FILE: /mnt/lme/spend.json
       LME_ANSWER_PRICES: ${{ vars.LME_ANSWER_PRICES }}
+      LME_READER_ROUTING: ${{ vars.LME_READER_ROUTING }}
       TOTAL_USD: ${{ inputs.max_usd }}
       FINAL: ${{ inputs.final }}
       SCREENSHOTS: ${{ inputs.screenshots }}

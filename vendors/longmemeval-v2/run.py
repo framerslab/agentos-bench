@@ -1,18 +1,19 @@
 """Run with the pinned harness directory on PYTHONPATH."""
 import argparse
+import asyncio
 from decimal import Decimal, ROUND_CEILING
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-from time import perf_counter
+from time import perf_counter, sleep
 
 from data.public_data import load_haystack, load_questions, resolve_question_image, write_json
 from evaluation import harness, run_eval
 from evaluation import qa_eval_metrics as metrics
 from memory_modules.memory import register_memory, require
-from openai import OpenAIError
+from openai import APIConnectionError, InternalServerError, OpenAIError, RateLimitError
 
 from agentos_memory import AgentOSMemory
 
@@ -24,6 +25,8 @@ READER = "qwen/qwen3.5-9b"
 JUDGE = "gpt-5.2"
 READER_OUTPUT = 20000
 JUDGE_OUTPUT = 4096
+READERS_AT_ONCE = 8
+ATTEMPTS = 5
 UNITS = 1_000_000_000
 
 
@@ -31,6 +34,9 @@ class AnswerBudget:
     def __init__(self, limit):
         self.limit = limit
         self.path = Path(os.environ["LME_SPEND_FILE"])
+        # The query server writes the same file until the last query. This process owns it from
+        # the first reader call, so the total is read then and kept here.
+        self.total = None
         # Neither endpoint has an exact entry in the shared table. An approximate
         # model family price could understate the bill for a custom reader.
         raw = os.environ.get("LME_ANSWER_PRICES")
@@ -69,24 +75,42 @@ class AnswerBudget:
         temp.replace(self.path)
 
     def reserve(self, request):
+        """Set aside the most a call can cost. Several readers hold a reservation at the same time."""
         model = request["model"]
         inputs = len(json.dumps(request).encode("ascii")) + 128
         outputs = request.get("max_tokens") or request["max_completion_tokens"]
-        prior = self.used()
+        if self.total is None:
+            self.total = self.used()
         upper = self.cost(model, inputs, outputs)
-        require(prior + upper <= self.limit, f"Run allowance exhausted before {model}")
-        self.save(prior + upper)
+        require(self.total + upper <= self.limit, f"Run allowance exhausted before {model}")
+        self.total += upper
+        self.save(self.total)
 
         def settle(usage):
             prompt = usage.get("prompt_tokens")
             completion = usage.get("completion_tokens")
             require(type(prompt) is int and prompt > 0 and type(completion) is int and completion >= 0,
                     f"Missing usage for {model}")
-            actual = self.cost(model, prompt, completion)
-            self.save(prior + actual)
-            require(prior + actual <= self.limit, f"Reported usage exceeded allowance for {model}")
+            self.total += self.cost(model, prompt, completion) - upper
+            self.save(self.total)
+            require(self.total <= self.limit, f"Reported usage exceeded allowance for {model}")
 
-        return settle
+        def refused():
+            self.total -= upper
+            self.save(self.total)
+
+        return settle, refused
+
+
+def wait_before_retry(error, attempt, refused):
+    """Seconds to wait, or the error again after the last attempt."""
+    # A refused request was not billed. One that never answered may have been, so it stays reserved.
+    if isinstance(error, (RateLimitError, InternalServerError)):
+        refused()
+    if attempt == ATTEMPTS:
+        raise error
+    print(f"{type(error).__name__}, attempt {attempt} of {ATTEMPTS}", file=sys.stderr, flush=True)
+    return 2 ** attempt
 
 
 def trajectories(path, wanted):
@@ -152,7 +176,7 @@ def answer(args, ids, params, haystacks):
     wanted = {tid for key in ids for tid in haystacks[key]}
     register_memory(AgentOSMemory)
     run_eval.METHODS.update(METHODS)
-    # Each SDK attempt must have its own reservation. Do not allow implicit retries.
+    # Each attempt needs its own reservation, so the retries are made here and not inside the SDK.
     harness.OPENAI_MAX_RETRIES = metrics.OPENAI_MAX_RETRIES = 0
     run_eval.build_memory_config = lambda args, data_root: {
         "memory_type": AgentOSMemory.memory_type, "memory_params": params,
@@ -163,18 +187,36 @@ def answer(args, ids, params, haystacks):
     # and scores empty text, so convert that failure before it reaches the handler.
     client = harness.create_async_client
     read = harness.call_reader_model_async
-    harness.create_async_client = lambda base_url, api_key_env, api_key_file: client(
-        os.environ["READER_BASE_URL"], api_key_env, api_key_file
-    )
+    routing = json.loads(os.environ.get("LME_READER_ROUTING") or "null")
+
+    def reader_client(base_url, api_key_env, api_key_file):
+        connection = client(os.environ["READER_BASE_URL"], api_key_env, api_key_file)
+        if routing:
+            # A router picks a host for each call. This limits it to hosts that serve the fixed
+            # reader at the precision it was released in. The messages and sampling stay official.
+            create = connection.chat.completions.create
+
+            async def routed_create(**request):
+                extra = {**(request.pop("extra_body", None) or {}), "provider": routing}
+                return await create(**request, extra_body=extra)
+
+            connection.chat.completions.create = routed_create
+        return connection
+
+    harness.create_async_client = reader_client
 
     async def strict_reader(client, args, messages):
-        settle = budget.reserve(harness.build_reader_request(args, messages))
-        try:
-            text, usage = await read(client, args, messages)
-        except harness.BadRequestError:
-            raise RuntimeError("Reader rejected the request (HTTP 400)") from None
-        settle(usage)
-        return text, usage
+        for attempt in range(1, ATTEMPTS + 1):
+            settle, refused = budget.reserve(harness.build_reader_request(args, messages))
+            try:
+                text, usage = await read(client, args, messages)
+            except harness.BadRequestError:
+                raise RuntimeError("Reader rejected the request (HTTP 400)") from None
+            except (APIConnectionError, RateLimitError, InternalServerError) as error:
+                await asyncio.sleep(wait_before_retry(error, attempt, refused))
+                continue
+            settle(usage)
+            return text, usage
 
     # The scorer discards usage after parsing the message. Account for it at
     # the client's create boundary so the official judge prompt stays intact.
@@ -185,10 +227,15 @@ def answer(args, ids, params, haystacks):
         create = client.chat.completions.create
 
         def metered_create(**request):
-            settle = budget.reserve(request)
-            response = create(**request)
-            settle(harness.extract_usage_dict(response))
-            return response
+            for attempt in range(1, ATTEMPTS + 1):
+                settle, refused = budget.reserve(request)
+                try:
+                    response = create(**request)
+                except (APIConnectionError, RateLimitError, InternalServerError) as error:
+                    sleep(wait_before_retry(error, attempt, refused))
+                    continue
+                settle(harness.extract_usage_dict(response))
+                return response
 
         client.chat.completions.create = metered_create
         return client
@@ -202,7 +249,7 @@ def answer(args, ids, params, haystacks):
         "--reader-base-url", "READER_BASE_URL", "--evaluator-model", JUDGE,
         "--max-completion-tokens", str(READER_OUTPUT),
         "--evaluator-max-completion-tokens", str(JUDGE_OUTPUT),
-        "--reader-max-concurrent-requests", "1",
+        "--reader-max-concurrent-requests", str(READERS_AT_ONCE),
         "--memory-context-max-tokens", str(params["maxTokens"]),
         "--prompt-build-max-workers", str(args.prompt_build_max_workers),
         "--question-ids", *ids,
