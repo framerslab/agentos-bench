@@ -28,12 +28,15 @@ export function completion(result, { note = false } = {}) {
   return value.trim();
 }
 
-function cost(model, input, output, batch) {
+// What a token costs beside the standard rate: https://developers.openai.com/api/docs/pricing
+const rates = { batch: 0.5, standard: 1, fast: 2 };
+
+function cost(model, input, output, rate) {
   const price = resolvePrice(model);
   requireValue(price?.promptPer1k > 0 && price.completionPer1k >= 0,
     'No price in vendors/_shared/harness.mjs for ' + model);
   // Round reservations and charges up to whole billionths of a dollar.
-  return Math.ceil((input * price.promptPer1k + output * price.completionPer1k) * (batch ? 500000 : 1000000));
+  return Math.ceil((input * price.promptPer1k + output * price.completionPer1k) * 1000000 * rates[rate]);
 }
 
 // A job collected after a restart was already reserved by its submitting run.
@@ -42,14 +45,14 @@ export class Usage {
   input = 0;
   output = 0;
 
-  record(body, usage, batch) {
+  record(body, usage, rate) {
     const input = usage?.prompt_tokens;
     const output = body.input ? 0 : usage?.completion_tokens;
-    requireValue(Number.isSafeInteger(input) && input > 0 && Number.isSafeInteger(output) && output >= 0,
+    requireValue(Number.isSafeInteger(input) && input > 0 && Number.isSafeInteger(output) && output >= (body.input ? 0 : 1),
       'Missing model usage for ' + body.model);
     this.input += input;
     this.output += output;
-    this.spent += cost(body.model, input, output, batch);
+    this.spent += cost(body.model, input, output, rate);
   }
 
   report() {
@@ -81,17 +84,19 @@ export class Budget extends Usage {
   }
 
   reserve(body, batch = false) {
+    const rate = batch ? 'batch' : body.service_tier ?? 'standard';
     requireValue(!this.stopped, 'Stopped after another worker failed');
     requireValue(this.limit > 0, 'A paid request requires --max-usd above zero');
     // Count serialized bytes, including any image data, plus framing and maximum output.
     const upper = cost(body.model, Buffer.byteLength(JSON.stringify(body)) + 128,
-      body.max_completion_tokens ?? 0, batch);
+      body.max_completion_tokens ?? 0, rate);
     requireValue(this.prior + this.spent + this.reserved + upper <= this.limit,
       'Run budget exhausted before ' + body.model + '. Resume with the cached index.');
     this.reserved += upper;
     this.persist();
-    const settle = usage => {
-      this.record(body, usage, batch);
+    // The provider can answer a fast request at the standard speed, and then charges that.
+    const settle = (usage, tier) => {
+      this.record(body, usage, rate === 'fast' && tier === 'default' ? 'standard' : rate);
       this.reserved -= upper;
       this.persist();
       requireValue(this.prior + this.spent + this.reserved <= this.limit, 'Reported usage exceeded run allowance');
@@ -132,25 +137,34 @@ export async function request(path, body, budget, { raw = false, retry = true, s
   if (query) signal = signal ? AbortSignal.any([signal, query]) : query;
   const { attempts = 10, waitSeconds = 65 } = budget?.rateLimits ?? {};
   let ceiling = retry ? 10 : 1;
+  // Now and then a call stalls for a minute, while the next one is answered at once. So a query gives
+  // up early and waits longer each time. In 450 development queries with one reading, the slowest
+  // took 7.7 seconds as a whole.
+  const patience = query ? (path === 'embeddings' ? [4_000, 10_000] : [10_000, 20_000]) : [];
   for (let attempt = 1; attempt <= ceiling; attempt++) {
     signal?.throwIfAborted();
     const settle = budget?.reserve(body);
+    const limit = patience[attempt - 1] ?? (query ? 45_000 : 120_000);
+    let stalled = false;
     let response;
+    let data;
     try {
       response = await fetch('https://api.openai.com/v1/' + path, {
         method: body ? 'POST' : 'GET',
         headers: { Authorization: 'Bearer ' + key, ...(form ? {} : { 'Content-Type': 'application/json' }) },
         body: form ? body : JSON.stringify(body),
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(limit)]) : AbortSignal.timeout(limit),
       });
+      // A connection can also end halfway through the reply.
+      if (response.ok) data = raw ? await response.text() : await response.json();
     } catch (error) {
       signal?.throwIfAborted();
-      if (attempt >= Math.min(5, ceiling)) throw new Error(path + ' failed: ' + error.message);
+      if (attempt >= Math.min(5, ceiling)) throw Object.assign(new Error(path + ' failed: ' + (error.name === 'SyntaxError' ? 'the reply was no JSON' : error.cause?.code ?? error.name)), { outage: true });
+      response = undefined;
+      stalled = error.name === 'TimeoutError';
     }
     if (response?.ok) {
-      if (raw) return response.text();
-      const data = await response.json();
-      settle?.(data.usage);
+      if (!raw) settle?.(data.usage, data.service_tier);
       return data;
     }
     const status = response?.status;
@@ -159,14 +173,16 @@ export async function request(path, body, budget, { raw = false, retry = true, s
     if (limited) ceiling = Math.min(ceiling, attempts);
     if (response && (attempt >= (limited ? ceiling : Math.min(5, ceiling)) ||
         (status < 500 && !limited && status !== 408))) {
-      throw new Error(path + ' failed with HTTP ' + response.status + ' (request ' +
-        response.headers.get('x-request-id') + ')');
+      // The provider's own message can quote the request, so only its code and parameter are printed.
+      const { code, type, param } = (await response.json().catch(() => ({}))).error ?? {};
+      throw Object.assign(new Error(path + ' failed with HTTP ' + status + ' ' + [code ?? type, param].filter(Boolean).join(' ') +
+        ' (request ' + response.headers.get('x-request-id') + ')'), { status, param, outage: status >= 500 || limited || status === 408 });
     }
     console.error('Retrying', path, status ?? 'transport error', attempt);
     const backoff = 2 ** (attempt - 1);
     const wait = limited ? Math.min(waitSeconds, (resetSeconds(response.headers) ?? backoff) + Math.random())
       : backoff;
-    await sleep(1000 * wait, undefined, { signal });
+    if (!stalled) await sleep(1000 * wait, undefined, { signal });
   }
   throw new Error(path + ' exceeded the request attempt limit');
 }

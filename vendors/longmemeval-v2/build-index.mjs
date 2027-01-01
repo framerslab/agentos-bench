@@ -103,7 +103,7 @@ async function collect({ id, keys, model }, reservations) {
           'Failed, duplicate or unknown row');
         received.add(key);
         if (reservations) reservations.get(key)(response.body.usage);
-        else previous.record({ model }, response.body.usage, true);
+        else previous.record({ model }, response.body.usage, 'batch');
         text = completion(response.body, { note: true });
       } catch (error) {
         invalid++;
@@ -162,7 +162,7 @@ async function batchNotes() {
 }
 
 async function build({ key, path, trajectory }) {
-  const { docs, pages, journal } = sliceSession(trajectory);
+  const { docs, goal, pages, journal } = sliceSession(trajectory);
   const note = file(key, '.note');
   if (model !== 'none') {
     if (!existsSync(note)) {
@@ -205,7 +205,7 @@ async function build({ key, path, trajectory }) {
     requireValue(norm > 0 && Number.isFinite(norm), 'Invalid vector for ' + key);
     doc.vector = Buffer.from(doc.vector.map(x => x / norm).buffer).toString('base64');
   }
-  await save(path, gzipSync(JSON.stringify({ key, id: trajectory.id, docs, pages })));
+  await save(path, gzipSync(JSON.stringify({ key, id: trajectory.id, goal, docs, pages })));
   if (model !== 'none') await unlink(note);
   console.log('Indexed', trajectory.id, docs.length, 'slices');
   budget.report();

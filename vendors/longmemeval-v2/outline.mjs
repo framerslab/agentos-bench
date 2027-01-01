@@ -14,6 +14,25 @@ function clean(text) {
     .replace(privateUse, '').replace(/\s+/g, ' ').trim();
 }
 
+// Some systems write the state of a field into its name: "Mandatory - must be populated before Submit
+// Caller". The name is the label alone, and the state is written like any other.
+const spoken = [
+  [/^Mandatory - (?:must be populated before Submit|preloaded with saved data)\s*/, 'required'],
+  [/^Read only - cannot be modified\s*/, 'readonly'],
+  [/^Field value has changed since last update\s*/, 'changed'],
+  [/^Link opens in new window\s+(?=\S)/],
+  [/(?<=\S)\s*This field is required\.?$/, 'required'],
+];
+
+function labelOf(name, role, has) {
+  for (const [phrase, state] of spoken) {
+    if (!phrase.test(name)) continue;
+    name = name.replace(phrase, '');
+    if (state && field.test(role)) has[state] = true;
+  }
+  return name;
+}
+
 const element = /^(\s*)(?:\[([\w.-]+)\]\s*)?([A-Za-z][\w-]*)(?:\s+(['"])((?:\\.|(?!\4)[^\\\r\n])*)\4)?(.*)$/;
 const attribute = /([A-Za-z]\w*)=(?:(['"])((?:\\.|(?!\2)[^\\\r\n])*)\2|(\w+))|(?<=,\s*)([A-Za-z]\w*)(?=,|$)/g;
 
@@ -33,7 +52,9 @@ function parse(tree) {
     for (const [, key, , quoted, bare, flag] of rest.matchAll(attribute)) {
       has[flag ?? key] = flag ? true : quoted === undefined ? bare : clean(quoted);
     }
-    const node = { id, role, name: clean(name), has, children: [], depth: indent.length };
+    // An icon before a field's name can be the only sign that the field is special.
+    const icon = /^\s*(?:\\u[ef][0-9a-f]{3}|[\uE000-\uF8FF])/i.test(name);
+    const node = { id, role, name: labelOf(clean(name), role, has), icon, has, children: [], depth: indent.length };
     while (path.at(-1).depth >= node.depth) path.pop();
     path.at(-1).children.push(node);
     path.push(node);
@@ -50,6 +71,7 @@ const areaNames = { banner: 'page header', contentinfo: 'page footer', complemen
 
 const mostOptions = 80;
 const labelMark = '\u0000';
+const heldMark = '\u0001';
 const key = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 const spaced = text => ' ' + text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ';
 const selected = node => String(node.has.selected).toLowerCase() === 'true';
@@ -77,18 +99,54 @@ function textsOf(node) {
   return texts;
 }
 
-function states({ role, name, has }, showValue = true) {
+const field = /^(?:textbox|searchbox|textarea|combobox|listbox|spinbutton|checkbox|radio|switch)$/i;
+
+function states({ role, name, icon, has }, showValue = true) {
   const notes = [];
   if (showValue && has.value !== undefined && (chooser.test(role) || (has.value && has.value !== name))) {
     notes.push('= ' + (has.value || '(blank)'));
+  } else if (showValue && !has.value && /^(?:textbox|searchbox|textarea|spinbutton)$/i.test(role)) {
+    notes.push('empty');
   }
-  for (const flag of ['checked', 'pressed', 'selected', 'expanded', 'required', 'disabled', 'readonly', 'invalid']) {
+  for (const flag of ['checked', 'pressed', 'selected', 'expanded', 'required', 'disabled', 'readonly', 'invalid', 'changed']) {
     const value = String(has[flag] ?? '').toLowerCase();
-    if (value === 'true' || value === 'mixed') notes.push(flag === 'expanded' ? 'open' : value === 'mixed' ? flag + ' in part' : flag);
+    if (value === 'true' || value === 'mixed') notes.push(flag === 'expanded' ? 'open' : flag === 'readonly' ? 'read only' : value === 'mixed' ? flag + ' in part' : flag);
     else if (value === 'false' && ['checkbox', 'radio', 'switch'].includes(role) && flag === 'checked') notes.push('not checked');
   }
+  if (icon && field.test(role)) notes.push('marked with an icon');
   if (has.hasPopup && !chooser.test(role) && String(has.expanded).toLowerCase() !== 'true') notes.push('has a menu');
   return notes.length ? ' (' + notes.join(', ') + ')' : '';
+}
+
+const note = '(?:checked|not checked|pressed|selected|open|required|disabled|read only|invalid|changed|marked with an icon|has a menu|\\w+ in part)';
+const ending = '(?= shows "| has \\d+ options?: |$)';
+const valued = new RegExp(' \\((?:= .*?|empty)((?:, ' + note + ')*)\\)' + ending);
+const noted = new RegExp(' \\(' + note + '(?:, ' + note + ')*\\)' + ending);
+const offers = / has \d+ options?: .*$/;
+
+// A control apart from its value. What else is said of it, such as required, stays.
+export const withoutValue = line => line.replace(valued, (_, notes) => notes ? ' (' + notes.slice(2) + ')' : '');
+
+// The control itself, whatever its state and whichever option is chosen.
+export const controlOf = line => withoutValue(line).replace(noted, '').replace(offers, options => options.replace(/[[\]]/g, ''));
+
+// Two recordings of one control. INC0010123 and 000000148 name records, and any number in a link
+// counts something. Otherwise a number is part of the name: "1000 mm" and "2000 mm" are two choices.
+export const record = /\b(?:[A-Z]{2,}[\w-]*\d{3,}|[\w-]*\d{5,})[\w-]*/g;
+export const unnumbered = line => controlOf(line).replace(record, '#').replace(line.startsWith('link ') ? /\d+/g : /$^/, '#');
+export const identity = line => unnumbered(line).toLowerCase();
+
+// Whether a control could be used, and had to be.
+export function stateIn(line) {
+  // An option can be disabled in a list that is not.
+  const own = line.replace(offers, '');
+  return ['required', 'read only', 'disabled'].filter(state => new RegExp('[(,] ?' + state + '[,)]').test(own)).join(' and ');
+}
+
+// What a control was set to.
+export function stateOf(line) {
+  const chosen = line.match(offers)?.[0].match(/\[[^\]]*\]/g) ?? [];
+  return [(line.match(valued) ?? line.match(noted))?.[0].trim(), ...chosen].filter(Boolean).join(' ') || '(nothing set)';
 }
 
 function quote(name) {
@@ -198,10 +256,15 @@ function render(node, lines) {
       });
       // A row can have a name of its own that none of its cells repeats.
       const named = child.name && !spaced(words.join(' ')).includes(spaced(child.name)) ? child.name + ' | ' : '';
-      if (hasControls(child) && words.join(' | ').length > 500) {
+      const filled = words.filter(text => text !== '-').length;
+      const controls = [...walk(child)].filter(inner => control.test(inner.role));
+      // A table can be there for its looks, with a whole form in one cell. That is no row of data.
+      if (controls.length && (words.join(' | ').length > 500 || (filled === 1 && controls.length > 1))) {
         render(child, lines);
-      } else if (words.some(text => text !== '-')) {
+      } else if (filled) {
         lines.push((cells.length && cells.every(({ role }) => role === 'columnheader') ? 'table columns: ' : 'row: ') + named + words.join(' | '));
+        // What a row offers counts as part of the page, like any other control.
+        for (const inner of controls) if (field.test(inner.role) || /^(?:button|tab|menuitem\w*)$/i.test(inner.role)) lines.push(heldMark + describe(inner));
       }
     } else if (control.test(child.role)) {
       lines.push(describe(child));
@@ -237,8 +300,14 @@ function tidy(lines) {
     if (line.startsWith(labelMark)) {
       const words = line.slice(1).toLowerCase().match(/[\p{L}\p{N}]+/gu);
       const near = [1, 2, 3, 4, -1].map(step => lines[i + step]).filter(other => /^[a-z]+ "/.test(other ?? ''));
-      if (!/^\p{N}+$/u.test(line.slice(1)) && near.some(other => words.every(word => spaced(other).includes(' ' + word + ' ')))) continue;
-      kept.push(line.slice(1));
+      if (!/^\p{N}+$/u.test(line.slice(1)) && near.some(other => words?.every(word => spaced(other).includes(' ' + word + ' ')) &&
+          // An asterisk marks a required field. Drop the caption only when the field says so itself.
+          (!line.includes('*') || /\*|required/.test(other)))) continue;
+      const text = line.slice(1);
+      // A caption with words of its own belongs to the field it stands before.
+      const named = next?.match(/^(\w+) (?:"[^"]*"|\(no name\))/);
+      if (named && field.test(named[1])) lines[i + 1] = named[0] + ' labelled ' + quote(text) + next.slice(named[0].length);
+      else kept.push(text);
     } else {
       const nameOf = other => other?.match(/^[a-z]+ "([^"]*)"/)?.[1] ?? '';
       const text = !nameOf(line) && !/^(?:## |row: |table columns: |[a-z]+ \(no name\))/.test(line);
@@ -253,7 +322,8 @@ function tidy(lines) {
   return kept;
 }
 
-// The page as lines, its title, the name of everything on it, and what each element id stands for.
+// The page as lines, the controls inside its table rows, its title, the name of everything on it,
+// and what each element id stands for.
 export function outline(tree) {
   const root = parse(tree);
   const names = new Set();
@@ -266,7 +336,8 @@ export function outline(tree) {
   }
   const lines = [];
   render(root, lines);
-  return { title, lines: tidy(lines), names, elements };
+  const inRow = line => line.startsWith(heldMark);
+  return { title, lines: tidy(lines.filter(line => !inRow(line))), held: lines.filter(inRow).map(line => line.slice(1)), names, elements };
 }
 
 // An action names its element by an id that means nothing later: click('b78') becomes

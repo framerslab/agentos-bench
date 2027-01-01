@@ -1,1 +1,1 @@
-{"setting": "accurate", "maxTokens": 24000, "candidates": 80, "reranked": 24, "rounds": 3, "model": "gpt-6-luna", "brief": {"model": "gpt-6.2-sol", "effort": "low", "tokens": 70000, "limit": 3000}}
+{"setting": "accurate", "maxTokens": 9000, "candidates": 40, "brief": {"model": "gpt-6-luna", "tier": "fast", "effort": "low", "readings": 3, "rounds": 0, "tokens": 40000, "limit": 6000}}
