@@ -69,7 +69,7 @@ export function prepareSession(artifact) {
 }
 
 const INDEX_OMISSION_RE =
-  /\(\d+ more (?:rows|changed|appeared|disappeared)\)|\(\d+ (?:lines|repeats of these lines|more groups) left out here\)|; and \d+ more, left out here|\|\s*and \d+ more\b|not complete\)/;
+  /\(\d+ more (?:rows|changed|appeared|disappeared)\)|\(\d+ (?:lines|repeats of these lines|more groups) left out(?: here)?\)|(?:; and )?\d+ (?:more|controls), left out here|\|\s*and \d+ more\b|not complete\)/;
 
 export class View extends pageAtlas.PackedHybridView {
   constructor(options = {}) {

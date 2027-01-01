@@ -510,7 +510,7 @@ serverTest('merges every recording of a page into one record', () => {
     add('four', [{ step: 0, url: 'https://depot15.test/index.do', accessibility_tree: "RootWebArea 'Index | Depot'" +
       Array.from({ length: 430 }, (_, i) => "\n  link 'Berth " + word(i) + "'").join('') }]);
     assert.match(atlas.record(atlas.named('The index page?')[0][0]), /at least 30 more controls than are kept for a page, so this list is not complete\)$/);
-    assert.doesNotMatch(text, /left out here|not complete/);
+    assert.doesNotMatch(text, /left out|not complete/);
     // Each page of a list is looked up by itself, whatever stands around the names.
     const ids = question => atlas.named(question).map(pages => pages[0].id);
     assert.deepEqual(ids('Which of these pages (permit/berths) can sort?'), ['P1', 'P2']);
@@ -610,7 +610,7 @@ serverTest('compares sibling pages and the states of one page, and keeps the hea
     const posts = Array.from({ length: 400 }, (_, i) => ['link "A tale of ' + i + ' ships and their crews"', 'button "Cheer"']).flat();
     visit(one, 't', [{ address: 'board', name: 'Board', lines: [...posts, 'heading "Tools"', 'link "Rename board"'] }]);
     const [outlined] = one.record(one.find('P5')).split('\nAlso seen on ');
-    assert.match(outlined, /A tale of 0 ships[^]*lines left out here\)[^]*heading "Tools"\nlink "Rename board"\n\(397 repeats of these lines left out here\)/);
+    assert.match(outlined, /A tale of 0 ships[^]*lines left out here\)[^]*heading "Tools"\nlink "Rename board"\n\(397 repeats of these lines left out(?: here)?\)/);
     assert.equal(outlined.match(/button "Cheer"/g).length, 3);
 
     // A menu too long for the record is still named, with the number of its entries.
