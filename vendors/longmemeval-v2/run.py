@@ -6,6 +6,7 @@ from decimal import Decimal, ROUND_CEILING
 from email.utils import parsedate_to_datetime
 import json
 import os
+import re
 from pathlib import Path
 from random import random
 import subprocess
@@ -187,8 +188,13 @@ def search_check(args, ids, params, haystacks):
             items, max_tokens=params["maxTokens"], question_id=row["id"])
         text = "".join(item["value"] for item in kept)
         found = metrics.norm_phrase_set_match(text, row["answer"], **options)
+        # For reading a miss afterwards. These fields leave the runner only inside the sealed records.
+        normal = metrics.normalize_phrase(text, **{k: v for k, v in options.items() if k not in ("separators", "require_non_empty")})
+        missing = [phrase for phrase in set(metrics.split_phrases(row["answer"], **{k: v for k, v in options.items() if k != "require_non_empty"}))
+                   if re.search(r"\b%s\b" % re.escape(phrase), normal) is None]
         results.append({"id": row["id"], "all_phrases": found, "seconds": seconds,
-                        "items_returned": len(items), "items_kept": len(kept), "tokens_kept": tokens})
+                        "items_returned": len(items), "items_kept": len(kept), "tokens_kept": tokens,
+                        "question": row["question"], "answer": row["answer"], "missing": missing, "context": text})
     summary = {
         "count": len(results),
         "all_phrases_fraction": sum(r["all_phrases"] for r in results) / len(results),
@@ -314,7 +320,7 @@ def main():
     parser.add_argument("--index", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--notes-model", default="gpt-6-luna")
-    parser.add_argument("--override", default="{}", help="JSON with maxTokens, candidates or rounds for a tuning run")
+    parser.add_argument("--override", default="{}", help="JSON with maxTokens, candidates, reranked or rounds for a tuning run")
     parser.add_argument("--prompt-build-max-workers", type=int, default=1)
     parser.add_argument("--max-usd", type=Decimal, required=True)
     parser.add_argument("--preflight", action="store_true")
@@ -343,9 +349,9 @@ def main():
     setting = args.method.removeprefix("agentos_")
     params = json.loads((HERE / f"{setting}.json").read_text(encoding="utf-8"))
     override = json.loads(args.override or "{}")
-    require(isinstance(override, dict) and override.keys() <= {"maxTokens", "candidates", "rounds"}
+    require(isinstance(override, dict) and override.keys() <= {"maxTokens", "candidates", "rounds", "reranked"}
             and all(type(value) is int and value > 0 for value in override.values()),
-            "--override takes positive whole numbers for maxTokens, candidates and rounds")
+            "--override takes positive whole numbers for maxTokens, candidates, reranked and rounds")
     params.update(override, index=str(args.index.resolve()), notesModel=args.notes_model)
     if override:
         print(f"Tuning run with {json.dumps(override, sort_keys=True)}", flush=True)
