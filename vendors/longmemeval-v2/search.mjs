@@ -496,7 +496,7 @@ export function pack(docs, notes, limit) {
   return items;
 }
 
-// A record in fewer characters. It ends with a whole line and says that it was cut.
+// A record in fewer characters, cut at the end of a line when one is near. It says that it was cut.
 const within = (text, size) => text.length <= size ? text : text.slice(0, boundary(text, 0, size - cut.length)).trimEnd() + cut.trimEnd();
 
 // Every lookup, including the ones the brief's writer asks for, stays in this view.
@@ -525,11 +525,12 @@ export async function query(view, config, question, image, budget) {
       session: (id, from, to) => view.span(id, from, to, loaded),
     }, budget);
     spent('brief', since);
-    // A reply with no text leaves the reader the records alone.
+    // Without a brief the reader has the records alone. One question can be refused, and ten in a row cannot.
     if (text) notes = ['Evidence brief, written by a model that read the records found for this question:\n' + text];
+    else budget.outage = true;
     // The reader has less room than the writer had. Long records share it, so that none is cut away.
     const room = config.maxTokens - Math.ceil((text.length + reading.length) / 3.2);
-    const share = Math.max(500, Math.floor(0.9 * room / (cited.length || 1)));
+    const share = Math.max(100, Math.floor(0.9 * room / (cited.length || 1)));
     const size = Math.floor(share * 3.2);
     const fitted = cited.map(doc => {
       if (doc.text.length <= size) return doc;
@@ -553,8 +554,8 @@ export async function query(view, config, question, image, budget) {
   }
   const items = pack(docs, notes, config.maxTokens);
   spent('query', begun);
-  // A query that lost its vectors or its brief still has an answer. Ten in a row mean that the provider is down.
+  // A query without vectors or a brief still has an answer. Ten in a row mean that something is broken.
   outages = budget.outage ? outages + 1 : 0;
-  requireValue(outages < 10, 'The provider failed in ten queries in a row');
+  requireValue(outages < 10, 'Ten queries in a row had no vectors or no brief');
   return items;
 }

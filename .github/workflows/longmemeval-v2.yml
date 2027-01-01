@@ -40,7 +40,7 @@ on:
         type: number
         default: 0
       max_usd:
-        description: Total USD for all calls, half for each domain (0 only for a cached index)
+        description: Total USD for all calls, split when both domains run (0 only for a cached index)
         type: number
         required: true
       final:

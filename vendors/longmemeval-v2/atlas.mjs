@@ -390,7 +390,7 @@ export class Atlas {
   kindRecord({ id, folder, pages, controls }) {
     const count = new Map();
     for (const page of pages) for (const [key, { line, after }] of page.lines) {
-      if ((!after && this.inFrame(page, key)) || !(controls.get(page).has(key) || /^(?:button|tab|menuitem|link) "[^"]{2,28}"/.test(key) || entry.test(key))) continue;
+      if (this.inFrame(page, key) || !(controls.get(page).has(key) || /^(?:button|tab|menuitem|link) "[^"]{2,28}"/.test(key) || entry.test(key))) continue;
       if (!count.has(key)) count.set(key, { there: new Map(), later: new Map() });
       count.get(key)[after ? 'later' : 'there'].set(page, line);
     }

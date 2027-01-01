@@ -748,13 +748,13 @@ serverTest('goes on after an outage, and stops at ten queries in a row', () => {
     const stub = join(dir, 'model.mjs');
     const wind = session('wind', 'Observatory', 'Vane pitch');
     writeFileSync(input, JSON.stringify(wind));
-    // Of the numbered questions, the provider answers the tenth alone. Nothing waits between two calls.
+    // No brief for the first nine questions, no vectors after the tenth. Nothing waits between two calls.
     writeFileSync(stub, String.raw`
       Math.random = () => 0;
       const usage = { prompt_tokens: 20, completion_tokens: 5 };
       globalThis.fetch = async (url, options) => {
         const [, number] = options.body.match(/question (\d+)/) ?? [];
-        if (number && number !== '10') return new Response(null, { status: 429, headers: { 'retry-after': '0' } });
+        if (url.endsWith('/embeddings') ? number > 10 : number < 10) return new Response(null, { status: 429, headers: { 'retry-after': '0' } });
         return Response.json(url.endsWith('/embeddings')
           ? { usage, data: JSON.parse(options.body).input.map((_, index) => ({ index, embedding: Array(256).fill(1) })) }
           : { usage, choices: [{ finish_reason: 'stop', message: { content: 'Conclusion: Vane pitch' } }] });
@@ -772,12 +772,12 @@ serverTest('goes on after an outage, and stops at ten queries in a row', () => {
       env: paid, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
     });
     const replies = stdout.trim().split('\n').map(line => JSON.parse(line));
-    // Nine without the provider, the tenth with it, and nine more. Each of them has records.
+    // The tenth question has both, so the count starts again after it. Each of them has records.
     const answered = replies.filter(({ items }) => items).map(({ items }) => items.map((item: { value: string }) => item.value).join(''));
     expect(answered).toHaveLength(19);
     for (const text of answered) expect(text).toContain('textbox "Vane pitch"');
     expect(answered.map(text => text.includes('Evidence brief')).indexOf(true)).toBe(9);
-    expect(replies.at(-1)).toEqual({ ok: false, error: 'The provider failed in ten queries in a row' });
+    expect(replies.at(-1)).toEqual({ ok: false, error: 'Ten queries in a row had no vectors or no brief' });
     expect(status).toBe(1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1064,17 +1064,19 @@ sys.modules["openai"] = Box(APIConnectionError=ConnectionError, APIStatusError=S
                             OpenAIError=Exception, RateLimitError=Limited)
 import run
 
-# How long a call is tried again: an outage for a quarter of an hour, a slow or unreadable reply five times.
-def waits(error):
-    total, attempt = 0, 0
-    while True:
-        attempt += 1
-        try:
-            total += run.wait_before_retry(error, attempt)
-        except Exception as last:
-            assert last is error
-            return attempt, total
+# How long a call is made again: an outage for a quarter of an hour, a slow or unreadable reply five times.
+def waits(error, each=0):
+    retries, total = run.Retries(), 0
+    with patch.object(run, "monotonic", lambda: 1 + total):
+        while True:
+            try:
+                total += retries.wait(error) + each
+            except Exception as last:
+                assert last is error
+                return retries.attempt, total
 assert waits(Status(503)) == (20, 843) and waits(ConnectionError()) == (20, 843)
+# An outage whose every call takes ten minutes to fail may not fill the hours of a run.
+assert waits(Status(503), each=599)[0] == 5
 assert waits(Slow()) == (5, 15) and waits(run.EmptyReaderReply()) == (5, 15)
 assert waits(Status(404)) == (1, 0) and waits(Limited(429))[0] == 10
 
@@ -1126,7 +1128,10 @@ async def read(**req):
 judgements = []
 def judge(**req):
     assert req["timeout"] == 600
-    return judgements.pop(0) if judgements else reply(count=0)
+    result = judgements.pop(0) if judgements else reply(count=0)
+    if isinstance(result, Exception):
+        raise result
+    return result
 
 async def exercise():
     reader = harness.create_async_client(None, None, None)
@@ -1165,9 +1170,15 @@ async def exercise():
             assert False
         except run.UnreadableJudgement as error:
             assert "CANARY" not in str(error) and error.__suppress_context__
+    # Both wait through an outage of more calls than any other failure is allowed.
+    with patch.object(asyncio, "sleep"), patch.object(run, "sleep"):
+        responses.extend([Status(409)] * 15 + [reply()])
+        assert (await ask())[0] == "ok" and not responses
+        judgements.extend([Status(503)] * 15 + [reply('{"label": 1}')])
+        assert harness.score_prediction({}, {})[0] is True and not judgements
     # Every reply of the reader that was paid for is on disk before the run ends.
     kept = [json.loads(line) for line in (path.parent / "reader_replies.jsonl").read_text().splitlines()]
-    assert [row["text"] for row in kept] == ["ok"] and kept[0]["usage"]["completion_tokens"] == 2
+    assert [row["text"] for row in kept] == ["ok", "ok"] and kept[0]["usage"]["completion_tokens"] == 2
 
     # Seven large requests fit together. Let one settle before the eighth polls again.
     waiting, resume = asyncio.Event(), asyncio.Event()
@@ -1225,7 +1236,7 @@ with tempfile.TemporaryDirectory() as root:
                 assert reason in str(error), error
     # Only a complete final run is marked as one.
     os.makedirs(root + "/done")
-    Path(root, "done/per_question.jsonl").write_text('{"question_id": "a", "score_bool": true}\n{"question_id": "b", "score_bool": false}\n')
+    Path(root, "done/per_question.jsonl").write_text('{"question_id": "a", "score_bool": true, "memory_context": [{"value": "Evidence brief, written by a model"}]}\n{"question_id": "b", "score_bool": false}\n')
     done = Box(method="agentos_fast", tier="small", domain="web", data_root=Path(root), output_dir=Path(root, "done"))
     with patch.object(run.subprocess, "check_output", lambda command: '["a"]'), patch.object(run, "write_json", lambda path, payload: saved.update({path.name: payload})):
         run.report_final(done, ["b", "a"], {"index": "/secret/place", "candidates": 40})
@@ -1236,7 +1247,7 @@ with tempfile.TemporaryDirectory() as root:
             assert "every question" in str(error)
     marker = saved["final_run.json"]
     assert marker["accuracy"] == {"development": {"questions": 1, "right": 1.0}, "held_out": {"questions": 1, "right": 0.0}}
-    assert marker["questions"] == 2 and marker["settings"] == {"candidates": 40}
+    assert marker["questions"] == 2 and marker["settings"] == {"candidates": 40} and marker["without_brief"] == 1
     args = Box(sample=1, max_usd=1, preflight=False, final=False, method="agentos_fast", data_root=root, tier="small",
                domain="web", output_dir=Path(root), prompt_build_max_workers=1)
     run.answer(args, ["q"], {"maxTokens": 100}, {"q": []})
