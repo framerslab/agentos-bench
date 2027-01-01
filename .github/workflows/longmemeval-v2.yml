@@ -7,6 +7,9 @@ on:
     paths:
       - vendors/longmemeval-v2/**
       - vendors/agentos/package.json
+      - vendors/_shared/harness.mjs
+      - package.json
+      - pnpm-lock.yaml
       - tests/LongMemEvalV2.spec.ts
       - .github/workflows/longmemeval-v2.yml
   workflow_dispatch:
@@ -282,6 +285,7 @@ jobs:
             --tier "$TIER" --domain "$DOMAIN" --sample "$SAMPLE" "${flags[@]}" --max-usd "$MAX_USD" \
             --index "$ROOT/index" --data-root "$ROOT/data" --output-dir "$RUN_DIR" --override "$OVERRIDES"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: lme-${{ inputs.stage }}-${{ inputs.tier }}-${{ inputs.setting }}-${{ matrix.domain }}-${{ github.run_id }}
           path: |
@@ -289,13 +293,14 @@ jobs:
             /mnt/lme/results/*/timing.json
             /mnt/lme/results/*/run_args.json
             /mnt/lme/results/*/search_summary.json
-          if-no-files-found: error
+            /mnt/lme/spend.json
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
-        if: inputs.upload_records && inputs.stage != 'index'
+        if: always() && inputs.upload_records && inputs.stage != 'index'
         with:
           name: records-${{ inputs.setting }}-${{ matrix.domain }}-${{ inputs.tier }}-${{ github.run_id }}
           path: /mnt/lme/results/
-          if-no-files-found: error
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: inputs.upload_records && inputs.stage == 'index'
         with:

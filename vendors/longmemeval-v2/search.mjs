@@ -86,7 +86,7 @@ export function prepareSession({ key, id, docs, pages }) {
   }
   return {
     key, id, count: docs.length, kinds: docs.map(doc => doc.kind), groups: docs.map(doc => doc.group),
-    pages: preparePages(pages),
+    ...preparePages(pages),
     vectors, text: Buffer.concat(texts), ends, lengths: Uint32Array.from(documents, ([, length]) => length),
     words: Uint32Array.from(rows, ([number]) => number), starts, postings,
   };
@@ -105,7 +105,7 @@ function find(sorted, value) {
 }
 
 // The highest scores first. One pass, because only about a hundred of them are kept.
-// Equal scores share a rank, so the order of insertion decides nothing in the fusion.
+// Equal scores share a rank. At the cutoff, keep the first ones visited.
 function best(scores, depth, above) {
   const top = [];
   for (let n = 0; n < scores.length; n++) {
@@ -163,7 +163,9 @@ export class View {
         for (let i = from; i < to; i++) {
           const doc = postings[i * 2];
           const count = postings[i * 2 + 1];
-          scores[base + doc] += idf * (count * (k1 + 1)) / (count + k1 * (1 - b + b * (lengths[doc] / average)));
+          const numerator = count * (k1 + 1);
+          const denominator = count + k1 * (1 - b + b * (lengths[doc] / average));
+          scores[base + doc] += idf * (numerator / denominator);
         }
       }
     }
@@ -287,7 +289,7 @@ async function decide(config, question, image, context, hits, loaded, budget) {
     try {
       decision = JSON.parse(completion(response));
     } catch (error) {
-      if (config.setting !== 'accurate') throw error;
+      console.error('Could not read controller reply:', error.name);
     }
     if (decision && typeof decision === 'object') {
       const keys = Object.keys(decision);
@@ -301,7 +303,10 @@ async function decide(config, question, image, context, hits, loaded, budget) {
         if (result) return result;
       }
     }
-    requireValue(config.setting === 'accurate', 'Invalid search queries');
+    if (config.setting !== 'accurate') {
+      console.error('Invalid controller reply. Searching the question directly.');
+      return { queries: [question] };
+    }
     console.error('Invalid controller reply.', attempt === 1 ? 'Retrying once.' : 'Searching the question directly.');
   }
   return { queries: [question] };
@@ -340,40 +345,61 @@ function openSession(anchor, open, part, loaded) {
     ', nearest steps first\n' + chunks.join('') };
 }
 
-const reading = 'Records of earlier sessions on these sites. A layout lists everything recorded on one page, ' +
-  'so a control or an option it does not list was not on that page. Steps are the actions of one session in order.';
+const reading = 'Records of earlier sessions on these sites. A layout lists the controls recorded on one page in page order. ' +
+  'Long tables and long option lists are cut short where the record says so. Steps are the actions of one session in order.';
 
 // Many sessions show the same page. Its outline is given once, and the repeats come after everything else.
 function oneOfEachPage(docs) {
   const seen = new Set();
+  const first = [];
   const repeats = [];
-  const first = docs.filter(({ kind, group }) => {
-    if (kind !== 'layout') return true;
-    if (!seen.has(group)) return seen.add(group);
-    repeats.push(group);
-    return false;
-  });
-  return repeats.length ? [...first, ...docs.filter(doc => !first.includes(doc))] : first;
+  for (const doc of docs) {
+    if (doc.kind === 'layout' && seen.has(doc.group)) repeats.push(doc);
+    else first.push(doc);
+    if (doc.kind === 'layout') seen.add(doc.group);
+  }
+  return first.concat(repeats);
 }
 
-function pack(docs, premise, limit) {
+const itemLimit = 1200;
+const cut = '\n(record cut here)\n\n';
+
+function boundary(text, start, size) {
+  let end = start + size;
+  const newline = text.lastIndexOf('\n', end - 1);
+  if (newline >= start + Math.floor(size * 2 / 3)) return newline + 1;
+  if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+  return end;
+}
+
+export function pack(docs, premise, limit) {
   const items = [];
   // The harness counts reader tokens after timing query(). Leave it frequent
   // item boundaries so it can trim a long layout without losing the whole page.
   let remaining = Math.floor(limit * 3.2);
-  for (const doc of new Set([reading, premise, ...oneOfEachPage(docs)])) {
-    const text = typeof doc === 'object' ? format(doc) : doc;
-    if (!text) continue;
-    for (let start = 0; start < text.length && remaining > 0;) {
-      let end = Math.min(text.length, start + Math.min(3840, remaining));
-      if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
-      if (end === start) break;
-      const value = text.slice(start, end);
-      if (value.trim()) items.push({ type: 'text', value });
+  for (const doc of [reading, premise, ...oneOfEachPage(docs)]) {
+    if (!doc) continue;
+    if (remaining <= cut.length + 1) break;
+    const text = (typeof doc === 'object' ? format(doc) : doc) + '\n\n';
+    for (let start = 0; start < text.length;) {
+      const space = Math.min(itemLimit, remaining);
+      let value = text.slice(start, start + space);
+      if (start + space < text.length) {
+        // Leave room to mark a partial record even when the next item would barely fit.
+        // Keep the final blank line with at least one character of the record.
+        const end = boundary(text, start, Math.min(space, text.length - start - 3));
+        if (remaining - (end - start) - 13 <= cut.length + 1) {
+          value = text.slice(start, boundary(text, start, space - cut.length)).trimEnd() + cut;
+          items.push({ type: 'text', value });
+          remaining = 0;
+          break;
+        }
+        value = text.slice(start, end);
+      }
+      items.push({ type: 'text', value });
       remaining -= value.length + 13;
-      start = end;
+      start += value.length;
     }
-    if (remaining <= 0) break;
   }
   requireValue(items.length, 'No text within the memory budget');
   return items;

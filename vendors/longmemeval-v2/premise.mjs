@@ -1,18 +1,32 @@
 const normalize = text => text.normalize('NFKC').toLowerCase()
   .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
-export function preparePages(pages) {
-  return pages.map(({ title, url, names }) => {
+export function preparePages(records) {
+  const distinct = new Map();
+  const byPair = new Map();
+  const pages = records.map(({ title, url, names }) => {
     const heading = normalize(title.split('|')[0]);
     const fullTitle = normalize(title);
     // A shared label must still count on each page that shows it.
-    const labels = new Map();
+    const labels = new Set();
     for (const name of names) {
       const key = normalize(name);
-      if (key.length >= 2) labels.set(key, name);
+      if (key.length < 2) continue;
+      labels.add(key);
+      if (key.length > 100 || distinct.has(key)) continue;
+      // Index each label once so a query visits only names that share a pair.
+      const grams = pairs(key);
+      const entry = { key, name, title, url, size: grams.size, order: distinct.size };
+      distinct.set(key, entry);
+      for (const gram of grams) {
+        if (!byPair.has(gram)) byPair.set(gram, []);
+        byPair.get(gram).push(entry);
+      }
     }
     return { title, url, heading, fullTitle, labels };
   });
+  const first = distinct.values();
+  return { pages, byPair, fallback: [first.next().value, first.next().value].filter(Boolean) };
 }
 
 function candidates(question) {
@@ -53,25 +67,24 @@ function pairs(text) {
   return grams;
 }
 
-function closest(pages, target) {
+function closest(sessions, target) {
   const query = pairs(target);
-  const seen = new Set();
   const best = [];
-  for (const page of pages) {
-    for (const [key, name] of page.labels) {
-      if (key.length > 100 || seen.has(key)) continue;
-      seen.add(key);
-      const grams = pairs(key);
-      let shared = 0;
-      for (const gram of grams) if (query.has(gram)) shared++;
-      const score = 2 * shared / (query.size + grams.size);
-      if (best.length === 2 && score <= best[1].score) continue;
-      best.push({ score, label: '“' + name + '” on ' + page.title + ' (' + page.url + ')' });
-      best.sort((a, b) => b.score - a.score);
+  for (const [session, { byPair, fallback }] of sessions.entries()) {
+    const counts = new Map(fallback.map(entry => [entry, 0]));
+    for (const gram of query) {
+      for (const entry of byPair.get(gram) ?? []) counts.set(entry, (counts.get(entry) ?? 0) + 1);
+    }
+    for (const [entry, shared] of counts) {
+      const score = 2 * shared / (query.size + entry.size);
+      if (best.length === 2 && score < best[1].score) continue;
+      if (best.some(hit => hit.entry.key === entry.key)) continue;
+      best.push({ score, session, entry });
+      best.sort((a, b) => b.score - a.score || a.session - b.session || a.entry.order - b.entry.order);
       best.length = Math.min(2, best.length);
     }
   }
-  return best.map(item => item.label).join(', ');
+  return best.map(({ entry }) => '“' + entry.name + '” on ' + entry.title + ' (' + entry.url + ')').join(', ');
 }
 
 export function checkPremise(sessions, question) {
@@ -91,7 +104,7 @@ export function checkPremise(sessions, question) {
       return local[0].title + ' does not show “' + name + '” in memory. It appears on ' +
         found.title + ' (' + found.url + ').';
     }
-    const alternatives = closest(pages, key);
+    const alternatives = closest(sessions, key);
     if (alternatives) return 'No page in memory shows “' + name + '”. The closest names are ' + alternatives + '.';
   }
 }

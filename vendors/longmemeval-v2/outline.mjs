@@ -14,8 +14,8 @@ function clean(text) {
     .replace(privateUse, '').replace(/\s+/g, ' ').trim();
 }
 
-const element = /^(\s*)(?:\[([\w.-]+)\]\s*)?([A-Za-z][\w-]*)(?:\s+(['"])((?:\\.|(?!\4).)*)\4)?(.*)$/;
-const attribute = /([A-Za-z]\w*)=(?:(['"])((?:\\.|(?!\2).)*)\2|(\w+))|(?<=,\s*)([A-Za-z]\w*)(?=,|$)/g;
+const element = /^(\s*)(?:\[([\w.-]+)\]\s*)?([A-Za-z][\w-]*)(?:\s+(['"])((?:\\.|(?!\4)[^\\\r\n])*)\4)?(.*)$/;
+const attribute = /([A-Za-z]\w*)=(?:(['"])((?:\\.|(?!\2)[^\\\r\n])*)\2|(\w+))|(?<=,\s*)([A-Za-z]\w*)(?=,|$)/g;
 
 function parse(tree) {
   const root = { role: 'root', name: '', has: {}, children: [], depth: -1 };
@@ -44,13 +44,15 @@ function parse(tree) {
 const option = /^(?:listbox|menulist)?option$/i;
 const cell = /^(?:gridcell|cell|columnheader|rowheader|LayoutTableCell)$/;
 const chooser = /^(?:combobox|listbox|menulist|MenuListPopup)$/i;
-const control = /^(?:link|button|togglebutton|textbox|textarea|input|searchbox|combobox|listbox|checkbox|radio|switch|slider|spinbutton|tab|menuitem\w*|treeitem|option|heading|disclosuretriangle|progressbar|meter)$/i;
+const control = /^(?:link|button|togglebutton|textbox|textarea|input|searchbox|combobox|listbox|menulist|MenuListPopup|checkbox|radio|switch|slider|spinbutton|tab|menuitem\w*|treeitem|option|heading|disclosuretriangle|progressbar|meter)$/i;
 const area = /^(?:navigation|main|banner|contentinfo|complementary|dialog|alertdialog|alert|form|search|region|toolbar|tablist|tabpanel|menu|menubar|article|feed|group|radiogroup|table|grid|treegrid|figure|status)$/;
 const areaNames = { banner: 'page header', contentinfo: 'page footer', complementary: 'sidebar' };
 
 const mostOptions = 80;
 const labelMark = '\u0000';
 const key = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+const spaced = text => ' ' + text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ';
+const selected = node => String(node.has.selected).toLowerCase() === 'true';
 
 function* walk(node) {
   for (const child of node.children) {
@@ -61,13 +63,25 @@ function* walk(node) {
 
 function textsOf(node) {
   const texts = [];
-  for (const child of walk(node)) if (child.role === 'StaticText' && child.name) texts.push(child.name);
+  function visit(parent) {
+    for (const child of parent.children) {
+      // A chooser writes its options separately, including any beyond the cap that are selected.
+      if (option.test(child.role)) continue;
+      if (child.name && /^(?:StaticText|text|time|image|term|definition|DescriptionListTerm|DescriptionListDetail)$/i.test(child.role)) {
+        texts.push(child.name);
+      }
+      visit(child);
+    }
+  }
+  visit(node);
   return texts;
 }
 
 function states({ role, name, has }, showValue = true) {
   const notes = [];
-  if (showValue && has.value !== undefined && has.value !== '' && has.value !== name) notes.push('= ' + has.value);
+  if (showValue && has.value !== undefined && (chooser.test(role) || (has.value && has.value !== name))) {
+    notes.push('= ' + (has.value || '(blank)'));
+  }
   for (const flag of ['checked', 'pressed', 'selected', 'expanded', 'required', 'disabled', 'readonly', 'invalid']) {
     const value = String(has[flag] ?? '').toLowerCase();
     if (value === 'true' || value === 'mixed') notes.push(flag === 'expanded' ? 'open' : value === 'mixed' ? flag + ' in part' : flag);
@@ -85,17 +99,20 @@ function quote(name) {
 function describe(node) {
   const texts = textsOf(node);
   const name = node.name || texts.join(' ');
-  const known = key(name + ' ' + (node.has.value ?? ''));
-  const extra = node.name ? texts.filter(text => key(text) && !known.includes(key(text))) : [];
+  const known = spaced(name + ' ' + (node.has.value ?? ''));
+  const extra = node.name ? texts.filter(text => key(text) && !known.includes(spaced(text))) : [];
   const options = chooser.test(node.role)
-    ? [...walk(node)].filter(child => option.test(child.role) && child.name) : [];
-  const chosen = options.some(({ has }) => String(has.selected).toLowerCase() === 'true');
-  let line = node.role.toLowerCase() + ' ' + (name ? quote(name) : '(no name)') + states(node, !chosen);
+    ? [...walk(node)].filter(child => option.test(child.role)) : [];
+  const shown = options.filter((child, i) => i < mostOptions || selected(child));
+  let line = node.role.toLowerCase() + ' ' + (name ? quote(name) : '(no name)') + states(node, !shown.some(selected));
   if (extra.length) line += ' shows ' + quote(extra.join(' '));
   if (options.length) {
-    line += ' options: ' + options.slice(0, mostOptions).map(({ name, has }) =>
-      String(has.selected).toLowerCase() === 'true' ? '[' + name + ']' : name).join(' | ');
-    if (options.length > mostOptions) line += ' | and ' + (options.length - mostOptions) + ' more';
+    line += ' options: ' + shown.map(child => {
+      const label = child.name || '(blank)';
+      const disabled = String(child.has.disabled).toLowerCase() === 'true';
+      return (selected(child) ? '[' + label + ']' : label) + (disabled ? ' (disabled)' : '');
+    }).join(' | ');
+    if (options.length > shown.length) line += ' | and ' + (options.length - shown.length) + ' more';
   }
   return line;
 }
@@ -110,6 +127,13 @@ function inline(node) {
 
 function hasControls(node) {
   return [...walk(node)].some(child => control.test(child.role));
+}
+
+function cellText(node) {
+  if (hasControls(node)) return node.children.map(inline).filter(Boolean).join(' ') || node.name;
+  const known = spaced(node.name);
+  const extra = textsOf(node).filter(text => !known.includes(spaced(text)));
+  return [node.name, ...extra].join(' ').trim() || inline(node);
 }
 
 function render(node, lines) {
@@ -145,11 +169,10 @@ function render(node, lines) {
     } else if (/^(?:row|LayoutTableRow)$/.test(child.role)) {
       const cells = child.children.filter(inner => cell.test(inner.role));
       const words = (cells.length ? cells : child.children).map(inner => {
-        const text = hasControls(inner) ? inner.children.map(inline).filter(Boolean).join(' ') || inner.name : inner.name || inline(inner);
+        const text = cellText(inner);
         return (text || '-') + (inner.role === 'columnheader' && inner.has.sort ? ' (sorted ' + inner.has.sort + ')' : '');
       });
       // A row can have a name of its own that none of its cells repeats.
-      const spaced = text => ' ' + text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ';
       const named = child.name && !spaced(words.join(' ')).includes(spaced(child.name)) ? child.name + ' | ' : '';
       if (hasControls(child) && words.join(' | ').length > 500) {
         render(child, lines);
@@ -161,13 +184,7 @@ function render(node, lines) {
       // A tree item or a menu item can hold further controls. A button's text is already written.
       for (const inner of child.children) {
         if (hasControls(inner) || control.test(inner.role)) {
-          const nested = [];
-          render({ role: child.role, children: [inner] }, nested);
-          const outer = key(describe(child));
-          for (const line of nested) {
-            const named = line.match(/^[a-z]+ "([^"]*)"$/)?.[1];
-            if (!outer.includes(key(named ?? line))) lines.push(line);
-          }
+          render({ role: child.role, children: [inner] }, lines);
         }
       }
     } else if (/^image$/i.test(child.role)) {
@@ -196,13 +213,16 @@ function tidy(lines) {
     if (line.startsWith(labelMark)) {
       const words = line.slice(1).toLowerCase().match(/[\p{L}\p{N}]+/gu);
       const near = [1, 2, 3, 4, -1].map(step => lines[i + step]).filter(other => /^[a-z]+ "/.test(other ?? ''));
-      if (near.some(other => words.every(word => other.toLowerCase().includes(word)))) continue;
+      if (!/^\p{N}+$/u.test(line.slice(1)) && near.some(other => words.every(word => spaced(other).includes(' ' + word + ' ')))) continue;
       kept.push(line.slice(1));
-    } else if (line !== kept.at(-1) || line.startsWith('row: ')) {
-      // Two equal rows are two records. Other repeats are the same thing written twice.
+    } else {
       const nameOf = other => other?.match(/^[a-z]+ "([^"]*)"/)?.[1] ?? '';
       const text = !nameOf(line) && !/^(?:## |row: |table columns: |[a-z]+ \(no name\))/.test(line);
-      if (text && (key(nameOf(next)).includes(key(line)) || key(nameOf(lines[i - 1])) === key(line))) continue;
+      // A quantity can be independent of the next label, even if that label includes the number.
+      if (text && !/^\p{N}+$/u.test(line)) {
+        if (line === kept.at(-1) || spaced(nameOf(next)).includes(spaced(line)) ||
+            spaced(nameOf(lines[i - 1])) === spaced(line)) continue;
+      }
       kept.push(line);
     }
   }
@@ -229,7 +249,7 @@ export function outline(tree) {
 // click button "Manage Attachments". The id belongs to the page the action was taken on, so that
 // page's elements come first.
 export function readable(action, ...pages) {
-  const match = action.trim().match(/^(\w+)\(\s*(?:bid\s*=\s*)?(['"])([\w.-]+)\2\s*,?\s*([\s\S]*)\)$/);
+  const match = action.trim().match(/^(click|dblclick|fill|select_option|hover|press|focus|clear|check|uncheck|upload_file|drag_and_drop)\(\s*(?:bid\s*=\s*)?(['"])([\w.-]+)\2\s*,?\s*([\s\S]*)\)$/);
   const node = match && pages.map(elements => elements?.get(match[3])).find(Boolean);
   if (!node) return action.trim();
   const name = node.name || textsOf(node).join(' ');

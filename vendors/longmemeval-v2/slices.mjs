@@ -7,7 +7,7 @@ export function keyFor(trajectory, model) {
   const { id } = trajectory;
   requireValue(typeof id === 'string' && /^[\w.-]+$/.test(id), 'Invalid trajectory id');
   const digest = createHash('sha256')
-    .update(JSON.stringify([3, model, embeddingModel, dimensions, fake, trajectory])).digest('hex');
+    .update(JSON.stringify([4, model, embeddingModel, dimensions, fake, trajectory])).digest('hex');
   return id + '-' + digest;
 }
 
@@ -80,22 +80,16 @@ function address(url) {
   return url.length > 150 ? url.slice(0, 150) + '…' : url;
 }
 
-// A long table shows its shape in a few rows. The page slices hold all of them.
-function shortTables(lines) {
-  const kept = [];
-  let rows = 0;
-  for (const [i, line] of lines.entries()) {
-    rows = line.startsWith('row: ') ? rows + 1 : 0;
-    if (rows <= 8) kept.push(line);
-    else if (!lines[i + 1]?.startsWith('row: ')) kept.push('(' + (rows - 8) + ' more rows)');
-  }
-  return kept;
-}
-
-function layoutDocs(step, location, kind, lines) {
+// Only complete lines at their original positions count as covered. Later rows can be identical.
+function layoutDocs(step, location, lines, covered) {
   const parts = [[]];
   let size = 0;
-  for (const line of shortTables(lines).map(line => clip(line, 900))) {
+  let rows = 0;
+  for (const [i, original] of lines.entries()) {
+    rows = original.startsWith('row: ') ? rows + 1 : 0;
+    if (rows > 8 && lines[i + 1]?.startsWith('row: ')) continue;
+    const line = rows > 8 ? '(' + (rows - 8) + ' more rows)' : clip(original, 900);
+    if (line === original) covered.add(i);
     const tokens = encode(line).length + 1;
     if (size + tokens > 3000) {
       parts.push([]);
@@ -104,10 +98,26 @@ function layoutDocs(step, location, kind, lines) {
     parts.at(-1).push(line);
     size += tokens;
   }
-  return parts.map((part, i) => ({
-    kind: 'layout', step, group: kind + ' ' + i, text: 'Step ' + step + ' · ' + location + '\nEverything on this page' +
-      (parts.length > 1 ? ', part ' + (i + 1) + ' of ' + parts.length : '') + ', top to bottom:\n' + part.join('\n'),
-  }));
+  return parts.map((part, i) => {
+    const layout = location + '\nPage layout' +
+      (parts.length > 1 ? ', part ' + (i + 1) + ' of ' + parts.length : '') + ', top to bottom:\n' + part.join('\n');
+    return { kind: 'layout', step, group: createHash('sha256').update(layout).digest('hex'),
+      text: 'Step ' + step + ' · ' + layout };
+  });
+}
+
+function changesBetween(before, after) {
+  const added = [];
+  const removed = [];
+  for (const [key, line] of after) if (!before.has(key)) added.push('+ ' + line);
+  for (const [key, line] of before) if (!after.has(key)) removed.push('- ' + line);
+  // Share the 60 lines equally, then use any room left by the shorter side.
+  const positive = Math.max(30, 60 - removed.length);
+  const negative = Math.max(30, 60 - added.length);
+  const lines = [...added.slice(0, positive), ...removed.slice(0, negative)];
+  if (added.length > positive) lines.push('(' + (added.length - positive) + ' more appeared)');
+  if (removed.length > negative) lines.push('(' + (removed.length - negative) + ' more disappeared)');
+  return lines;
 }
 
 export function sliceSession(trajectory) {
@@ -124,61 +134,59 @@ export function sliceSession(trajectory) {
 
   for (const state of states) {
     const step = state.step ?? state.state_index;
-    const url = address(state.url || startUrl || '(unknown URL)');
+    const rawUrl = state.url || startUrl || '(unknown URL)';
+    const url = address(rawUrl);
     const { title: heading, lines, names, elements } = outline(state.accessibility_tree ?? '');
     const title = heading || url;
     const location = title + ' (' + url + ')';
+    const pageKey = JSON.stringify([heading, rawUrl]);
     const action = state.action ? readable(state.action, previous?.elements, elements) : '(start)';
     // The recorded reasoning also mentions element ids, which name nothing outside that page.
     const thought = (state.thought || '').replace(/\s*\(?\bbid\b\s*[=:]?\s*['"]?[\w.-]+['"]?\)?/gi, '');
-    if (!pages.has(location)) pages.set(location, { title, url, names: new Set() });
-    for (const name of names) pages.get(location).names.add(name);
+    if (!pages.has(pageKey)) pages.set(pageKey, { title, url, names: new Set(), shown: new Map() });
+    const page = pages.get(pageKey);
+    for (const name of names) page.names.add(name);
 
-    const kind = kindOf(title, url);
-    if (!kinds.has(kind)) kinds.set(kind, { counts: new Map(), shapes: new Set() });
-    const { counts: shown, shapes } = kinds.get(kind);
+    const kind = kindOf(title, rawUrl);
+    const shapes = kinds.get(kind) ?? new Set();
 
     // Keep a full outline when this kind of page is new, or has gained a fair part of new controls.
     const shape = lines.filter(line => !line.startsWith('row: ')).map(line => line.replace(/ \(= .*\)$/, '').replace(/\d+/g, '#'));
     const fresh = shape.filter(line => !shapes.has(line)).length;
-    let outlined = new Set();
-    if (lines.length && (!shapes.size || fresh >= Math.max(6, shape.length * 0.12))) {
-      docs.push(...layoutDocs(step, location, kind, lines));
+    const outlined = new Set();
+    if (lines.length && (!kinds.has(kind) || fresh >= Math.max(6, shape.length * 0.12))) {
+      docs.push(...layoutDocs(step, location, lines, outlined));
       for (const line of shape) shapes.add(line);
-      // The page slice of this step keeps what the outline left out, such as the later rows of a table.
-      outlined = new Set(shortTables(lines));
+      kinds.set(kind, shapes);
     }
 
     const novel = [];
     const current = new Map();
     const counts = new Map();
-    for (const line of lines) {
-      // Each kind of page remembers how many copies of a line were already shown together.
+    for (const [i, line] of lines.entries()) {
+      // Counts belong to the actual record, even when another record uses the same layout.
       const occurrence = (counts.get(line) ?? 0) + 1;
       counts.set(line, occurrence);
       current.set(occurrence + '/' + line, line);
-      if (occurrence > (shown.get(line) ?? 0)) {
-        if (!outlined.has(line)) novel.push(line);
-        shown.set(line, occurrence);
+      if (occurrence > (page.shown.get(line) ?? 0)) {
+        if (!outlined.has(i)) novel.push(line);
+        page.shown.set(line, occurrence);
       }
     }
-    const event = 'Step ' + step + ' · ' + location + '\nAction: ' + action;
-    const newPage = previous?.location !== location;
-    blocks.push({ step, newPage, header: event + '\nGoal: ' + clip(goal || '', 60) +
-      '\nThought: ' + thought, lines: novel });
-    const delta = [];
-    if (!newPage) {
-      for (const [key, line] of current) if (delta.length < 60 && !previous.current.has(key)) delta.push('+ ' + line);
-      for (const [key, line] of previous.current) if (delta.length < 60 && !current.has(key)) delta.push('- ' + line);
-      if (delta.length) changes.push({
-        step, header: event + '\nChanges (+ appeared, - disappeared)', lines: delta,
-      });
-    }
+    const event = 'Step ' + step + ' · ' + location + '\nArrived by: ' + action;
+    const plan = thought ? '\nPlan for the next step: ' + thought : '';
+    const newPage = previous?.pageKey !== pageKey;
+    blocks.push({ step, newPage, header: event + '\nGoal: ' + clip(goal || '', 60) + plan, lines: novel });
+    const delta = newPage ? [] : changesBetween(previous.current, current);
+    if (delta.length) changes.push({
+      step, header: event + '\nChanges (+ appeared, - disappeared)', lines: delta,
+    });
     steps.push(step + '. ' + clip(action, 90) + (newPage ? ' → ' + title : ''));
-    log.push(event + '\n' + thought + '\n' + (newPage ? novel : delta).slice(0, 10).join('\n'));
-    previous = { location, current, elements };
+    // The notes model needs observed evidence even when the layout covered the entire page.
+    log.push(event + plan + '\n' + (delta.length ? delta : lines).slice(0, 10).join('\n'));
+    previous = { pageKey, current, elements };
   }
-  requireValue([...kinds.values()].some(({ counts }) => counts.size), 'No page text for ' + id);
+  requireValue(kinds.size, 'No page text for ' + id);
   docs.push({ kind: 'steps', step: 0, text: clip('Goal: ' + goal + '\nOutcome: ' + outcome +
     '\nEvery step of this session, with the page it led to:\n' + steps.join('\n'), 3500) });
   docs.push(...pack(blocks, 'page'), ...pack(changes, 'change'));
