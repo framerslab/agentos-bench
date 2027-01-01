@@ -144,8 +144,12 @@ jobs:
           pnpm install --frozen-lockfile
           npm install --prefix vendors/agentos --no-package-lock --no-audit --no-fund
           if [[ "$STAGE" != index ]]; then
-            python -m pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
-            python -m pip install --no-cache-dir -r upstream/requirements.txt
+            # The harness pins no versions, and it imports httpx, which later releases of its
+            # dependencies stopped bringing in. Take the packages as they stood when it was written.
+            python -m pip install --no-cache-dir torch==2.6.0+cpu torchvision==0.21.0+cpu --index-url https://download.pytorch.org/whl/cpu
+            python -m pip install --no-cache-dir uv
+            uv pip install --python "$(which python)" --no-cache --exclude-newer 2026-08-15 -r upstream/requirements.txt httpx
+            python -m pip list 2>/dev/null | grep -iE "^(openai|openai-agents|transformers|httpx|numpy|torch|tokenizers|huggingface.hub) "
           else
             python -m pip install --no-cache-dir huggingface_hub
           fi
