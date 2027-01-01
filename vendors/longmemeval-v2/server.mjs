@@ -1,0 +1,72 @@
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { gunzipSync } from 'node:zlib';
+import { Budget, fake, notesModel, requireValue } from './api.mjs';
+import { keyFor } from './slices.mjs';
+
+// Reserve stdout for the protocol even during SDK and model initialization.
+console.log = console.info = console.debug = console.error;
+const { View, prepareSession, query, reportPhases, shutdown, warm } = await import('./search.mjs');
+const budget = new Budget(fake ? 0 : Number(process.env.LME_MAX_USD));
+const pool = new Map();
+const views = new Map();
+
+async function open(view, config) {
+  const { setting, index } = config;
+  requireValue(view && !views.has(view) && ['fast', 'balanced', 'accurate'].includes(setting) && index,
+    'Invalid view, setting or index directory');
+  const defaults = JSON.parse(await readFile(new URL(setting + '.json', import.meta.url), 'utf8'));
+  const maxTokens = config.maxTokens ?? defaults.maxTokens;
+  requireValue(Number.isSafeInteger(maxTokens) && maxTokens > 0, 'Invalid maxTokens');
+  await warm();
+  views.set(view, {
+    config: { ...defaults, maxTokens }, index: resolve(index),
+    model: config.notesModel ?? notesModel, sessions: new View(),
+  });
+}
+
+async function insert(state, { trajectory, key: cached }) {
+  const key = trajectory ? keyFor(trajectory, state.model) : cached;
+  requireValue(typeof key === 'string' && /^[\w.-]+-[a-f0-9]{64}$/.test(key), 'Invalid session key');
+  const path = resolve(state.index, key + '.json.gz');
+  if (!pool.has(path)) {
+    requireValue(trajectory, 'Unknown session reference ' + key);
+    const artifact = JSON.parse(gunzipSync(await readFile(path)));
+    requireValue(artifact.id === trajectory.id && artifact.key === key, 'Mismatched artifact ' + path);
+    pool.set(path, prepareSession(artifact));
+  }
+  state.sessions.insert(pool.get(path));
+  return { key };
+}
+
+async function handle(command) {
+  const { op, view } = command;
+  if (op === 'open') return open(view, command.config);
+  const state = views.get(view);
+  requireValue(state, 'Unknown memory view');
+  if (op === 'insert') return insert(state, command);
+  if (op === 'close') return views.delete(view);
+  if (op === 'query') {
+    const items = await query(state.sessions, state.config, command.question, command.image, budget);
+    return { items };
+  }
+  throw new Error('Unknown command ' + op);
+}
+
+try {
+  for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+    try {
+      const result = await handle(JSON.parse(line));
+      process.stdout.write(JSON.stringify({ ok: true, ...result }) + '\n');
+    } catch (error) {
+      process.stdout.write(JSON.stringify({ ok: false, error: error.message }) + '\n');
+      process.exitCode = 1;
+      break;
+    }
+  }
+} finally {
+  if (!fake) budget.report();
+  reportPhases();
+  await shutdown();
+}

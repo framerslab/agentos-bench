@@ -1,0 +1,278 @@
+name: LongMemEval-V2
+
+# A pull request that touches the module runs its tests, with no key and no dataset.
+# Everything else is started by hand.
+on:
+  pull_request:
+    paths:
+      - vendors/longmemeval-v2/**
+      - vendors/agentos/package.json
+      - tests/LongMemEvalV2.spec.ts
+      - .github/workflows/longmemeval-v2.yml
+  workflow_dispatch:
+    inputs:
+      tier:
+        type: choice
+        options: [small, medium]
+        required: true
+      setting:
+        type: choice
+        options: [fast, balanced, accurate]
+        required: true
+      stage:
+        type: choice
+        options: [index, search-check, answer]
+        required: true
+      sample:
+        description: Questions per domain after selection (0 uses all selected)
+        type: number
+        default: 0
+      max_usd:
+        description: Total USD for both domains and all calls (0 only for a cached index)
+        type: number
+        required: true
+      final:
+        description: Allow all questions in the answer stage
+        type: boolean
+        default: false
+      screenshots:
+        description: Also download trajectory screenshots
+        type: boolean
+        default: false
+      upload_records:
+        description: "Upload records or index (contains the benchmark's answers)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lme-v2-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  protocol:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - name: Install
+        run: |
+          pnpm install --frozen-lockfile
+          npm install --prefix vendors/agentos --no-package-lock --no-audit --no-fund
+          test -f vendors/agentos/node_modules/@framers/agentos/package.json
+      - name: Check the protocol
+        run: |
+          pnpm exec tsc --noEmit --target es2022 --module esnext --moduleResolution bundler --strict --skipLibCheck tests/LongMemEvalV2.spec.ts
+          pnpm exec vitest run tests/LongMemEvalV2.spec.ts
+
+  evaluate:
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        domain: [web, enterprise]
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      ROOT: /mnt/lme
+      HF_HOME: /mnt/lme/hf
+      PYTHONPATH: ${{ github.workspace }}/upstream
+      VENDOR: vendors/longmemeval-v2
+      TIER: ${{ inputs.tier }}
+      SETTING: ${{ inputs.setting }}
+      STAGE: ${{ inputs.stage }}
+      SAMPLE: ${{ inputs.sample }}
+      DOMAIN: ${{ matrix.domain }}
+      DATASET_REVISION: f152293e235517d504809563c833d7190b8c713b
+      RUN_DIR: /mnt/lme/results/agentos_${{ inputs.setting }}_${{ matrix.domain }}_${{ inputs.tier }}
+      LME_SPEND_FILE: /mnt/lme/spend.json
+      LME_ANSWER_PRICES: ${{ vars.LME_ANSWER_PRICES }}
+      TOTAL_USD: ${{ inputs.max_usd }}
+      FINAL: ${{ inputs.final }}
+      SCREENSHOTS: ${{ inputs.screenshots }}
+      NODE_OPTIONS: --max-old-space-size=5120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: xiaowu0162/LongMemEval-V2
+          ref: 2cc8c540bdb87fe6761629b585e727e1c4704520
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Prepare runner and dependencies
+        run: |
+          [[ "$SAMPLE" =~ ^[0-9]+$ ]]
+          [[ "$FINAL" != true || "$STAGE" == answer ]]
+          # Disjoint allowances keep concurrent machines from spending the same dollar.
+          python - <<'PY'
+          from decimal import Decimal
+          import os
+          total = Decimal(os.environ["TOTAL_USD"])
+          if not total.is_finite() or total < 0 or (not total and os.environ["STAGE"] != "index"):
+              raise SystemExit("Set max_usd above zero for any paid stage")
+          if total and int(os.environ["GITHUB_RUN_ATTEMPT"]) > 1:
+              raise SystemExit("A retry cannot recover both spend files. Dispatch a new run with a fresh allowance.")
+          with open(os.environ["GITHUB_ENV"], "a") as out:
+              print(f"MAX_USD={total / 2}", file=out)
+          PY
+          sudo install -d -o "$(id -u)" -g "$(id -g)" "$ROOT"
+          mkdir -p "$ROOT"/{index,results}
+          pnpm install --frozen-lockfile
+          npm install --prefix vendors/agentos --no-package-lock --no-audit --no-fund
+          if [[ "$STAGE" != index ]]; then
+            python -m pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
+            python -m pip install --no-cache-dir -r upstream/requirements.txt
+          else
+            python -m pip install --no-cache-dir huggingface_hub
+          fi
+      - name: Check the protocol without API keys
+        run: |
+          test -f vendors/agentos/node_modules/@framers/agentos/package.json
+          pnpm exec tsc --noEmit --target es2022 --module esnext --moduleResolution bundler --strict --skipLibCheck tests/LongMemEvalV2.spec.ts
+          pnpm exec vitest run tests/LongMemEvalV2.spec.ts
+      - name: Download the pinned histories and question images
+        run: |
+          python - <<'PY'
+          import os, shutil, tarfile
+          from pathlib import Path
+          from huggingface_hub import HfApi, hf_hub_download, snapshot_download
+
+          root = Path(os.environ["ROOT"])
+          data = root / "data"
+          repo = "xiaowu0162/longmemeval-v2"
+          revision = os.environ["DATASET_REVISION"]
+          domain = os.environ["DOMAIN"]
+          screenshots = os.environ["SCREENSHOTS"] == "true"
+          source = dict(repo_id=repo, repo_type="dataset", revision=revision, local_dir=data)
+
+          def space(needed, step):
+              free = shutil.disk_usage(root).free
+              # Leave room for cache restoration, model weights and results.
+              if free < needed + 2 * 1024**3:
+                  raise SystemExit(f"Insufficient space before {step}: {free} bytes free, need {needed} plus 2 GiB")
+
+          files = HfApi().dataset_info(repo, revision=revision, files_metadata=True).siblings
+          base = [f for f in files if not f.rfilename.startswith(("trajectory_screenshots/", "screenshots/"))
+                  and not f.rfilename.endswith(".tar.gz")]
+          space(sum(f.size for f in base), "dataset download")
+          snapshot_download(**source, ignore_patterns=["trajectory_screenshots/*", "screenshots/*", "*.tar.gz"])
+          if screenshots:
+              archives = sorted((f for f in files if f.rfilename.startswith(f"trajectory_screenshots/{domain}_screenshots")
+                                 and f.rfilename.endswith(".tar.gz")), key=lambda f: f.rfilename)
+              if not archives:
+                  raise SystemExit(f"No screenshot archives for {domain}")
+              for entry in archives:
+                  space(entry.size, entry.rfilename)
+                  path = Path(hf_hub_download(**source, filename=entry.rfilename))
+                  with tarfile.open(path, "r:gz") as archive:
+                      space(sum(member.size + 4096 for member in archive.getmembers()), "screenshot extraction")
+                      archive.extractall(path.with_name(path.name.removesuffix(".tar.gz")), filter="data")
+                  path.unlink()
+          PY
+          if [[ "$SCREENSHOTS" == true ]]; then
+            python upstream/data/prepare_data.py --data-root "$ROOT/data" --no-extract-archives
+          fi
+      - name: Check the reader and judge estimate before building
+        if: inputs.stage == 'answer'
+        env:
+          HAVE_ENDPOINTS: ${{ secrets.READER_API_KEY != '' && secrets.READER_BASE_URL != '' && secrets.OPENAI_API_KEY != '' }}
+        run: |
+          if [[ "$HAVE_ENDPOINTS" != true ]]; then
+            echo "Configure READER_API_KEY, READER_BASE_URL and OPENAI_API_KEY before answering." >&2
+            exit 1
+          fi
+          flags=()
+          if [[ "$FINAL" == true ]]; then flags+=(--final); fi
+          python "$VENDOR/run.py" --preflight --stage answer --method "agentos_$SETTING" \
+            --tier "$TIER" --domain "$DOMAIN" --sample "$SAMPLE" "${flags[@]}" --max-usd "$MAX_USD" \
+            --index "$ROOT/index" --data-root "$ROOT/data" --output-dir "$RUN_DIR"
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: /mnt/lme/index
+          key: lme-v2-${{ env.DATASET_REVISION }}-${{ matrix.domain }}-${{ inputs.tier }}-${{ hashFiles('vendors/longmemeval-v2/build-index.mjs', 'vendors/longmemeval-v2/api.mjs', 'vendors/longmemeval-v2/slices.mjs') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            lme-v2-${{ env.DATASET_REVISION }}-${{ matrix.domain }}-${{ inputs.tier }}-${{ hashFiles('vendors/longmemeval-v2/build-index.mjs', 'vendors/longmemeval-v2/api.mjs', 'vendors/longmemeval-v2/slices.mjs') }}-
+      - name: Build missing sessions
+        id: index
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          touch "$ROOT/index-start"
+          node "$VENDOR/build-index.mjs" --input "$ROOT/data/trajectories.jsonl" \
+            --haystack "$ROOT/data/haystacks/lme_v2_$TIER.json" --index "$ROOT/index" \
+            --domain "$DOMAIN" --max-usd "$MAX_USD"
+          if [[ "$STAGE" == index ]]; then
+            mkdir -p "$RUN_DIR"
+            printf '{"index_seconds":%d}\n' "$SECONDS" > "$RUN_DIR/timing.json"
+          fi
+      - name: Look for completed writes even after interruption
+        if: always() && steps.cache.outputs.cache-primary-key
+        id: changed
+        run: |
+          if [[ -f "$ROOT/index-start" ]] && [[ -n "$(find "$ROOT/index" -type f -newer "$ROOT/index-start" \
+            \( -name '*.json.gz' -o -name '*.note' -o -name 'notes.pending.json' \) -print -quit)" ]]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/cache/save@v4
+        if: always() && steps.changed.outputs.save == 'true'
+        with:
+          path: /mnt/lme/index
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Run the selected domain
+        if: inputs.stage != 'index'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          READER_API_KEY: ${{ inputs.stage == 'answer' && secrets.READER_API_KEY || '' }}
+          READER_BASE_URL: ${{ inputs.stage == 'answer' && secrets.READER_BASE_URL || '' }}
+        run: |
+          flags=()
+          if [[ "$FINAL" == true ]]; then flags+=(--final); fi
+          python "$VENDOR/run.py" --stage "$STAGE" --method "agentos_$SETTING" \
+            --tier "$TIER" --domain "$DOMAIN" --sample "$SAMPLE" "${flags[@]}" --max-usd "$MAX_USD" \
+            --index "$ROOT/index" --data-root "$ROOT/data" --output-dir "$RUN_DIR"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lme-${{ inputs.stage }}-${{ inputs.tier }}-${{ inputs.setting }}-${{ matrix.domain }}-${{ github.run_id }}
+          path: |
+            /mnt/lme/results/*/aggregated_metrics.json
+            /mnt/lme/results/*/timing.json
+            /mnt/lme/results/*/run_args.json
+            /mnt/lme/results/*/search_summary.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: inputs.upload_records && inputs.stage != 'index'
+        with:
+          name: records-${{ inputs.setting }}-${{ matrix.domain }}-${{ inputs.tier }}-${{ github.run_id }}
+          path: /mnt/lme/results/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: inputs.upload_records && inputs.stage == 'index'
+        with:
+          name: index-${{ matrix.domain }}-${{ inputs.tier }}-${{ github.run_id }}
+          path: /mnt/lme/index/*.json.gz
+          compression-level: 0
+          if-no-files-found: error

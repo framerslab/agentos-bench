@@ -1,0 +1,155 @@
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { resolvePrice } from '../_shared/harness.mjs';
+
+export const fake = process.env.LME_FAKE === '1';
+export const dimensions = 256;
+export const embeddingModel = 'text-embedding-3-small';
+export const notesModel = 'gpt-6-luna';
+
+export function requireValue(ok, message) {
+  if (!ok) throw new Error(message);
+}
+
+export function chat(model, instruction, content, limit) {
+  return {
+    model, max_completion_tokens: limit,
+    ...(model.startsWith('gpt-6-luna') ? { reasoning_effort: 'none' } : {}),
+    messages: [{ role: 'system', content: instruction }, { role: 'user', content }],
+  };
+}
+
+export function completion(result, { note = false } = {}) {
+  const choice = result.choices?.[0];
+  const value = choice?.message?.content;
+  const finished = choice?.finish_reason === 'stop' || (note && choice?.finish_reason === 'length');
+  requireValue(finished && typeof value === 'string' && value.trim(),
+    'Empty or incomplete model response (' + choice?.finish_reason + ')');
+  return value.trim();
+}
+
+function cost(model, input, output, batch) {
+  const price = resolvePrice(model);
+  requireValue(price?.promptPer1k > 0 && price.completionPer1k >= 0,
+    'No price in vendors/_shared/harness.mjs for ' + model);
+  // Round reservations and charges up to whole billionths of a dollar.
+  return Math.ceil((input * price.promptPer1k + output * price.completionPer1k) * (batch ? 500000 : 1000000));
+}
+
+// A job collected after a restart was already reserved by its submitting run.
+export class Usage {
+  spent = 0;
+  input = 0;
+  output = 0;
+
+  record(body, usage, batch) {
+    const input = usage?.prompt_tokens;
+    const output = body.input ? 0 : usage?.completion_tokens;
+    requireValue(Number.isSafeInteger(input) && input > 0 && Number.isSafeInteger(output) && output >= 0,
+      'Missing model usage for ' + body.model);
+    this.input += input;
+    this.output += output;
+    this.spent += cost(body.model, input, output, batch);
+  }
+
+  report() {
+    console.log(JSON.stringify({ input_tokens: this.input, output_tokens: this.output,
+      usd: this.spent / 1e9, outstanding_usd_bound: (this.reserved ?? 0) / 1e9, previous_usd: (this.prior ?? 0) / 1e9 }));
+  }
+}
+
+// The builder, query server, reader and judge take turns owning the same file.
+// A reservation survives an uncertain response, including on a retry.
+export class Budget extends Usage {
+  reserved = 0;
+
+  constructor(maxUsd, file = process.env.LME_SPEND_FILE) {
+    super();
+    this.limit = Math.floor(maxUsd * 1e9);
+    requireValue(Number.isSafeInteger(this.limit) && this.limit >= 0, 'Supply a nonnegative --max-usd');
+    this.file = file;
+    this.prior = file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : 0;
+    requireValue(Number.isSafeInteger(this.prior) && this.prior >= 0 && this.prior <= this.limit,
+      'Invalid or exhausted run allowance');
+  }
+
+  persist() {
+    if (!this.file) return;
+    const total = this.prior + this.spent + this.reserved;
+    writeFileSync(this.file + '.tmp', String(total));
+    renameSync(this.file + '.tmp', this.file);
+  }
+
+  reserve(body, batch = false) {
+    requireValue(!this.stopped, 'Stopped after another worker failed');
+    requireValue(this.limit > 0, 'A paid request requires --max-usd above zero');
+    // Count serialized bytes, including any image data, plus framing and maximum output.
+    const upper = cost(body.model, Buffer.byteLength(JSON.stringify(body)) + 128,
+      body.max_completion_tokens ?? 0, batch);
+    requireValue(this.prior + this.spent + this.reserved + upper <= this.limit,
+      'Run budget exhausted before ' + body.model + '. Resume with the cached index.');
+    this.reserved += upper;
+    this.persist();
+    return usage => {
+      this.record(body, usage, batch);
+      this.reserved -= upper;
+      this.persist();
+      requireValue(this.prior + this.spent + this.reserved <= this.limit, 'Reported usage exceeded run allowance');
+    };
+  }
+}
+
+export async function request(path, body, budget, { raw = false, retry = true, signal } = {}) {
+  const key = process.env.OPENAI_API_KEY;
+  requireValue(!fake && key, 'OPENAI_API_KEY is required');
+  const form = body instanceof FormData;
+  if (path === 'embeddings' || path === 'chat/completions') {
+    requireValue(budget, 'Paid requests require a run allowance');
+  }
+  for (let attempt = 0; ; attempt++) {
+    const settle = budget?.reserve(body);
+    let response;
+    try {
+      response = await fetch('https://api.openai.com/v1/' + path, {
+        method: body ? 'POST' : 'GET',
+        headers: { Authorization: 'Bearer ' + key, ...(form ? {} : { 'Content-Type': 'application/json' }) },
+        body: form ? body : JSON.stringify(body),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
+      });
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!retry || attempt === 4) throw new Error(path + ' failed: ' + error.message);
+    }
+    if (response?.ok) {
+      if (raw) return response.text();
+      const data = await response.json();
+      settle?.(data.usage);
+      return data;
+    }
+    if (response && (!retry || attempt === 4 || (response.status < 500 && response.status !== 429))) {
+      throw new Error(path + ' failed with HTTP ' + response.status + ' (request ' +
+        response.headers.get('x-request-id') + ')');
+    }
+    console.error('Retrying', path, response?.status ?? 'transport error', attempt + 1);
+    await sleep(1000 * 2 ** attempt, undefined, { signal });
+  }
+}
+
+// Equal dense scores leave the first hit to BM25 and rank fusion in the server spec.
+function fakeVector() {
+  const vector = new Float32Array(dimensions);
+  vector[0] = 1;
+  return vector;
+}
+
+export async function embed(input, budget) {
+  requireValue(input.length && input.every(s => s.trim()), 'Empty embedding input');
+  if (fake) return input.map(fakeVector);
+  const { data } = await request('embeddings', { model: embeddingModel, input, dimensions }, budget);
+  requireValue(data?.length === input.length, 'Incomplete embedding response');
+  return data.sort((a, b) => a.index - b.index).map(({ index, embedding }, i) => {
+    requireValue(index === i && embedding?.length === dimensions && embedding.every(Number.isFinite)
+      && embedding.some(v => v !== 0), 'Invalid embedding at position ' + i);
+    return Float32Array.from(embedding);
+  });
+}

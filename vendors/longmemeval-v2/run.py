@@ -1,0 +1,266 @@
+"""Run with the pinned harness directory on PYTHONPATH."""
+import argparse
+from decimal import Decimal, ROUND_CEILING
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from time import perf_counter
+
+from data.public_data import load_haystack, load_questions, resolve_question_image, write_json
+from evaluation import harness, run_eval
+from evaluation import qa_eval_metrics as metrics
+from memory_modules.memory import register_memory, require
+from openai import OpenAIError
+
+from agentos_memory import AgentOSMemory
+
+HERE = Path(__file__).resolve().parent
+METHODS = ["agentos_fast", "agentos_balanced", "agentos_accurate"]
+
+
+READER = "qwen/qwen3.5-9b"
+JUDGE = "gpt-5.2"
+READER_OUTPUT = 20000
+JUDGE_OUTPUT = 4096
+UNITS = 1_000_000_000
+
+
+class AnswerBudget:
+    def __init__(self, limit):
+        self.limit = limit
+        self.path = Path(os.environ["LME_SPEND_FILE"])
+        # Neither endpoint has an exact entry in the shared table. An approximate
+        # model family price could understate the bill for a custom reader.
+        raw = os.environ.get("LME_ANSWER_PRICES")
+        require(raw, "Set LME_ANSWER_PRICES for the fixed reader and judge")
+        self.prices = json.loads(raw, parse_float=Decimal, parse_int=Decimal)
+        for model in (READER, JUDGE):
+            rates = self.prices.get(model, {})
+            for key in ("promptPer1k", "completionPer1k"):
+                rate = rates.get(key)
+                require(isinstance(rate, Decimal) and rate.is_finite() and rate > 0,
+                        f"Missing positive {key} for {model} in LME_ANSWER_PRICES")
+
+    def cost(self, model, inputs, outputs):
+        rates = self.prices[model]
+        usd = (rates["promptPer1k"] * inputs + rates["completionPer1k"] * outputs) / 1000
+        return int((usd * UNITS).to_integral_value(rounding=ROUND_CEILING))
+
+    def used(self):
+        used = json.loads(self.path.read_text()) if self.path.exists() else 0
+        require(type(used) is int and used >= 0, "Invalid run spend file")
+        return used
+
+    def check(self, count, context):
+        # Assume every selected item needs a judge without consulting scoring fields.
+        reader = self.cost(READER, context + 2048, READER_OUTPUT)
+        judge = self.cost(JUDGE, 4096, JUDGE_OUTPUT)
+        estimate = count * (reader + judge)
+        left = self.limit - self.used()
+        print(f"{count} questions, estimated reader and judge USD {estimate / UNITS:.6f}, "
+              f"available USD {left / UNITS:.6f}", flush=True)
+        require(estimate <= left, "Reader and judge estimate exceeds remaining run allowance")
+
+    def save(self, used):
+        temp = self.path.with_name(self.path.name + ".tmp")
+        temp.write_text(str(used), encoding="ascii")
+        temp.replace(self.path)
+
+    def reserve(self, request):
+        model = request["model"]
+        inputs = len(json.dumps(request).encode("ascii")) + 128
+        outputs = request.get("max_tokens") or request["max_completion_tokens"]
+        prior = self.used()
+        upper = self.cost(model, inputs, outputs)
+        require(prior + upper <= self.limit, f"Run allowance exhausted before {model}")
+        self.save(prior + upper)
+
+        def settle(usage):
+            prompt = usage.get("prompt_tokens")
+            completion = usage.get("completion_tokens")
+            require(type(prompt) is int and prompt > 0 and type(completion) is int and completion >= 0,
+                    f"Missing usage for {model}")
+            actual = self.cost(model, prompt, completion)
+            self.save(prior + actual)
+            require(prior + actual <= self.limit, f"Reported usage exceeded allowance for {model}")
+
+        return settle
+
+
+def trajectories(path, wanted):
+    # The upstream list loader also holds the entire Unicode JSONL file and its split lines.
+    result = {}
+    with open(path, encoding="utf-8") as source:
+        for line in source:
+            if line.strip():
+                row = json.loads(line)
+                key = row["id"]
+                if key in wanted:
+                    require(key not in result, f"Duplicate trajectory {key}")
+                    result[key] = row
+    require(result and result.keys() == wanted, "Incomplete trajectory history")
+    return result
+
+
+def search_check(args, ids, params, haystacks):
+    require(not args.final, "Search checks are development only")
+    by_id = {row["id"]: row for row in load_questions(args.data_root, args.domain)}
+    selected = []
+    for key in ids:
+        row = by_id[key]
+        spec = row["eval_function"]
+        if metrics.eval_name(spec) in {"norm_phrase_set_match", "norm_phrase_set_match_ordered"}:
+            _, options = metrics.parse_eval_function_spec(spec)
+            selected.append((row, options))
+    selected = selected[:args.sample or None]
+    require(selected, "No development phrase questions for this domain")
+    wanted = {tid for row, _ in selected for tid in haystacks[row["id"]]}
+    pool = trajectories(args.data_root / "trajectories.jsonl", wanted)
+    results = []
+    for row, options in selected:
+        memory = AgentOSMemory(params)
+        for tid in haystacks[row["id"]]:
+            memory.insert(pool[tid])
+        image = resolve_question_image(args.data_root, row.get("image"))
+        start = perf_counter()
+        items = memory.query(row["question"], image)
+        seconds = perf_counter() - start
+        memory.close()
+        text = "\n".join(item["value"] for item in items)
+        found = metrics.norm_phrase_set_match(text, row["answer"], **options)
+        results.append({"id": row["id"], "all_phrases": found, "seconds": seconds})
+    summary = {
+        "count": len(results),
+        "all_phrases_fraction": sum(r["all_phrases"] for r in results) / len(results),
+        "mean_query_seconds": sum(r["seconds"] for r in results) / len(results),
+    }
+    print(json.dumps(summary))
+    write_json(args.output_dir / "search_summary.json", summary)
+    write_json(args.output_dir / "search.json", {**summary, "results": results})
+
+
+def answer(args, ids, params, haystacks):
+    ids = ids[:args.sample or None]
+    budget = AnswerBudget(int(args.max_usd * UNITS))
+    budget.check(len(ids), params["maxTokens"])
+    if args.preflight:
+        return
+    for name in ("READER_BASE_URL", "READER_API_KEY", "OPENAI_API_KEY"):
+        require(os.environ.get(name), f"Set {name} for the answer stage")
+    wanted = {tid for key in ids for tid in haystacks[key]}
+    register_memory(AgentOSMemory)
+    run_eval.METHODS.update(METHODS)
+    # Each SDK attempt must have its own reservation. Do not allow implicit retries.
+    harness.OPENAI_MAX_RETRIES = metrics.OPENAI_MAX_RETRIES = 0
+    run_eval.build_memory_config = lambda args, data_root: {
+        "memory_type": AgentOSMemory.memory_type, "memory_params": params,
+    }
+    harness.load_trajectories = lambda path: trajectories(path, wanted)
+
+    # Keep the address out of run_args.json. The official reader catches HTTP 400
+    # and scores empty text, so convert that failure before it reaches the handler.
+    client = harness.create_async_client
+    read = harness.call_reader_model_async
+    harness.create_async_client = lambda base_url, api_key_env, api_key_file: client(
+        os.environ["READER_BASE_URL"], api_key_env, api_key_file
+    )
+
+    async def strict_reader(client, args, messages):
+        settle = budget.reserve(harness.build_reader_request(args, messages))
+        try:
+            text, usage = await read(client, args, messages)
+        except harness.BadRequestError:
+            raise RuntimeError("Reader rejected the request (HTTP 400)") from None
+        settle(usage)
+        return text, usage
+
+    # The scorer discards usage after parsing the message. Account for it at
+    # the client's create boundary so the official judge prompt stays intact.
+    judge_client = metrics._create_openai_client
+
+    def metered_judge(**kwargs):
+        client = judge_client(**kwargs)
+        create = client.chat.completions.create
+
+        def metered_create(**request):
+            settle = budget.reserve(request)
+            response = create(**request)
+            settle(harness.extract_usage_dict(response))
+            return response
+
+        client.chat.completions.create = metered_create
+        return client
+
+    harness.call_reader_model_async = strict_reader
+    metrics._create_openai_client = metered_judge
+    sys.argv = [
+        "evaluation.run_eval", "--method", args.method, "--data-root", str(args.data_root),
+        "--tier", args.tier, "--domain", args.domain, "--output-dir", str(args.output_dir),
+        "--reader-model", READER, "--reader-api-key-env", "READER_API_KEY",
+        "--reader-base-url", "READER_BASE_URL", "--evaluator-model", JUDGE,
+        "--max-completion-tokens", str(READER_OUTPUT),
+        "--evaluator-max-completion-tokens", str(JUDGE_OUTPUT),
+        "--reader-max-concurrent-requests", "1",
+        "--memory-context-max-tokens", str(params["maxTokens"]),
+        "--prompt-build-max-workers", str(args.prompt_build_max_workers),
+        "--question-ids", *ids,
+    ]
+    run_eval.main()
+    print(f"Run spend including outstanding reservations USD {budget.used() / UNITS:.9f}")
+
+
+def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--stage", choices=["search-check", "answer"], required=True)
+    parser.add_argument("--method", choices=METHODS, required=True)
+    parser.add_argument("--domain", choices=["web", "enterprise"], required=True)
+    parser.add_argument("--tier", choices=["small", "medium"], default="small")
+    parser.add_argument("--data-root", type=Path, required=True)
+    parser.add_argument("--index", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--notes-model", default="gpt-6-luna")
+    parser.add_argument("--prompt-build-max-workers", type=int, default=1)
+    parser.add_argument("--max-usd", type=Decimal, required=True)
+    parser.add_argument("--preflight", action="store_true")
+    parser.add_argument("--sample", type=int, default=0)
+    parser.add_argument("--final", action="store_true")
+    args = parser.parse_args()
+    require(args.prompt_build_max_workers == 1,
+            "Use --prompt-build-max-workers 1. A timed query would wait behind other workers on the shared pipe.")
+    require(not args.preflight or args.stage == "answer", "--preflight requires answer")
+    require(args.max_usd.is_finite() and 0 <= args.max_usd <= 9_000_000, "Invalid --max-usd")
+    require(args.max_usd > 0 or (args.stage == "search-check" and os.getenv("LME_FAKE") == "1"),
+            "Paid stages require --max-usd above zero")
+    os.environ["LME_MAX_USD"] = str(args.max_usd)
+    if not os.environ.get("LME_SPEND_FILE"):
+        os.environ["LME_SPEND_FILE"] = str(args.output_dir.resolve() / "spend.json")
+    require(args.sample >= 0, "Sample must be nonnegative")
+    require(not args.output_dir.exists() or not any(args.output_dir.iterdir()), "Use a fresh output directory")
+    require(not args.final or args.stage == "answer", "--final applies only to answer")
+    # Only this allowlist can populate the harness arguments. An empty list means all upstream.
+    command = ["node", HERE / "dev-split.mjs", "--questions", args.data_root / "questions.jsonl",
+               "--domain", args.domain]
+    if args.final:
+        command.append("--final")
+    ids = json.loads(subprocess.check_output(command))
+    require(ids, "No permitted questions")
+    setting = args.method.removeprefix("agentos_")
+    params = json.loads((HERE / f"{setting}.json").read_text(encoding="utf-8"))
+    params.update(index=str(args.index.resolve()), notesModel=args.notes_model)
+    if not args.preflight:
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+    haystacks = load_haystack(args.data_root, args.tier)
+    stage = search_check if args.stage == "search-check" else answer
+    try:
+        stage(args, ids, params, haystacks)
+    except OpenAIError as exc:
+        # Provider messages can echo the supplied key or endpoint.
+        raise RuntimeError(f"{type(exc).__name__} during {args.stage}, "
+                           f"HTTP status {getattr(exc, 'status_code', 'unknown')}") from None
+    AgentOSMemory.shutdown()
+
+
+if __name__ == "__main__":
+    main()
