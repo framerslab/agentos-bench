@@ -1,0 +1,1 @@
+{ "setting": "accurate", "maxTokens": 24000, "candidates": 40, "rounds": 6, "model": "gpt-6-luna" }
