@@ -166,7 +166,10 @@ def trajectories(path, wanted):
     with open(path, encoding="utf-8") as source:
         for line in source:
             if line.strip():
-                row = json.loads(line)
+                try:
+                    row = json.loads(line)
+                except ValueError as err:
+                    raise RuntimeError(f"Invalid trajectory JSON in {Path(path).name}") from err
                 key = row["id"]
                 if key in wanted:
                     require(key not in result, f"Duplicate trajectory {key}")
@@ -441,9 +444,12 @@ def answer(args, ids, params, haystacks):
 def report_final(args, ids, params):
     """Mark a complete final run, the only kind to build a package from. The settings were tuned on
     the development questions, so the others are the fairer figure."""
-    tuned = set(json.loads(subprocess.check_output(
-        ["node", HERE / "dev-split.mjs", "--questions", args.data_root / "questions.jsonl", "--domain", args.domain])))
-    rows = [json.loads(line) for line in (args.output_dir / "per_question.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    try:
+        tuned = set(json.loads(subprocess.check_output(
+            ["node", HERE / "dev-split.mjs", "--questions", args.data_root / "questions.jsonl", "--domain", args.domain])))
+        rows = [json.loads(line) for line in (args.output_dir / "per_question.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    except ValueError as err:
+        raise RuntimeError("Invalid JSON in final run records") from err
     parts = {"development": [r for r in rows if r["question_id"] in tuned],
              "held_out": [r for r in rows if r["question_id"] not in tuned]}
     require(sorted(r["question_id"] for r in rows) == sorted(ids), "The records do not cover every question")
@@ -519,6 +525,8 @@ def main():
     try:
         stage(args, ids, params, haystacks)
     except ValueError:
+        if args.stage != "answer":
+            raise
         raise RuntimeError("Evaluator returned an unreadable judgement") from None
     except OpenAIError as exc:
         # Provider messages can echo the supplied key or endpoint.

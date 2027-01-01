@@ -1762,15 +1762,15 @@ assert [r["right"] for r in saved["brief.json"]["results"]] == [True, True], sav
 
 with tempfile.TemporaryDirectory() as root:
     stage_calls = [0]
-    def malformed_stage(*_a):
+    def malformed_judge_stage(*_a):
         stage_calls[0] += 1
         raise ValueError("unterminated string: SECRET_JUDGE_PAYLOAD")
     sys.argv = [
-        "run.py", "--stage", "brief-check", "--method", "agentos_balanced", "--domain", "web",
+        "run.py", "--stage", "answer", "--method", "agentos_balanced", "--domain", "web",
         "--data-root", root, "--index", root, "--output-dir", root + "/out", "--max-usd", "1",
     ]
     with patch.object(run.subprocess, "check_output", lambda cmd: json.dumps(["q1"])), \
-         patch.object(run, "brief_check", malformed_stage):
+         patch.object(run, "answer", malformed_judge_stage):
         try:
             run.main()
             raise AssertionError("Expected RuntimeError from malformed judge JSON")
@@ -1778,6 +1778,21 @@ with tempfile.TemporaryDirectory() as root:
             assert str(err) == "Evaluator returned an unreadable judgement", str(err)
             assert "SECRET_JUDGE_PAYLOAD" not in str(err)
     assert stage_calls[0] == 1, stage_calls[0]
+
+    # Non-answer stages must propagate ordinary ValueErrors without mislabeling them as judge failures.
+    def ordinary_value_error(*_a):
+        raise ValueError("bad eval_function spec")
+    sys.argv = [
+        "run.py", "--stage", "search-check", "--method", "agentos_balanced", "--domain", "web",
+        "--data-root", root, "--index", root, "--output-dir", root + "/out2", "--max-usd", "1",
+    ]
+    with patch.object(run.subprocess, "check_output", lambda cmd: json.dumps(["q1"])), \
+         patch.object(run, "search_check", ordinary_value_error):
+        try:
+            run.main()
+            raise AssertionError("Expected ValueError to propagate from search-check")
+        except ValueError as err:
+            assert "bad eval_function spec" in str(err), str(err)
 `], { env, cwd: vendor, timeout: 10000 });
 });
 

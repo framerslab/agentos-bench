@@ -117,12 +117,43 @@ describe('Option B aggregator percentiles, reranker attribution, and shard valid
         p95LatencyMs: number;
         meanLatencyMs: number;
         reranker: string;
+        publicName: string;
+        latencyScope: string;
       };
       // Sorted latencies 100..2000 (n=20): mean=1050, p50=1050, p95=1905 (pre-fix 0.5/0.95 yielded 109.5/118.05)
       expect(cfg.meanLatencyMs).toBe(1050);
       expect(cfg.p50LatencyMs).toBe(1050);
       expect(cfg.p95LatencyMs).toBe(1905);
       expect(cfg.reranker).toBe('none');
+      expect(cfg.publicName).toContain('no cross-encoder rerank');
+      expect(cfg.latencyScope).toBe(
+        'End-to-end per case: haystack ingest + hybrid recall + reader generation (prior to judge scoring)',
+      );
+
+      for (const [mode, expectedReranker, expectedPublic] of [
+        ['local', 'local:cross-encoder/ms-marco-MiniLM-L6-v2', 'local MiniLM-L6 ONNX cross-encoder ($0)'],
+        ['cohere', 'cohere:rerank-v3.5', 'Cohere rerank-v3.5'],
+      ] as const) {
+        const modeReceipt = await optionBAgg.aggregateLongMemEvalOptionB({
+          suite: 'longmemeval-s-unseen',
+          shardPaths: [shardFile],
+          datasetPath: datasetFile,
+          readerModel: 'gpt-6.2-sol',
+          embedderModel: 'text-embedding-3-small',
+          rerankMode: mode,
+          fprProbes: 0,
+          crossJudgeModel: 'off',
+          invokeChatFn: async () => ({ text: 'yes', tokensIn: 10, tokensOut: 1 }),
+        });
+        const modeCfg = Object.values(modeReceipt.configurations)[0] as {
+          reranker: string;
+          publicName: string;
+          latencyScope: string;
+        };
+        expect(modeCfg.reranker).toContain(expectedReranker);
+        expect(modeCfg.publicName).toContain(expectedPublic);
+        expect(modeCfg.latencyScope).toContain('cross-encoder rerank');
+      }
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
