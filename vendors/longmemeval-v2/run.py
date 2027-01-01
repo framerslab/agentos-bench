@@ -349,9 +349,13 @@ def main():
     setting = args.method.removeprefix("agentos_")
     params = json.loads((HERE / f"{setting}.json").read_text(encoding="utf-8"))
     override = json.loads(args.override or "{}")
-    require(isinstance(override, dict) and override.keys() <= {"maxTokens", "candidates", "rounds", "reranked"}
-            and all(type(value) is int and value > 0 for value in override.values()),
-            "--override takes positive whole numbers for maxTokens, candidates, reranked and rounds")
+    numbers = {"maxTokens", "candidates", "rounds", "reranked", "briefTokens", "briefLimit"}
+    words = {"briefModel", "briefEffort"}
+    require(isinstance(override, dict) and override.keys() <= numbers | words
+            and all(type(override[key]) is int and override[key] > 0 for key in override.keys() & numbers)
+            and all(type(override[key]) is str and override[key] for key in override.keys() & words),
+            "--override takes whole numbers for maxTokens, candidates, reranked, rounds, briefTokens and briefLimit, "
+            "and names for briefModel and briefEffort")
     params.update(override, index=str(args.index.resolve()), notesModel=args.notes_model)
     if override:
         print(f"Tuning run with {json.dumps(override, sort_keys=True)}", flush=True)

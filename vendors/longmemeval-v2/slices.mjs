@@ -7,7 +7,7 @@ export function keyFor(trajectory, model) {
   const { id } = trajectory;
   requireValue(typeof id === 'string' && /^[\w.-]+$/.test(id), 'Invalid trajectory id');
   const digest = createHash('sha256')
-    .update(JSON.stringify([4, model, embeddingModel, dimensions, fake, trajectory])).digest('hex');
+    .update(JSON.stringify([5, model, embeddingModel, dimensions, fake, trajectory])).digest('hex');
   return id + '-' + digest;
 }
 
