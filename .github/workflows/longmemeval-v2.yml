@@ -103,7 +103,7 @@ jobs:
           npm install --prefix vendors/agentos --no-save --no-package-lock --no-audit --no-fund "$PWD/$tarball"
           rm -rf .agentos-src "$PWD/$tarball"
           test -f vendors/agentos/node_modules/@framers/agentos/package.json
-          node -e "const r = require('node:module').createRequire('./vendors/agentos/package.json'); r.resolve('@framers/agentos/memory/page-atlas');"
+          node -e "const r = require('node:module').createRequire(require('node:path').resolve('vendors/agentos/package.json')); r.resolve('@framers/agentos/memory/page-atlas');"
       - name: Check the protocol
         env:
           LME_REQUIRE_VENDOR: '1'
@@ -210,7 +210,7 @@ jobs:
           LME_REQUIRE_VENDOR: '1'
         run: |
           test -f vendors/agentos/node_modules/@framers/agentos/package.json
-          node -e "const r = require('node:module').createRequire('./vendors/agentos/package.json'); r.resolve('@framers/agentos/memory/page-atlas');"
+          node -e "const r = require('node:module').createRequire(require('node:path').resolve('vendors/agentos/package.json')); r.resolve('@framers/agentos/memory/page-atlas');"
           pnpm exec tsc --noEmit --target es2022 --module esnext --moduleResolution bundler --strict --skipLibCheck tests/LongMemEvalV2.spec.ts
           pnpm exec vitest run tests/LongMemEvalV2.spec.ts
       - name: Download the pinned histories and question images
