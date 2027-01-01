@@ -390,7 +390,8 @@ def answer(args, ids, params, haystacks):
                     break
             except (APIConnectionError, APIStatusError) as error:
                 # Preserve upstream BadRequestError recovery while redacting any echoed prompt body.
-                if isinstance(error, harness.BadRequestError) or getattr(error, "status_code", None) == 400:
+                status_code = getattr(error, "status_code", None)
+                if status_code == 400 or (status_code is None and isinstance(error, harness.BadRequestError)):
                     try:
                         redacted = harness.BadRequestError(
                             "Reader rejected the request (HTTP 400)",
