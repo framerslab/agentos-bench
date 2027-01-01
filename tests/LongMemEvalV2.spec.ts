@@ -361,10 +361,10 @@ it('writes a page once in plain words and names the element an action touched', 
     assert.deepEqual(lines, [
       '## navigation "Main"',
       'link "HOME"',
-      'combobox "Grade" options: Coarse | [Fine]',
+      'combobox "Grade" has 2 options: Coarse | [Fine]',
       'checkbox "Sealed" (not checked)',
       'button "Stamp" (disabled)',
-      '## table "Crates"',
+      '## table "Crates" (2 rows)',
       'table columns: Crate | Weight',
       'row: Oak | 40',
       'row: Oak | 40',
@@ -389,8 +389,8 @@ it('writes a page once in plain words and names the element an action touched', 
       "combobox 'Tone' value=''",
     ].join('\n')).lines;
     assert.match(choices[0], /Item 79 \| \[Last\] \| and 1 more$/);
-    assert.equal(choices[1], 'combobox "Size" (= Custom) options: Small (disabled)');
-    assert.equal(choices[2], 'listbox "Finish" options: [(blank)] | [Gloss] (disabled)');
+    assert.equal(choices[1], 'combobox "Size" (= Custom) has 1 option: Small (disabled)');
+    assert.equal(choices[2], 'listbox "Finish" has 2 options: [(blank)] | [Gloss] (disabled)');
     assert.equal(choices[3], 'combobox "Tone" (= (blank))');
     assert.deepEqual(outline([
       "button 'Go'", "button 'Go'", "heading 'Port'", "  link 'Port'",

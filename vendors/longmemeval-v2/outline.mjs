@@ -96,6 +96,29 @@ function quote(name) {
 }
 
 // The words of a control: its name, then any visible text the name does not already contain.
+// How many tabs, menu items, choices or rows an area holds, so that "the fourth tab" can be checked.
+const counted = {
+  tablist: ['tab', /^tab$/i], menu: ['item', /^menuitem/i], menubar: ['item', /^menuitem/i],
+  radiogroup: ['choice', /^radio$/i], table: ['row', /^row$/i], grid: ['row', /^row$/i], treegrid: ['row', /^row$/i],
+};
+
+function census(node) {
+  const rule = counted[node.role.toLowerCase()];
+  if (!rule) return '';
+  let count = 0;
+  const visit = parent => {
+    for (const child of parent.children) {
+      // An area of the same kind inside this one counts its own.
+      if (child.role.toLowerCase() === node.role.toLowerCase()) continue;
+      const header = rule[0] === 'row' && child.children.length && child.children.every(cell => cell.role === 'columnheader');
+      if (rule[1].test(child.role) && !header) count++;
+      visit(child);
+    }
+  };
+  visit(node);
+  return count ? ' (' + count + ' ' + rule[0] + (count === 1 ? '' : 's') + ')' : '';
+}
+
 function describe(node) {
   const texts = textsOf(node);
   const name = node.name || texts.join(' ');
@@ -107,7 +130,8 @@ function describe(node) {
   let line = node.role.toLowerCase() + ' ' + (name ? quote(name) : '(no name)') + states(node, !shown.some(selected));
   if (extra.length) line += ' shows ' + quote(extra.join(' '));
   if (options.length) {
-    line += ' options: ' + shown.map(child => {
+    // The count is a fact of this recording: a question may ask for an option the list never had.
+    line += ' has ' + options.length + (options.length === 1 ? ' option: ' : ' options: ') + shown.map(child => {
       const label = child.name || '(blank)';
       const disabled = String(child.has.disabled).toLowerCase() === 'true';
       return (selected(child) ? '[' + label + ']' : label) + (disabled ? ' (disabled)' : '');
@@ -193,7 +217,7 @@ function render(node, lines) {
     } else {
       const role = child.role.toLowerCase();
       if (area.test(child.role) && (child.name || /^(?:navigation|main|banner|contentinfo|complementary|dialog|alertdialog|tablist)$/.test(child.role))) {
-        lines.push('## ' + (areaNames[role] ?? role) + (child.name ? ' ' + quote(child.name) : ''));
+        lines.push('## ' + (areaNames[role] ?? role) + (child.name ? ' ' + quote(child.name) : '') + census(child));
       } else if (child.name && !area.test(child.role) && !/^RootWebArea$|^Iframe$/i.test(child.role)) {
         if (!key(textsOf(child).join(' ')).includes(key(child.name))) lines.push(child.name);
       }

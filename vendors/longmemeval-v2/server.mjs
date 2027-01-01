@@ -25,6 +25,17 @@ async function open(view, config) {
     requireValue(tuned[key] === undefined ? key === 'reranked' : Number.isSafeInteger(tuned[key]) && tuned[key] > 0,
       'Invalid ' + key);
   }
+  // A tuning run may also swap the model that writes the evidence brief, or leave the brief out.
+  if (config.briefModel === 'none') delete tuned.brief;
+  else if (tuned.brief || config.briefModel) {
+    tuned.brief = { tokens: 32000, limit: 700, ...tuned.brief };
+    for (const [key, name] of [['briefModel', 'model'], ['briefEffort', 'effort'], ['briefTokens', 'tokens'], ['briefLimit', 'limit']]) {
+      if (config[key] !== undefined) tuned.brief[name] = config[key];
+    }
+    const { model, effort, tokens, limit } = tuned.brief;
+    requireValue(typeof model === 'string' && model && (effort === undefined || typeof effort === 'string') &&
+      Number.isSafeInteger(tokens) && tokens > 0 && Number.isSafeInteger(limit) && limit > 0, 'Invalid brief settings');
+  }
   await warm();
   views.set(view, {
     config: tuned, index: resolve(index),

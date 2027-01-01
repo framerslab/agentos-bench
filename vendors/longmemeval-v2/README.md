@@ -42,9 +42,11 @@ The splitter sorts IDs by SHA-256 within each domain. It takes 45 per domain for
 
 | Setting | Search | Text target | Time target |
 | --- | --- | ---: | ---: |
-| fast | Embed the question and rerank locally | 10,800 tokens | About 1.5 s |
-| balanced | One Luna call suggests searches | 14,000 tokens | Under 6 s |
-| accurate | Up to six rounds can search or open session parts | 24,000 tokens | Under 60 s |
+| fast | Embed the question and rerank locally | 10,800 tokens | Under 1 s |
+| balanced | One Luna call suggests searches, and Luna writes an evidence brief from 32,000 tokens of records | 14,000 tokens | About 5 s |
+| accurate | Up to three rounds can search or open session parts, and Sol writes the brief from 70,000 tokens | 24,000 tokens | Under 60 s |
+
+The evidence brief is the part that helps most with questions built on a false assumption. The fixed reader is a small model and tends to answer "unknown" to them. A larger model reads more records than the reader is given, checks what the question takes for granted against them, and writes what they establish. The brief goes to the reader ahead of the records. Its time counts as query time, as for the official baselines that run a model at query time.
 
 The last two settings send any question image to Luna. Balanced logs a malformed decision and searches the original question. Accurate retries once per round before doing the same. The reader receives the question image in every setting.
 
