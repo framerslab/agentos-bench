@@ -1612,7 +1612,7 @@ AgentOSMemory.shutdown()
         const req = createRequire(join(root, 'package.json'));
         const bundledNatural = req('natural');
         const runtime = await import(pathToFileURL(join(root, 'vendors/longmemeval-v2/runtime.mjs')).href);
-        const atlasMod = await import(pathToFileURL(join(root, 'vendors/longmemeval-v2/atlas.mjs')).href);
+        const searchMod = await import(pathToFileURL(join(root, 'vendors/longmemeval-v2/search.mjs')).href);
         const bm25 = new runtime.BM25Index();
         const probe = 'The operator went through and between panels about calibrate_azimuth';
         bm25.addDocument('doc-1', probe);
@@ -1620,7 +1620,7 @@ AgentOSMemory.shutdown()
           ['through', 'between', 'about'].map(w => [w, bm25.search(w, 5).length]),
         );
         const operatorHits = bm25.search('operator', 5).length;
-        const atlasWords = [...new atlasMod.PageAtlas().words(probe)];
+        const atlasWords = [...new searchMod.View().atlas.words(probe)];
         console.log(JSON.stringify({
           stopwords: bundledNatural.stopwords,
           stopHits,
