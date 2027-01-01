@@ -6,7 +6,7 @@ import { Atlas, outlinesOf, place, titleOf } from './atlas.mjs';
 import { investigate, missed, show, tally } from './brief.mjs';
 import { identity } from './outline.mjs';
 import { checkPremise, preparePages } from './premise.mjs';
-import { clip, shorter } from './slices.mjs';
+import { clip } from './slices.mjs';
 
 const vendor = createRequire(new URL('../agentos/package.json', import.meta.url));
 const pinned = vendor('./package.json').dependencies['@framers/agentos'];
@@ -496,6 +496,9 @@ export function pack(docs, notes, limit) {
   return items;
 }
 
+// A record in fewer characters. It ends with a whole line and says that it was cut.
+const within = (text, size) => text.length <= size ? text : text.slice(0, boundary(text, 0, size - cut.length)).trimEnd() + cut.trimEnd();
+
 // Every lookup, including the ones the brief's writer asks for, stays in this view.
 export async function query(view, config, question, image, budget) {
   requireValue(view.sessions.size && question?.trim(), 'Query needs an inserted session and a question');
@@ -527,8 +530,15 @@ export async function query(view, config, question, image, budget) {
     // The reader has less room than the writer had. Long records share it, so that none is cut away.
     const room = config.maxTokens - Math.ceil((text.length + reading.length) / 3.2);
     const share = Math.max(500, Math.floor(0.9 * room / (cited.length || 1)));
-    const fitted = cited.map(doc => doc.text.length <= share * 3.2 ? doc : { ...doc, text: shorter(doc.page ?
-      view.atlas.record(doc.page, { limit: Math.floor(share * 0.6), room: Math.floor(share * 0.15), said: loaded.said }) + view.beside(doc.page, loaded) : doc.text, share) });
+    const size = Math.floor(share * 3.2);
+    const fitted = cited.map(doc => {
+      if (doc.text.length <= size) return doc;
+      if (!doc.page) return { ...doc, text: within(doc.text, size) };
+      // What the search matched on the page stays, and the rest of its record gives way.
+      const beside = within(view.beside(doc.page, loaded), size >> 1);
+      const record = view.atlas.record(doc.page, { limit: Math.floor(share * 0.6), room: Math.floor(share * 0.15), said: loaded.said });
+      return { ...doc, text: within(record, size - beside.length) + beside };
+    });
     docs = [...fitted, ...new Set([...others, ...first, ...seen].filter(doc => !cited.includes(doc)))];
   } else {
     const since = performance.now();
@@ -543,7 +553,8 @@ export async function query(view, config, question, image, budget) {
   }
   const items = pack(docs, notes, config.maxTokens);
   spent('query', begun);
-  // A query with an outage still has an answer. Ten of them mean that the provider is down.
-  if (budget.outage) requireValue(++outages < 10, 'The provider failed in ten queries');
+  // A query that lost its vectors or its brief still has an answer. Ten in a row mean that the provider is down.
+  outages = budget.outage ? outages + 1 : 0;
+  requireValue(outages < 10, 'The provider failed in ten queries in a row');
   return items;
 }

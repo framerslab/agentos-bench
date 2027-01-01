@@ -45,8 +45,9 @@ const compare = 'Several readers wrote the briefs above, each alone. First put t
 const gather = 'Look up what is missing. When nothing is, reply with the word ready. The brief comes after that.';
 
 // Nobody can use a brief that leaves the question open. The writer then has to weigh what it has read.
-// "The records do not support a choice" speaks of the records. An answer speaks of the site.
-const undecided = /\b(?:records?|evidence|excerpts?)\b[^.;]*?\b(?:do|does|did|can|could|is|are)(?: not|not|n['’]t)\b|\brecords? supports? (?:no|neither|none)\b|\b(?:no|none|neither)\b[^.;]*?\b(?:supported|evidenced|confirmed|established)\b|\b(?:cannot|can['’]t|could not|not possible to) (?:be )?(?:\w+ )?(?:determine|establish|confirm|identif|sa[iy]|tell|infer)|\bnot (?:\w+ )?(?:established|determined|supported|evidenced|confirmed|settled)\b|^\W*(?:unknown|not (?:known|available)|n\/a)\b|\b(?:undetermined|unclear)\b/i;
+// "The records do not support a choice" speaks of the records. "Attachments are not supported" speaks of
+// the site, and answers.
+const undecided = /\b(?:records?|evidence|excerpts?)\b[^.;]*?\b(?:do|does|did|can|could|is|are)(?: not|not|n['’]t)\b|\brecords? supports? (?:no|neither|none)\b|\b(?:no|none|neither)\b[^.;]*?\b(?:supported|evidenced|confirmed|established)\b|\b(?:cannot|can['’]t|could not|not possible to) (?:be )?(?:\w+ )?(?:determine|establish|confirm|identif|sa[iy]|tell|infer)|\bnot (?:\w+ )?(?:established|determined|evidenced)\b|^\W*not (?:\w+ )?(?:supported|confirmed|settled)\b|\bnot (?:\w+ )?(?:supported|confirmed|settled) (?:by|in|from) (?:\w+ ){0,2}(?:records?|evidence|excerpts?|sessions?)\b|^\W*(?:unknown|not (?:known|available)|n\/a)\b|\b(?:undetermined|unclear)\b/i;
 const denies = /\b(?:there (?:is|are|was|were) no|has no|have no|no such|nothing|does not exist|do not exist)\b/i;
 // What the site itself says stands in quotation marks. True, a letter or a number is an answer.
 const open = conclusion => !/^\W*(?:true|false|[A-Z][.:)]|\d)/i.test(conclusion) &&
@@ -140,7 +141,6 @@ function correspond({ model, limit, tier }, budget, trace) {
       if (!refused && !missed(error)) throw error;
       console.error(refused ? 'Brief request refused:' : 'Brief request failed:', error.message);
       if (refused) tally.refused++;
-      else budget.outage = true;
       trace.push({ name: refused ? 'refused' : 'failed' });
     }
   };
@@ -226,12 +226,12 @@ async function read(settings, question, shown, look, send, trace, order) {
 // Readers differ in what they notice, and the same one does when the records come in another order.
 const orders = [undefined, records => [...records].reverse(), records => [...records.slice(records.length >> 1), ...records.slice(0, records.length >> 1)]];
 
-// A conclusion without its wording: the letter of a choice, True or False, or its words alone, with
+// A conclusion without its wording: the letters of its choices, True or False, or its words alone, with
 // every sign and decimal point of a number. "B or C" and "True or False, it depends" stay what they are.
 function gist(text) {
   const conclusion = conclusionOf(text).replace(/\(?indirect evidence\)?/gi, '').trim();
-  const [, letter] = conclusion.match(/^\W*(?:option |choice )?([A-Z])(?=\s*(?:[^\w\s]|$))/) ?? [];
-  if (letter && !/\b(?:or|and|nor)\s+[A-Z]\b/.test(conclusion)) return letter;
+  const [, letters] = conclusion.match(/^\W*(?:[Oo]ptions? |[Cc]hoices? )?([A-Z](?:(?:\s*[,/&]\s*(?:and )?|\s+and\s+)[A-Z])*)(?=\s*(?:[^\w\s]|$))/) ?? [];
+  if (letters && !/\b(?:or|nor)\s+[A-Z]\b/.test(conclusion)) return [...new Set(letters.match(/[A-Z]/g))].sort().join(' ');
   const [, claim] = conclusion.match(/^\W*(true|false)\b/i) ?? [];
   if (claim && !/\b(?:or|nor)\b/i.test(conclusion)) return claim.toLowerCase();
   return (conclusion.toLowerCase().match(/(?<![\p{L}\p{N}])-?\d+(?:[.,]\d+)*(?!\p{L})|[\p{L}\p{N}]+/gu) ?? []).join(' ');
@@ -273,7 +273,10 @@ export async function investigate(settings, question, image, look, budget) {
       ({ text, cited } = firm[0] ?? briefs[0]);
     }
   }
-  if (!text) tally.without++;
+  if (!text) {
+    tally.without++;
+    if (trace.some(({ name }) => name === 'failed')) budget.outage = true;
+  }
   if (process.env.LME_TRACE_FILE) {
     // The query does not wait for its own log.
     appendFile(process.env.LME_TRACE_FILE, JSON.stringify({ question, trace, brief: text, cited: cited.map(({ id }) => id), read: [...seen.keys()] }) + '\n')
