@@ -628,13 +628,17 @@ print(json.dumps(results))
           memoryMode: 'full-cognitive',
           replayMode: 'ingest',
           sessionRetrieval: true,
+          concurrency: 1,
         },
       );
       await sharedVec.shutdown();
 
       expect(isolatedRun.cases.every((c) => !c.error)).toBe(true);
       expect(seenSystemPrompts).toHaveLength(2);
+      expect(seenSystemPrompts[0]).toContain('Question asked on: 2023-06-15');
+      expect(seenSystemPrompts[0]).toContain('Prophet-6');
       // Case 2 ('case-beta') MUST receive its Stage-2 raw chunks ('Juno-106') without Case 1's 'Prophet-6' summary!
+      expect(seenSystemPrompts[1]).toContain('Question asked on: 2023-07-20');
       expect(seenSystemPrompts[1]).not.toContain('Prophet-6');
       expect(seenSystemPrompts[1]).toContain('Juno-106');
       const betaEvidence = (

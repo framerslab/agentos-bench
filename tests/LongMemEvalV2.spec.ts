@@ -1592,19 +1592,11 @@ AgentOSMemory.shutdown()
 `, indexDir], { env: nonFakeEnv, cwd: dir, encoding: 'utf8', timeout: 30000 });
 
     // Verify bundled natural.stopwords parity when isolated from host node_modules.
+    // Note: `ensure_runtime_extracted()` registers an `atexit` handler removing its
+    // staging folder when the Python process exits, so run the Node probe inside the
+    // live Python process while the extracted runtime directory exists.
     const emptyHostNm = mkdtempSync(join(tmpdir(), 'lme-empty-nm-'));
     try {
-      const extractedRoot = execFileSync('python3', ['-B', '-c', String.raw`
-import sys
-sys.path.insert(0, sys.argv[1])
-from agentos_page_atlas_memory import ensure_runtime_extracted
-print(ensure_runtime_extracted())
-`, dir], {
-        env: { ...env, AGENTOS_NODE_MODULES: emptyHostNm },
-        cwd: emptyHostNm,
-        encoding: 'utf8',
-      }).trim();
-
       const hostVendorResolver = createRequire(vendorPkg);
       const hostPageAtlasPath = hostVendorResolver.resolve('@framers/agentos/memory/page-atlas');
       const hostNatural = createRequire(hostPageAtlasPath)('natural');
@@ -1612,7 +1604,7 @@ print(ensure_runtime_extracted())
       expect(Array.isArray(expectedStopwords)).toBe(true);
       expect(expectedStopwords.length).toBeGreaterThan(150);
 
-      const parityJson = execFileSync(process.execPath, ['--input-type=module', '-e', String.raw`
+      const nodeProbe = String.raw`
         import { createRequire } from 'node:module';
         import { join } from 'node:path';
         import { pathToFileURL } from 'node:url';
@@ -1630,7 +1622,24 @@ print(ensure_runtime_extracted())
           bm25Tokens,
           atlasWords,
         }));
-      `, extractedRoot], { env, cwd: emptyHostNm, encoding: 'utf8' });
+      `;
+
+      const parityJson = execFileSync('python3', ['-B', '-c', String.raw`
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+from agentos_page_atlas_memory import ensure_runtime_extracted
+root = ensure_runtime_extracted()
+out = subprocess.check_output(
+    [sys.argv[2], "--input-type=module", "-e", sys.argv[3], str(root)],
+    cwd=sys.argv[4],
+    text=True,
+)
+print(out, end="")
+`, dir, process.execPath, nodeProbe, emptyHostNm], {
+        env: { ...env, AGENTOS_NODE_MODULES: emptyHostNm },
+        cwd: emptyHostNm,
+        encoding: 'utf8',
+      });
 
       const parity = JSON.parse(parityJson.trim());
       expect(parity.stopwords).toEqual(expectedStopwords);
