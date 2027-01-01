@@ -285,7 +285,7 @@ describe('GMI vs. Lightweight Agent usage tap, SSE parsing, percentiles, and wri
         scenario: mockScenario,
         args,
         usageTap: tap,
-        spendLedger: { totalUsd: 0, add() {}, assertWithinCap() {} },
+        spendLedger: gmiEval.createSpendLedger(10),
         runtime: {
           version: '0.28.0',
           supportsNeighborExpansion: true,
@@ -597,7 +597,13 @@ print(json.dumps(results))
         embeddingManager: charEmbedder,
       });
       const summarizer = new SessionSummarizer({
-        llmInvoker: async (_sys, user) => `Session summary: ${user.slice(0, 140)}`,
+        modelId: 'mock-summarizer',
+        invoker: async (_sys, user) => ({
+          text: `Session summary: ${user.slice(0, 140)}`,
+          tokensIn: 10,
+          tokensOut: 10,
+          model: 'mock-summarizer',
+        }),
       });
 
       const seenSystemPrompts: string[] = [];
@@ -858,7 +864,7 @@ describe('Fail-closed PremiseGuard writeback, LoCoMo multimodal/scoreless parity
     expect(n500.latencyPercentileAuditNote).toContain('4,801 ms');
     expect(unseen.latencyPercentileAuditNote).toContain('5,267 ms');
     expect(gmi.accountingAuditNote).toContain('latencyMs.mean');
-    expect(readme).toContain('Latency percentile audit note');
+    expect(readme).toContain('Option B latency percentile audit note');
     expect(readme).toContain('Accounting audit note');
   });
 });

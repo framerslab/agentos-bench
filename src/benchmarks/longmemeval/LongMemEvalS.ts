@@ -2315,18 +2315,26 @@ export async function runFullCognitiveCase(
     }
 
     // Build a per-call weight override when --ablate-signal is set; otherwise
-    // prefer FACTUAL_SCORING_WEIGHTS when exported by @framers/agentos.
-    const scoringWeights = ctx.config.ablateSignal
-      ? { [ctx.config.ablateSignal]: 0 }
-      : undefined;
+    // prefer FACTUAL_SCORING_WEIGHTS (falling back to the matching 0.27+ weight
+    // vector on @framers/agentos@0.21.9 so historical `at` timestamps rank on
+    // similarity rather than decaying strength/recency).
+    const FALLBACK_FACTUAL_SCORING_WEIGHTS: Record<string, number> = {
+      similarity: 0.78,
+      strength: 0.08,
+      recency: 0.04,
+      emotionalCongruence: 0,
+      graphActivation: 0.05,
+      importance: 0.05,
+    };
     const rootAgentosMod = (await import('@framers/agentos')) as unknown as Record<
       string,
       unknown
     >;
-    const factualScoringWeights = (memModDynamic.FACTUAL_SCORING_WEIGHTS ??
-      rootAgentosMod.FACTUAL_SCORING_WEIGHTS) as Record<string, unknown> | undefined;
-    const effectiveHybridWeights = ctx.config.ablateSignal
-      ? { ...(factualScoringWeights ?? {}), [ctx.config.ablateSignal]: 0 }
+    const factualScoringWeights = ((memModDynamic.FACTUAL_SCORING_WEIGHTS ??
+      rootAgentosMod.FACTUAL_SCORING_WEIGHTS) as Record<string, number> | undefined) ??
+      FALLBACK_FACTUAL_SCORING_WEIGHTS;
+    const effectiveScoringWeights = ctx.config.ablateSignal
+      ? { ...factualScoringWeights, [ctx.config.ablateSignal]: 0 }
       : factualScoringWeights;
     const questionAtMs = parseHistoricalTimestampMs(c.questionDate);
     let maxHaystackAtMs: number | undefined;
@@ -2360,9 +2368,7 @@ export async function runFullCognitiveCase(
       } = {
         recallTopK: useTieredLocalHybrid ? recallTopK : retrievalTopK,
         neutralMood: true,
-        ...(effectiveHybridWeights !== undefined
-          ? { scoringWeights: effectiveHybridWeights }
-          : {}),
+        scoringWeights: effectiveScoringWeights,
         ...(effectiveRetrieveAtMs !== undefined ? { at: effectiveRetrieveAtMs } : {}),
         ...(useTieredLocalHybrid ? { overFetchMultiplier: Math.max(3, candidateMultiplier) } : {}),
         ...(effectiveNeighborWindow === 1
@@ -2413,8 +2419,14 @@ export async function runFullCognitiveCase(
         {
           topK: retrievalTopK,
           neutralMood: true,
-          policy: retrievalPolicy,
-          scoringWeights,
+          // Keep `minScore: 0` inside manager confidence gating unless explicitly
+          // specified on `retrievalPolicy`, so FactSupersession and LongMemEvalS's
+          // own `RETRIEVAL_SCORE_MIN` + top-1 fallback evaluate all ranked candidates.
+          policy: {
+            ...retrievalPolicy,
+            minScore: retrievalPolicy.minScore ?? 0,
+          },
+          scoringWeights: effectiveScoringWeights,
           hyde: hydeEnabled === true ? true : undefined,
           ...(effectiveRetrieveAtMs !== undefined ? { at: effectiveRetrieveAtMs } : {}),
         } as Parameters<typeof handle.manager.retrieve>[2],

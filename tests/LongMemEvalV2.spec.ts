@@ -1378,7 +1378,7 @@ serverTest('enforces exact BPE token budgets on symbol-dense web tables and mark
   try {
     const denseRows = Array.from(
       { length: 220 },
-      (_, i) => `  row 'R${i}'\n    gridcell '$${i}.99 | #A-${1000 + i} = [OK/WARN] (75%)'\n    gridcell 'sku_${i}_x/y:z'`,
+      (_, i) => `    row 'R${i}'\n      gridcell '$${i}.99 | #A-${1000 + i} = [OK/WARN] (75%)'\n      gridcell 'sku_${i}_x/y:z'`,
     ).join('\n');
     const ledger = {
       id: 'ledger',
@@ -1595,9 +1595,11 @@ AgentOSMemory.shutdown()
     const emptyHostNm = mkdtempSync(join(tmpdir(), 'lme-empty-nm-'));
     try {
       const extractedRoot = execFileSync('python3', ['-B', '-c', String.raw`
+import sys
+sys.path.insert(0, sys.argv[1])
 from agentos_page_atlas_memory import ensure_runtime_extracted
 print(ensure_runtime_extracted())
-`], {
+`, dir], {
         env: { ...env, AGENTOS_NODE_MODULES: emptyHostNm },
         cwd: emptyHostNm,
         encoding: 'utf8',
