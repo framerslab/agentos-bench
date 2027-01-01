@@ -43,7 +43,7 @@ on:
         type: boolean
         default: false
       overrides:
-        description: 'Tuning only: JSON with maxTokens, candidates or rounds'
+        description: 'Tuning only: JSON with maxTokens, candidates, reranked or rounds'
         type: string
         default: '{}'
       upload_records:
@@ -294,6 +294,23 @@ jobs:
             /mnt/lme/results/*/run_args.json
             /mnt/lme/results/*/search_summary.json
             /mnt/lme/spend.json
+          if-no-files-found: ignore
+      # The records hold the benchmark's answers, so they leave the runner encrypted. Only the
+      # holder of the key can read a run's prompts, answers and misses.
+      - name: Seal the run records
+        if: always() && inputs.stage != 'index'
+        env:
+          LME_RECORDS_KEY: ${{ secrets.LME_RECORDS_KEY }}
+        run: |
+          if [[ -z "$LME_RECORDS_KEY" || ! -d "$RUN_DIR" ]]; then exit 0; fi
+          tar -C "$ROOT/results" -czf - . |
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -pass env:LME_RECORDS_KEY -out "$ROOT/records.tar.gz.enc"
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.stage != 'index'
+        with:
+          name: sealed-records-${{ inputs.stage }}-${{ inputs.setting }}-${{ matrix.domain }}-${{ inputs.tier }}-${{ github.run_id }}
+          path: /mnt/lme/records.tar.gz.enc
+          retention-days: 14
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: always() && inputs.upload_records && inputs.stage != 'index'

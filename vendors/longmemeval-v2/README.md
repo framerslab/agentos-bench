@@ -16,6 +16,8 @@ The workflow **LongMemEval-V2 reader** puts the fixed reader on Modal: [`reader/
 
 The workflow tries to upload available aggregate metrics, timing, run arguments, the search summary and the spend total even after a failure or cancellation. The spend file counts billionths of a dollar, including outstanding reservations. **Leave `upload_records` off unless the benchmark's answers may be shared.** Turning it on uploads the available evaluation directory, including partial records, or the compressed session files for a successful index run. The cache is separate from these downloads.
 
+When the secret `LME_RECORDS_KEY` is set, every search check and answer run also uploads its full records as one encrypted file (`openssl enc -aes-256-cbc -pbkdf2 -iter 200000`). That is how we read the misses of a development run without publishing the benchmark's answers.
+
 ## Costs and limits
 
 Set `max_usd` once for the whole workflow. Search checks, answers and any new indexing require a positive amount. Each domain gets half. The jobs cannot borrow from each other. Within a job, indexing, queries, the reader and the judge spend from the same balance. Dispatch a new run with a fresh allowance after interruption. The harness holds reader replies in memory until generation finishes. A stopped answer run cannot resume.

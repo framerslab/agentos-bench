@@ -234,7 +234,7 @@ async function rerank(question, docs) {
   return results;
 }
 
-async function retrieve(view, loaded, question, queries, count, budget, meanwhile) {
+async function retrieve(view, loaded, question, queries, count, reranked, budget, meanwhile) {
   let since = performance.now();
   const answer = embed(queries, budget);
   // A failure is raised where the vectors are awaited, after the work below.
@@ -258,9 +258,11 @@ async function retrieve(view, loaded, question, queries, count, budget, meanwhil
   requireValue(pool.length, 'No candidates for query');
   spent('dense_and_fusion', since);
   since = performance.now();
-  const order = await rerank(question, keep(pool, loaded));
+  // The cross-encoder is most of a query's time. It orders the head of the pool, and the rest
+  // follow as the fusion ranked them.
+  const order = await rerank(question, keep(pool.slice(0, reranked), loaded));
   spent('rerank', since);
-  return order.map(({ id }) => loaded.get(id));
+  return [...order.map(({ id }) => loaded.get(id)), ...keep(pool.slice(reranked), loaded)];
 }
 
 const split = 'Turn the request into one to three short, distinct searches for page text and actions. ' +
@@ -435,7 +437,7 @@ export async function query(view, config, question, image, budget) {
     }
     const terms = decision.queries;
     const queries = [...new Set(round ? terms : [question, ...terms])];
-    const results = await retrieve(view, loaded, question, queries, config.candidates, budget, meanwhile);
+    const results = await retrieve(view, loaded, question, queries, config.candidates, config.reranked ?? config.candidates, budget, meanwhile);
     for (const doc of results.slice(0, config.rounds > 1 ? 12 : results.length)) hits.set(doc.id, doc);
     if (config.rounds > 1) {
       const numbered = [...hits.keys()];
