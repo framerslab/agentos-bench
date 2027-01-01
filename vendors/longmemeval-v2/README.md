@@ -30,7 +30,7 @@ Set `max_usd` once for the workflow dispatch. Search checks, answer runs, and ne
 
 Before answering, `run.py` bounds worst-case reader and judge spend (`maxTokens + 2048` input and `20000` output tokens for the reader; `4096` input and `4096` output tokens for the judge) against remaining balance. Each API call reserves serialized request bytes plus maximum completion tokens upfront and settles actual reported usage on completion. HTTP 4xx errors other than 408 release the reservation.
 
-Reader and judge calls enforce a 600-second per-attempt timeout and retry only transient network failures, rate limits (`429`), `408`, `409`, and `5xx` responses (up to 20 attempts within 20 minutes, or 5 attempts on slow timeouts). Empty reader responses and malformed judge outputs are never resampled; they follow unmodified upstream `evaluation/harness.py` behavior.
+Reader and judge calls enforce a 600-second per-attempt timeout and retry only transient network failures, rate limits (`429`), `408`, `409`, and `5xx` responses (up to 20 attempts within 20 minutes, or 5 attempts on slow timeouts). Empty reader responses raise `require(text != "", "Model returned empty text")` immediately without resampling (matching unmodified upstream `evaluation/harness.py`), and malformed judge outputs similarly raise without resampling.
 
 ## Operating points and architecture
 
@@ -58,7 +58,7 @@ Prior to frozen baseline tag `longmemeval-v2-final` (commit `1e3c613c0dfd1263094
 | --- | ---: | --- |
 | Development split | `90` | `45` web + `45` enterprise questions selected by SHA-256 hash (`dev-split.mjs`) for tuning, `search-check`, and `brief-check` |
 | Held-out close variants | `52` | Held-out questions sharing `>= 70%` of distinct words with a development question (`3` also share the same normalized answer) |
-| Held-out other wording-seen or uncertain | `111` | Remaining held-out IDs whose wording appeared in transcripts/reviews (`114` total in `wording_seen`, `35` in `answer_seen_too`) or could not be ruled out (`13` in `cannot_tell`) outside the `52` close variants |
+| Held-out other wording-seen or uncertain | `111` | Remaining held-out IDs whose wording appeared in transcripts/reviews (`115` total in `wording_seen`, `35` in `answer_seen_too`) or could not be ruled out (`13` in `cannot_tell`) outside the `52` close variants |
 | Held-out no exposure found | `198` | Held-out questions in none of `wording_seen`, `answer_seen_too`, `cannot_tell`, or `close_variant_of_development_question` |
 
 ## CI commands and single-file submission bundle

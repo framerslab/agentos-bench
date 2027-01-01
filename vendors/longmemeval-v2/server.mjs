@@ -14,23 +14,9 @@ const pool = new Map();
 const views = new Map();
 
 function finalizeView(state) {
-  if (state.timer) {
-    clearTimeout(state.timer);
-    state.timer = null;
-  }
   if (!state.dirty) return;
   state.sessions.finalize();
   state.dirty = false;
-}
-
-function scheduleFinalize(state) {
-  state.dirty = true;
-  if (state.timer) clearTimeout(state.timer);
-  state.timer = setTimeout(() => {
-    state.timer = null;
-    finalizeView(state);
-  }, 15);
-  state.timer.unref?.();
 }
 
 async function open(view, config) {
@@ -69,7 +55,6 @@ async function open(view, config) {
     model: config.notesModel ?? notesModel,
     sessions: new View(),
     dirty: false,
-    timer: null,
   });
 }
 
@@ -84,7 +69,7 @@ async function insert(state, { trajectory, key: cached }) {
     pool.set(path, prepareSession(artifact));
   }
   state.sessions.insert(pool.get(path));
-  scheduleFinalize(state);
+  state.dirty = true;
   return { key };
 }
 
@@ -99,7 +84,6 @@ async function handle(command) {
     return { pages: state.sessions.atlas.pages.length, kinds: state.sessions.atlas.kinds().length };
   }
   if (op === 'close') {
-    if (state.timer) clearTimeout(state.timer);
     views.delete(view);
     return {};
   }

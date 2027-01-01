@@ -120,8 +120,10 @@ function collectBundleFiles() {
     files[`vendors/longmemeval-v2/${name}`] = readFileSync(resolve(here, name), 'utf8');
   }
 
-  const tokenizerEntry = fileURLToPath(import.meta.resolve('gpt-tokenizer'));
-  tracePackageFiles([tokenizerEntry], 'gpt-tokenizer', 'node_modules/gpt-tokenizer', files);
+  const tokenizerEntries = ['gpt-tokenizer', 'gpt-tokenizer/encoding/cl100k_base'].map(spec =>
+    fileURLToPath(import.meta.resolve(spec)),
+  );
+  tracePackageFiles(tokenizerEntries, 'gpt-tokenizer', 'node_modules/gpt-tokenizer', files);
 
   const vendorPkgPath = resolve(repoRoot, 'vendors', 'agentos', 'package.json');
   const resolver = createRequire(existsSync(vendorPkgPath) ? vendorPkgPath : import.meta.url);
@@ -207,38 +209,80 @@ ${wrappedPayload}
 TIMEOUT = {"open": 600, "insert": 120, "finalize": 120, "query": 180, "close": 30}
 PERSISTENCE_ERROR = "AgentOS cannot save or load memory. It rebuilds its view from the index on insert."
 _EXTRACT_LOCK = threading.Lock()
+_EXTRACTED_ROOT: Path | None = None
+
+
+def _link_host_node_modules(staging: Path) -> None:
+    bundled_nm = staging / "node_modules"
+    candidates: list[Path] = []
+    env_nm = os.environ.get("AGENTOS_NODE_MODULES")
+    if env_nm:
+        candidates.append(Path(env_nm))
+    cwd = Path.cwd()
+    here_dir = Path(__file__).resolve().parent
+    candidates.extend([
+        cwd / "vendors" / "agentos" / "node_modules",
+        cwd / "node_modules",
+        here_dir / "vendors" / "agentos" / "node_modules",
+        here_dir / "node_modules",
+    ])
+    for host_nm in candidates:
+        if not host_nm.is_dir():
+            continue
+        for entry in host_nm.iterdir():
+            if entry.name.startswith("."):
+                continue
+            dest = bundled_nm / entry.name
+            if entry.name == "@framers" and entry.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+                host_agentos = entry / "agentos"
+                rerank_js = host_agentos / "dist" / "cognition" / "rag" / "reranking" / "index.js"
+                page_atlas_js = host_agentos / "dist" / "cognition" / "memory" / "page-atlas" / "index.js"
+                if rerank_js.is_file() and page_atlas_js.is_file():
+                    bundled_agentos = dest / "agentos"
+                    if bundled_agentos.exists() and not bundled_agentos.is_symlink():
+                        shutil.rmtree(bundled_agentos)
+                    if not bundled_agentos.exists():
+                        bundled_agentos.symlink_to(host_agentos.resolve())
+                for sub in entry.iterdir():
+                    sub_dest = dest / sub.name
+                    if not sub_dest.exists():
+                        sub_dest.symlink_to(sub.resolve())
+                continue
+            if not dest.exists():
+                dest.symlink_to(entry.resolve())
 
 
 def ensure_runtime_extracted() -> Path:
-    target = Path(tempfile.gettempdir()) / f"agentos-page-atlas-{BUNDLE_SHA256[:16]}"
-    ready = target / ".ready"
-    if ready.is_file():
-        return target
+    global _EXTRACTED_ROOT
+    if _EXTRACTED_ROOT is not None and (_EXTRACTED_ROOT / ".ready").is_file():
+        return _EXTRACTED_ROOT
     with _EXTRACT_LOCK:
-        if ready.is_file():
-            return target
+        if _EXTRACTED_ROOT is not None and (_EXTRACTED_ROOT / ".ready").is_file():
+            return _EXTRACTED_ROOT
         compressed = base64.b64decode(BUNDLE_GZIP_B64)
         actual_hash = hashlib.sha256(compressed).hexdigest()
         require(actual_hash == BUNDLE_SHA256, "Embedded Page Atlas bundle checksum mismatch")
         manifest: dict[str, str] = json.loads(gzip.decompress(compressed).decode("utf-8"))
-        staging = target.with_name(f"{target.name}.tmp-{os.getpid()}-{uuid4().hex[:8]}")
-        if staging.exists():
-            shutil.rmtree(staging)
+        staging = Path(tempfile.mkdtemp(prefix="agentos-page-atlas-"))
+        os.chmod(staging, 0o700)
+        staging_resolved = staging.resolve()
         for rel_path, content in manifest.items():
             dest = (staging / rel_path).resolve()
-            require(staging.resolve() in dest.parents, f"Unsafe bundle path: {rel_path}")
+            require(staging_resolved in dest.parents, f"Unsafe bundle path: {rel_path}")
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(content, encoding="utf-8")
+        _link_host_node_modules(staging)
         (staging / ".ready").write_text(BUNDLE_SHA256, encoding="ascii")
-        if target.exists():
-            shutil.rmtree(staging, ignore_errors=True)
-        else:
-            try:
-                staging.rename(target)
-            except OSError:
-                shutil.rmtree(staging, ignore_errors=True)
-                require(ready.is_file(), "Failed to extract embedded Page Atlas runtime")
-        return target
+        atexit.register(shutil.rmtree, str(staging), True)
+        _EXTRACTED_ROOT = staging
+        return staging
+
+
+def _bundle_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("READER_")}
+    env["AGENTOS_STANDALONE_BUNDLE"] = "1"
+    return env
 
 
 def _server_command() -> list[str]:
@@ -249,7 +293,7 @@ def _server_command() -> list[str]:
 def build_index(argv: list[str]) -> int:
     root = ensure_runtime_extracted()
     script = root / "vendors" / "longmemeval-v2" / "build-index.mjs"
-    completed = subprocess.run(["node", str(script), *argv], check=False)
+    completed = subprocess.run(["node", str(script), *argv], check=False, env=_bundle_env())
     return completed.returncode
 
 
@@ -288,7 +332,7 @@ class _Server:
             label = f"AgentOS {op} for view {view}"
             require(not self.failure, f"{label} failed after {self.failure}")
             if self.process is None:
-                env = {k: v for k, v in os.environ.items() if not k.startswith("READER_")}
+                env = _bundle_env()
                 self.process = subprocess.Popen(
                     _server_command(),
                     stdin=subprocess.PIPE,

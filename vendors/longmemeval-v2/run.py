@@ -189,10 +189,16 @@ def ask(args, rows, params, haystacks):
         items = memory.query(row["question"], image)
         seconds = perf_counter() - start
         memory.close()
+        harness_ceiling = int(getattr(harness, "DEFAULT_MEMORY_CONTEXT_MAX_TOKENS", 200_000))
         kept, _, tokens = harness.truncate_memory_context(
-            items, max_tokens=params["maxTokens"], question_id=row["id"])
+            items, max_tokens=harness_ceiling, question_id=row["id"])
         yield row, "".join(item["value"] for item in kept), {
-            "seconds": seconds, "items_returned": len(items), "items_kept": len(kept), "tokens_kept": tokens}
+            "seconds": seconds,
+            "items_returned": len(items),
+            "items_kept": len(kept),
+            "tokens_kept": tokens,
+            "over_target_budget": int(tokens > params["maxTokens"]),
+        }
 
 
 def mean(rows, key):
@@ -223,7 +229,7 @@ def search_check(args, ids, params, haystacks):
     report(args, "search", {
         "count": len(results), "all_phrases_fraction": mean(results, "all_phrases"),
         "mean_query_seconds": mean(results, "seconds"),
-        **{f"mean_{key}": mean(results, key) for key in ("items_returned", "items_kept", "tokens_kept")},
+        **{f"mean_{key}": mean(results, key) for key in ("items_returned", "items_kept", "tokens_kept", "over_target_budget")},
     }, results)
 
 

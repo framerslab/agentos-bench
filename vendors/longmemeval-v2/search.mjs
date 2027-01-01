@@ -8,16 +8,29 @@ import { BM25Index, loadReranking, pageAtlas } from './runtime.mjs';
 export { BM25Index };
 
 let encoder;
+let standaloneRerankWarned = false;
 export async function warm() {
   if (fake || encoder) return;
-  const { LocalCrossEncoderReranker } = await loadReranking();
-  encoder = new LocalCrossEncoderReranker({
-    providerId: 'local',
-    maxSequenceLength: 256,
-    batchSize: 8,
-    intraOpNumThreads: 3,
-  });
-  await encoder.initialize();
+  try {
+    const { LocalCrossEncoderReranker } = await loadReranking();
+    const candidate = new LocalCrossEncoderReranker({
+      providerId: 'local',
+      maxSequenceLength: 256,
+      batchSize: 8,
+      intraOpNumThreads: 3,
+    });
+    await candidate.initialize();
+    encoder = candidate;
+  } catch (error) {
+    if (process.env.AGENTOS_STANDALONE_BUNDLE !== '1') throw error;
+    if (!standaloneRerankWarned) {
+      standaloneRerankWarned = true;
+      console.error(
+        'Local cross-encoder unavailable in standalone bundle without host @huggingface/transformers; using hybrid RRF order:',
+        error?.message ?? String(error),
+      );
+    }
+  }
 }
 
 export async function shutdown() {
@@ -55,9 +68,20 @@ export function prepareSession(artifact) {
   });
 }
 
+const INDEX_OMISSION_RE =
+  /\(\d+ more (?:rows|changed|appeared|disappeared)\)|\(\d+ (?:lines|repeats of these lines|more groups) left out here\)|; and \d+ more, left out here|not complete\)/;
+
 export class View extends pageAtlas.PackedHybridView {
   constructor(options = {}) {
     super({ countTokens: countBpeTokens, ...options });
+  }
+
+  page(page, loaded) {
+    const doc = super.page(page, loaded);
+    if (doc.complete && INDEX_OMISSION_RE.test(doc.text)) {
+      doc.complete = false;
+    }
+    return doc;
   }
 }
 
@@ -74,7 +98,7 @@ async function rerank(question, docs) {
     (a, b) => b.length - a.length,
   );
   const documents = docs.map(({ id, text }) => ({ id, content: excerpt(text, words) }));
-  if (fake) return documents;
+  if (fake || !encoder) return documents;
   const { results } = await encoder.rerank(
     { query: question, documents },
     { topN: docs.length, params: { maxQueryTokens: 96 } },
@@ -198,28 +222,39 @@ export function pack(docs, notes, limit) {
   const adjustedDocs = [];
   for (const doc of docs) {
     if (!doc) continue;
-    if (typeof doc === 'object' && doc.kind === 'page record' && doc.complete === true) {
-      const candidate = pageAtlas.formatAtlasRecord(doc).trim() + '\n\n';
+    const normalizedDoc =
+      typeof doc === 'object' &&
+      doc.kind === 'page record' &&
+      doc.complete === true &&
+      INDEX_OMISSION_RE.test(doc.text ?? '')
+        ? { ...doc, complete: false }
+        : doc;
+    if (
+      typeof normalizedDoc === 'object' &&
+      normalizedDoc.kind === 'page record' &&
+      normalizedDoc.complete === true
+    ) {
+      const candidate = pageAtlas.formatAtlasRecord(normalizedDoc).trim() + '\n\n';
       const chunks = Math.max(1, Math.ceil(candidate.length / itemLimit));
       const needed = countBpeTokens(candidate) + chunks * perItemOverheadTokens;
       if (needed > budgetLeft) {
-        adjustedDocs.push({ ...doc, complete: false });
+        adjustedDocs.push({ ...normalizedDoc, complete: false });
         budgetLeft = 0;
         continue;
       }
       budgetLeft -= needed;
-      adjustedDocs.push(doc);
+      adjustedDocs.push(normalizedDoc);
     } else {
-      if (typeof doc === 'object') {
-        const formatted = pageAtlas.formatAtlasRecord(doc).trim() + '\n\n';
+      if (typeof normalizedDoc === 'object') {
+        const formatted = pageAtlas.formatAtlasRecord(normalizedDoc).trim() + '\n\n';
         const chunks = Math.max(1, Math.ceil(formatted.length / itemLimit));
         budgetLeft -= countBpeTokens(formatted) + chunks * perItemOverheadTokens;
-      } else if (typeof doc === 'string' && doc.trim()) {
-        const formatted = doc.trim() + '\n\n';
+      } else if (typeof normalizedDoc === 'string' && normalizedDoc.trim()) {
+        const formatted = normalizedDoc.trim() + '\n\n';
         const chunks = Math.max(1, Math.ceil(formatted.length / itemLimit));
         budgetLeft -= countBpeTokens(formatted) + chunks * perItemOverheadTokens;
       }
-      adjustedDocs.push(doc);
+      adjustedDocs.push(normalizedDoc);
     }
   }
 
@@ -303,8 +338,13 @@ export async function query(view, config, question, image, budget) {
         said: loaded.said,
       });
       const shortened = withinTokens(rendered.text, left);
-      const complete = rendered.complete && shortened === rendered.text && beside === fullBeside;
-      return { ...doc, complete, text: shortened + beside };
+      const combined = shortened + beside;
+      const complete =
+        rendered.complete &&
+        shortened === rendered.text &&
+        beside === fullBeside &&
+        !INDEX_OMISSION_RE.test(combined);
+      return { ...doc, complete, text: combined };
     });
     docs = [...fitted, ...new Set([...others, ...first, ...seen].filter(doc => !cited.includes(doc)))];
   } else {
@@ -314,10 +354,11 @@ export async function query(view, config, question, image, budget) {
     docs = [...head.map(({ id }) => loaded.get(id)), ...first.slice(head.length)].map(doc => {
       if (!doc.page || pages++) return doc;
       const rendered = view.atlas.recordWithMeta(doc.page, { said: loaded.said });
+      const combined = rendered.text + view.beside(doc.page, loaded);
       return {
         ...doc,
-        complete: rendered.complete,
-        text: rendered.text + view.beside(doc.page, loaded),
+        complete: rendered.complete && !INDEX_OMISSION_RE.test(combined),
+        text: combined,
       };
     });
     spent('rerank', since);

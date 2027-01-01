@@ -1313,11 +1313,15 @@ with tempfile.TemporaryDirectory() as root:
 serverTest('shares zero fixed reader-instruction sentences across unrelated queries on disjoint pages', () => {
   const dir = mkdtempSync(join(tmpdir(), 'lme-disjoint-'));
   try {
-    const observatory = session('obs-1', 'Observatory', 'Vane pitch');
+    const observatory = {
+      ...session('obs-1', 'Observatory', 'Vane pitch'),
+      goal: 'Inspect telescope',
+      outcome: 'recorded',
+    };
     const harbourA = {
       id: 'harbour-1',
       goal: 'Mooring',
-      outcome: 'success',
+      outcome: 'berthed',
       states: [{
         step: 0,
         url: 'https://harbour.test/berths',
@@ -1333,11 +1337,11 @@ serverTest('shares zero fixed reader-instruction sentences across unrelated quer
       '--notes-model', 'none', '--max-usd', '0',
     ], { env });
     const commands = [
-      { op: 'open', view: 'a', config: { index: dir, setting: 'evidence', candidates: 1, reranked: 1, notesModel: 'none' } },
+      { op: 'open', view: 'a', config: { index: dir, setting: 'evidence', candidates: 2, reranked: 2, notesModel: 'none' } },
       ...rows.map(trajectory => ({ op: 'insert', view: 'a', trajectory })),
       { op: 'finalize', view: 'a' },
-      { op: 'query', view: 'a', question: 'What input appears on Observatory?' },
-      { op: 'query', view: 'a', question: 'What action appears on Harbour?' },
+      { op: 'query', view: 'a', question: 'What input appears on the Observatory page Vane pitch?' },
+      { op: 'query', view: 'a', question: 'What action appears on the Harbour page Drop anchor?' },
       { op: 'close', view: 'a' },
     ];
     const stdout = execFileSync(process.execPath, [join(vendor, 'server.mjs')], {
@@ -1386,22 +1390,30 @@ serverTest('enforces exact BPE token budgets on symbol-dense web tables and mark
       join(vendor, 'build-index.mjs'), '--input', input, '--index', dir,
       '--notes-model', 'none', '--max-usd', '0',
     ], { env });
-    const budgetLimit = 500;
+    const budgetLimit = 180;
     const commands = [
       { op: 'open', view: 'v', config: { index: dir, setting: 'evidence', maxTokens: budgetLimit, notesModel: 'none' } },
       { op: 'insert', view: 'v', trajectory: ledger },
       { op: 'query', view: 'v', question: 'What rows are in the Ledger table?' },
       { op: 'close', view: 'v' },
+      { op: 'open', view: 'wide', config: { index: dir, setting: 'evidence', maxTokens: 2000, notesModel: 'none' } },
+      { op: 'insert', view: 'wide', trajectory: ledger },
+      { op: 'query', view: 'wide', question: 'What rows are in the Ledger table?' },
+      { op: 'close', view: 'wide' },
     ];
     const stdout = execFileSync(process.execPath, [join(vendor, 'server.mjs')], {
       env, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
     });
-    const items: { type: string; value: string }[] = JSON.parse(stdout.trim().split('\n')[2]).items;
+    const replies = stdout.trim().split('\n').map(line => JSON.parse(line));
+    const items: { type: string; value: string }[] = replies[2].items;
     const totalBpeTokens = items.reduce((sum, item) => sum + encode(item.value).length + 4, 24);
     expect(totalBpeTokens).toBeLessThanOrEqual(budgetLimit);
     const joined = items.map(item => item.value).join('');
     expect(joined).toMatch(/^\[P1\] page record \(excerpt\)\n/);
     expect(joined).toContain('(record cut here)');
+    const wideJoined: string = replies[6].items.map((item: { value: string }) => item.value).join('');
+    expect(wideJoined).toMatch(/^\[P1\] page record \(excerpt\)\n/);
+    expect(wideJoined).toContain('(212 more rows)');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1560,6 +1572,17 @@ print(json.dumps(items))
     expect(joined).toContain('[P1] page record (complete outline)');
     expect(joined).toContain('textbox "Azimuth dial"');
     expect(joined).not.toMatch(/Records of earlier sessions on these sites/);
+
+    const nonFakeEnv: NodeJS.ProcessEnv = { ...env, LME_MAX_USD: '0' };
+    delete nonFakeEnv.LME_FAKE;
+    execFileSync('python3', ['-B', '-c', String.raw`
+import sys
+from agentos_page_atlas_memory import AgentOSMemory
+
+memory = AgentOSMemory({"index": sys.argv[1], "setting": "evidence", "notesModel": "none"})
+memory.close()
+AgentOSMemory.shutdown()
+`, indexDir], { env: nonFakeEnv, cwd: dir, encoding: 'utf8', timeout: 30000 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(work, { recursive: true, force: true });
