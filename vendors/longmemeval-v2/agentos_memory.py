@@ -13,8 +13,12 @@ import weakref
 
 from memory_modules.memory import Memory, MemoryContextItem, require
 
-TIMEOUT = {"open": 600, "insert": 120, "query": 180, "close": 30}
+TIMEOUT = {"open": 600, "insert": 120, "finalize": 120, "query": 180, "close": 30}
 PERSISTENCE_ERROR = "AgentOS cannot save or load memory. It rebuilds its view from the index on insert."
+
+
+def _server_command() -> list[str]:
+    return ["node", str(Path(__file__).with_name("server.mjs"))]
 
 
 def exchange(child, command):
@@ -54,10 +58,9 @@ class _Server:
             # A new child would have none of the views expected by queued requests.
             require(not self.failure, f"{label} failed after {self.failure}")
             if self.process is None:
-                server = Path(__file__).with_name("server.mjs")
                 env = {k: v for k, v in os.environ.items() if not k.startswith("READER_")}
                 self.process = subprocess.Popen(
-                    ["node", str(server)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    _server_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     bufsize=0, env=env,
                 )
                 os.set_blocking(self.process.stdin.fileno(), False)
@@ -119,6 +122,7 @@ class AgentOSMemory(Memory):
     def __init__(self, memory_params: dict[str, object]) -> None:
         super().__init__(memory_params)
         self.view = uuid4().hex
+        self._dirty = False
         _server.send("open", view=self.view, config=memory_params)
         self.close = weakref.finalize(self, _server.release, self.view)
 
@@ -139,6 +143,18 @@ class AgentOSMemory(Memory):
 
     def insert(self, trajectory: dict[str, object]) -> None:
         _server.insert(self.view, self.memory_params, trajectory)
+        self._dirty = True
+
+    def finalize(self) -> None:
+        if self._dirty:
+            _server.send("finalize", view=self.view)
+            self._dirty = False
+
+    def set_query_context(self, *, query_invocation_id: str | None = None) -> None:
+        parent_setter = getattr(super(), "set_query_context", None)
+        if callable(parent_setter):
+            parent_setter(query_invocation_id=query_invocation_id)
 
     def query(self, query: str, query_image: str | None = None) -> list[MemoryContextItem]:
+        self._dirty = False
         return _server.send("query", view=self.view, question=query, image=query_image)["items"]

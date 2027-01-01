@@ -13,10 +13,18 @@ budget.rateLimits = { attempts: 5, waitSeconds: 15 };
 const pool = new Map();
 const views = new Map();
 
+function finalizeView(state) {
+  if (!state.dirty) return;
+  state.sessions.finalize();
+  state.dirty = false;
+}
+
 async function open(view, config) {
   const { setting, index } = config;
-  requireValue(view && !views.has(view) && ['fast', 'balanced', 'accurate'].includes(setting) && index,
-    'Invalid view, setting or index directory');
+  requireValue(
+    view && !views.has(view) && ['evidence', 'fast', 'balanced', 'accurate'].includes(setting) && index,
+    'Invalid view, setting or index directory',
+  );
   const defaults = JSON.parse(await readFile(new URL(setting + '.json', import.meta.url), 'utf8'));
   // A tuning run may change these. Everything else belongs to the setting.
   const tuned = structuredClone(defaults);
@@ -33,17 +41,20 @@ async function open(view, config) {
     }
     for (const name of ['effort', 'lookEffort']) if (tuned.brief[name] === 'default') delete tuned.brief[name];
     if (tuned.brief.tier === 'standard') delete tuned.brief.tier;
-    const { model, rounds, tokens, lastTokens = tokens, limit, tier, words = 200, readings = 1 } = tuned.brief;
+    const { model, rounds, tokens, lastTokens = tokens, limit, tier, words = 220, readings = 1 } = tuned.brief;
     requireValue(typeof model === 'string' && model && Number.isSafeInteger(rounds) && rounds >= 0 && [tokens, lastTokens, limit, words, readings].every(whole) && [undefined, 'fast'].includes(tier) &&
       // Each reading sends the whole prompt at once, and readings that search would share what they find.
       readings <= 5 && (readings === 1 || !rounds),
       'Invalid brief settings');
   }
-  // A brief's writer reads the records itself, so only the setting without one needs the cross-encoder.
+  // Only settings without a brief model run the local cross-encoder reranker.
   if (!tuned.brief) await warm();
   views.set(view, {
-    config: tuned, index: resolve(index),
-    model: config.notesModel ?? notesModel, sessions: new View(),
+    config: tuned,
+    index: resolve(index),
+    model: config.notesModel ?? notesModel,
+    sessions: new View(),
+    dirty: false,
   });
 }
 
@@ -58,6 +69,7 @@ async function insert(state, { trajectory, key: cached }) {
     pool.set(path, prepareSession(artifact));
   }
   state.sessions.insert(pool.get(path));
+  state.dirty = true;
   return { key };
 }
 
@@ -67,8 +79,16 @@ async function handle(command) {
   const state = views.get(view);
   requireValue(state, 'Unknown memory view');
   if (op === 'insert') return insert(state, command);
-  if (op === 'close') return views.delete(view);
+  if (op === 'finalize') {
+    finalizeView(state);
+    return { pages: state.sessions.atlas.pages.length, kinds: state.sessions.atlas.kinds().length };
+  }
+  if (op === 'close') {
+    views.delete(view);
+    return {};
+  }
   if (op === 'query') {
+    finalizeView(state);
     // All controller and embedding calls share the time left before the bridge closes at 180 s.
     budget.querySignal = AbortSignal.timeout(165_000);
     const items = await query(state.sessions, state.config, command.question, command.image, budget);

@@ -24,7 +24,7 @@ on:
         required: true
       setting:
         type: choice
-        options: [fast, balanced, accurate]
+        options: [evidence, fast, balanced, accurate]
         required: true
       stage:
         type: choice
@@ -63,6 +63,9 @@ on:
 permissions:
   contents: read
 
+env:
+  AGENTOS_COMMIT: a4452ffa6a3d25d8b34ca1aa336ec1274662b9fd
+
 concurrency:
   group: lme-v2-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -71,10 +74,16 @@ jobs:
   protocol:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
         with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: framerslab/agentos
+          ref: ${{ env.AGENTOS_COMMIT }}
+          path: .agentos-src
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
@@ -86,9 +95,18 @@ jobs:
       - name: Install
         run: |
           pnpm install --frozen-lockfile
+          pnpm --dir .agentos-src install --frozen-lockfile
+          pnpm --dir .agentos-src run build:knowledge
+          pnpm --dir .agentos-src run build
+          tarball=$(npm pack ./.agentos-src | tail -n 1)
           npm install --prefix vendors/agentos --no-package-lock --no-audit --no-fund
+          npm install --prefix vendors/agentos --no-save --no-package-lock --no-audit --no-fund "$PWD/$tarball"
+          rm -rf .agentos-src "$PWD/$tarball"
           test -f vendors/agentos/node_modules/@framers/agentos/package.json
+          node -e "const r = require('node:module').createRequire(require('node:path').resolve('vendors/agentos/package.json')); r.resolve('@framers/agentos/memory/page-atlas');"
       - name: Check the protocol
+        env:
+          LME_REQUIRE_VENDOR: '1'
         run: |
           pnpm exec tsc --noEmit --target es2022 --module esnext --moduleResolution bundler --strict --skipLibCheck tests/LongMemEvalV2.spec.ts
           pnpm exec vitest run tests/LongMemEvalV2.spec.ts
@@ -130,6 +148,12 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v5
         with:
+          repository: framerslab/agentos
+          ref: ${{ env.AGENTOS_COMMIT }}
+          path: .agentos-src
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
           repository: xiaowu0162/LongMemEval-V2
           ref: 2cc8c540bdb87fe6761629b585e727e1c4704520
           path: upstream
@@ -162,7 +186,13 @@ jobs:
           sudo install -d -o "$(id -u)" -g "$(id -g)" "$ROOT"
           mkdir -p "$ROOT"/{index,results}
           pnpm install --frozen-lockfile
+          pnpm --dir .agentos-src install --frozen-lockfile
+          pnpm --dir .agentos-src run build:knowledge
+          pnpm --dir .agentos-src run build
+          tarball=$(npm pack ./.agentos-src | tail -n 1)
           npm install --prefix vendors/agentos --no-package-lock --no-audit --no-fund
+          npm install --prefix vendors/agentos --no-save --no-package-lock --no-audit --no-fund "$PWD/$tarball"
+          rm -rf .agentos-src "$PWD/$tarball"
           if [[ "$STAGE" != index ]]; then
             # The harness pins no versions, and it imports httpx, which later releases of its
             # dependencies stopped bringing in. Take the packages as they stood when it was written.
@@ -176,8 +206,11 @@ jobs:
             python -m pip install --no-cache-dir huggingface_hub
           fi
       - name: Check the protocol without API keys
+        env:
+          LME_REQUIRE_VENDOR: '1'
         run: |
           test -f vendors/agentos/node_modules/@framers/agentos/package.json
+          node -e "const r = require('node:module').createRequire(require('node:path').resolve('vendors/agentos/package.json')); r.resolve('@framers/agentos/memory/page-atlas');"
           pnpm exec tsc --noEmit --target es2022 --module esnext --moduleResolution bundler --strict --skipLibCheck tests/LongMemEvalV2.spec.ts
           pnpm exec vitest run tests/LongMemEvalV2.spec.ts
       - name: Download the pinned histories and question images

@@ -21,7 +21,11 @@ REVISION = "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
 image = (
     modal.Image.from_registry("nvidia/cuda:12.8.0-devel-ubuntu22.04", add_python="3.12")
     .entrypoint([])
-    .uv_pip_install("vllm", "huggingface_hub")
+    .uv_pip_install(
+        "vllm",
+        "huggingface_hub==2.9.0",
+        extra_options="--exclude-newer 2027-01-01T05:00:00Z",
+    )
 )
 app = modal.App("lme-v2-reader")
 weights = modal.Volume.from_name("lme-v2-reader-weights", create_if_missing=True)
