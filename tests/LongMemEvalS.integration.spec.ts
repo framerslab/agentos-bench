@@ -192,7 +192,7 @@ describe('LongMemEvalS integration (mock reader + real judge pipeline)', () => {
       judge: new LongMemEvalJudge({ reader: judgeMock }),
     });
 
-    const result = await runner.run(new LongMemEvalS({ reader: readerMock, variant: 's' }), {
+    const result = await runner.run(new LongMemEvalS({ reader: readerMock, variant: 's', allowCharHashFallback: true }), {
       reader: 'claude-sonnet-4-6',
       memoryMode: 'full-cognitive',
       replayMode: 'observe',

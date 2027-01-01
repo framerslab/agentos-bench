@@ -2254,14 +2254,15 @@ describe('Cross-library AgentOS PremiseGuard adapter and paired guarded vendor a
       expect(tsRes).toEqual(mjsRes);
     }
 
-    // Verify runtime error fail-open case populated `status: 'unverified'` and `error`
+    // Verify runtime error fail-closed quarantine populates `status: 'unverified'`, blocks durable writeback, and records `error`
     const errRes = await evaluatePremiseGuardTurn({
       ...testCases[4]!,
       model: 'gpt-4o-mini',
       agentosMod: parityMockMod,
     });
     expect(errRes.status).toBe('unverified');
-    expect(errRes.allowMemoryWrite).toBe(true);
+    expect(errRes.allowMemoryWrite).toBe(false);
+    expect(errRes.messagesToPersist).toEqual([]);
     expect(errRes.error).toContain('verifier network timeout');
 
     // Regression guard: real @framers/agentos@0.24.15 createPremiseGuard treats `options.llm` as a

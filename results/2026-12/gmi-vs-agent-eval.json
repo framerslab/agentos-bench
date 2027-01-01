@@ -3,6 +3,7 @@
   "benchmarkId": "gmi-vs-agent-eval",
   "suiteVersion": "gmi-vs-agent-public/1.0.0",
   "runId": "gmi-vs-agent-2026-12-31T20-53-06-270Z",
+  "accountingAuditNote": "Historical Dec 2026 run (gmi-vs-agent-2026-12-31T20-53-06-270Z) preceded the 50/95 percentile scale fix and the SSE/pre-OpenAI usage-tap accounting fix: per-arm latencyMs.p50 and latencyMs.p95 were computed with p = 0.5 / 0.95 (0.5th and 0.95th percentiles), and per-arm cost.chatTokensIn, cost.embeddingTokensIn, cost.totalRuntimeUsd, and cost.usdPerConversation under-counted streamed SSE chat completions and pre-tap OpenAI embedding calls. latencyMs.mean (2,308 ms stateless, 2,889 ms dense RAG, 3,134 ms gmi light, 2,999 ms gmi full) and all dual-judge accuracy and pairwise verdicts are unaffected.",
   "startedAt": "2026-12-31T20:53:06.270Z",
   "completedAt": "2026-12-31T21:27:18.180Z",
   "runtimeEnvironment": {

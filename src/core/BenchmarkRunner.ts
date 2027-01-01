@@ -194,6 +194,7 @@ export function resolveRunConfig(cfg: RunConfig): BenchContext['config'] {
     omRetrieverMsKOverride: cfg.omRetrieverMsKOverride,
     omRetrieverMsBm25Weight: cfg.omRetrieverMsBm25Weight,
     omRetrieverMsOverFetchMultiplier: cfg.omRetrieverMsOverFetchMultiplier,
+    allowOracleCategoryRouting: cfg.allowOracleCategoryRouting,
     captureRetentionInputs: cfg.captureRetentionInputs,
     // Tier 3 policy router — per-query backend selection based on
     // classifier + routing table + optional budget envelope. Mutually

@@ -770,6 +770,15 @@ export interface RunConfig {
   omRetrieverMsOverFetchMultiplier?: number;
 
   /**
+   * Diagnostic-only opt-in allowing oracle category-dependent retrieval
+   * overrides (`omRetrieverMsKOverride`, `omRetrieverMsBm25Weight`,
+   * `omRetrieverMsOverFetchMultiplier`) that inspect ground-truth `c.type`.
+   * Strictly disabled (`false` / `undefined`) by default so scored runs
+   * throw on accidental ground-truth category routing.
+   */
+  allowOracleCategoryRouting?: boolean;
+
+  /**
    * Step 18: capture the post-Observer compressed observation log
    * (`omFinalLog`) into per-case metadata so the token-retention metric
    * can score the `raw → observer` stage post-hoc.
@@ -1126,6 +1135,7 @@ export const OPTIONAL_RUN_CONFIG_KEYS = [
   'omRetrieverMsKOverride',
   'omRetrieverMsBm25Weight',
   'omRetrieverMsOverFetchMultiplier',
+  'allowOracleCategoryRouting',
   'captureRetentionInputs',
   'policyRouter',
   'policyRouterPreset',

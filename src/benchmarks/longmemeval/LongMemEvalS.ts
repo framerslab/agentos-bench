@@ -122,6 +122,104 @@ import {
   BENCH_SESSION_TAG_PREFIX,
   extractBenchSessionTag,
 } from './extractBenchSessionTag.js';
+import { parseDatasetDate, sendableAt } from '../../drivers/turnDates.js';
+
+/**
+ * Parse a benchmark session or question date into historical Unix milliseconds,
+ * returning `undefined` when unparseable or outside AgentOS's valid event-time skew.
+ */
+export function parseHistoricalTimestampMs(
+  rawDate: string | undefined | null,
+  nowMs: number = Date.now(),
+): number | undefined {
+  if (typeof rawDate !== 'string' || !rawDate.trim()) return undefined;
+  const dsTime = parseDatasetDate(rawDate);
+  if (dsTime !== undefined) {
+    return sendableAt(dsTime, nowMs) ? dsTime : undefined;
+  }
+  const fallback = Date.parse(rawDate);
+  if (Number.isFinite(fallback) && fallback > 0) {
+    const truncated = Math.trunc(fallback);
+    return sendableAt(truncated, nowMs) ? truncated : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Fuse multi-hop `typedNetwork` activated traces with base retrieved chunks *before*
+ * slicing to `recallTopK`, deduplicating by trace ID and normalized content and reserving
+ * up to 2 slots inside `recallTopK` when non-empty typed-network traces survive.
+ */
+export function fuseTypedNetworkRetrievedTraces<
+  T extends { id: string; content?: string; retrievalScore?: number },
+>(
+  allTraces: readonly T[],
+  typedNetworkIds: ReadonlySet<string>,
+  recallTopK: number,
+  scoreFloor: number,
+): T[] {
+  if (allTraces.length === 0 || recallTopK <= 0) return [];
+  if (typedNetworkIds.size === 0) {
+    const filtered = allTraces.filter((t) => (t.retrievalScore ?? 0) >= scoreFloor);
+    return (filtered.length > 0 ? filtered : allTraces.slice(0, 1)).slice(0, recallTopK);
+  }
+
+  const baseAll = allTraces.filter((t) => !typedNetworkIds.has(t.id));
+  const typedAll = allTraces.filter((t) => typedNetworkIds.has(t.id));
+  const basePassing = baseAll.filter((t) => (t.retrievalScore ?? 0) >= scoreFloor);
+  const basePool = basePassing.length > 0 ? basePassing : baseAll.slice(0, 1);
+
+  const seenIds = new Set<string>();
+  const seenContent = new Set<string>();
+  const norm = (s: string | undefined) => String(s ?? '').trim().toLowerCase();
+
+  const dedupedTyped: T[] = [];
+  for (const t of typedAll) {
+    const cKey = norm(t.content);
+    if (seenIds.has(t.id) || (cKey.length > 0 && seenContent.has(cKey))) continue;
+    seenIds.add(t.id);
+    if (cKey.length > 0) seenContent.add(cKey);
+    dedupedTyped.push(t);
+  }
+
+  if (dedupedTyped.length === 0 || recallTopK < 2) {
+    return (basePool.length > 0 ? basePool : dedupedTyped.slice(0, 1)).slice(0, recallTopK);
+  }
+
+  const reservedTypedSlots = Math.min(
+    2,
+    dedupedTyped.length,
+    Math.max(1, Math.floor(recallTopK / 3)),
+  );
+  const baseCap = Math.max(1, recallTopK - reservedTypedSlots);
+
+  const out: T[] = [];
+  const chosenIds = new Set<string>();
+  const chosenContent = new Set<string>();
+  const tryPush = (t: T): boolean => {
+    const cKey = norm(t.content);
+    if (chosenIds.has(t.id) || (cKey.length > 0 && chosenContent.has(cKey))) return false;
+    chosenIds.add(t.id);
+    if (cKey.length > 0) chosenContent.add(cKey);
+    out.push(t);
+    return true;
+  };
+
+  for (const b of basePool) {
+    if (out.length >= baseCap) break;
+    tryPush(b);
+  }
+  for (const t of dedupedTyped) {
+    if (out.length >= recallTopK) break;
+    tryPush(t);
+  }
+  for (const b of basePool) {
+    if (out.length >= recallTopK) break;
+    tryPush(b);
+  }
+
+  return out.slice(0, recallTopK);
+}
 
 /**
  * Configuration specific to the LongMemEval adapter. Separate from
@@ -250,6 +348,17 @@ export interface LongMemEvalAdapterOptions {
    * log as its system prompt plus the question.
    */
   observationalMemoryEnabled?: boolean;
+  /**
+   * Explicit diagnostic opt-in allowing oracle category-dependent retrieval
+   * overrides (`omRetrieverMs*`) that inspect ground-truth `c.type`.
+   * Disabled by default to prevent accidental label leakage in scored runs.
+   */
+  allowOracleCategoryRouting?: boolean;
+  /**
+   * Explicit offline unit-test opt-in allowing fallback to `CharHashEmbedder`
+   * when `embedder` is omitted. Disabled by default on scored benchmark runs.
+   */
+  allowCharHashFallback?: boolean;
 }
 
 /**
@@ -710,6 +819,10 @@ export class LongMemEvalS implements IBenchmark {
           this.opts.observerReflectorReplaceEnabled,
           this.opts.factGraphIngestEnabled,
           this.opts.graphActivationEnabled,
+          undefined,
+          undefined,
+          undefined,
+          this.opts.allowCharHashFallback,
         );
         let evidenceForReader = fullCog.retrievedEvidence ?? [];
 
@@ -861,16 +974,26 @@ export class LongMemEvalS implements IBenchmark {
       const baseRecallTopK =
         ctx.config.readerTopK ?? this.opts.recallTopK ?? 10;
 
-      // Step 19A/B/C: per-case retriever overrides for MS questions.
-      // GROUND TRUTH category (c.type) is used, not router output —
-      // because v10's router sends MS to the OM path (where there is
-      // no retriever to tune), so the overrides would never fire if
-      // gated on routerCategory. Canonical-only mode (no router) is
-      // the intended target: MS cases flow through HybridRetriever
-      // and the override applies. Under v10 with --observational-memory,
-      // MS cases hit the OM branch and skip this code path entirely
-      // (this whole `else` block is the canonical-route branch).
-      const isMsCase = c.type === 'multi-session';
+      // Step 19A/B/C diagnostic per-case retriever overrides inspect ground-truth
+      // category `c.type` and are strictly disabled by default to prevent accidental
+      // label leakage in scored runs unless `allowOracleCategoryRouting: true` is set.
+      const hasOracleMsOverrides =
+        typeof ctx.config.omRetrieverMsKOverride === 'number' ||
+        typeof ctx.config.omRetrieverMsBm25Weight === 'number' ||
+        typeof ctx.config.omRetrieverMsOverFetchMultiplier === 'number';
+      const allowOracleCategoryRouting =
+        this.opts.allowOracleCategoryRouting === true ||
+        ctx.config.allowOracleCategoryRouting === true;
+      if (hasOracleMsOverrides && !allowOracleCategoryRouting) {
+        throw new Error(
+          'Oracle category-dependent retrieval routing (omRetrieverMs* overrides inspecting c.type) is disabled by default to prevent ground-truth label leakage in scored runs. Set allowOracleCategoryRouting: true explicitly for diagnostic ablations.',
+        );
+      }
+      const isMsCase =
+        hasOracleMsOverrides && allowOracleCategoryRouting && c.type === 'multi-session';
+      if (hasOracleMsOverrides && allowOracleCategoryRouting) {
+        runMetadata.oracleCategoryRoutingDiagnostic = true;
+      }
       const effectiveRecallTopK =
         isMsCase && typeof ctx.config.omRetrieverMsKOverride === 'number'
           ? ctx.config.omRetrieverMsKOverride
@@ -879,7 +1002,7 @@ export class LongMemEvalS implements IBenchmark {
         runMetadata.omRetrieverMsKApplied = ctx.config.omRetrieverMsKOverride;
       }
 
-      // Step 19B: per-case BM25 weight override for MS questions.
+      // Step 19B: per-case BM25 weight override for MS questions (diagnostic-only).
       const hybridSparseWeightForCase =
         isMsCase && typeof ctx.config.omRetrieverMsBm25Weight === 'number'
           ? ctx.config.omRetrieverMsBm25Weight
@@ -888,7 +1011,7 @@ export class LongMemEvalS implements IBenchmark {
         runMetadata.omRetrieverMsBm25Applied = hybridSparseWeightForCase;
       }
 
-      // Step 19C: per-case over-fetch multiplier for MS questions.
+      // Step 19C: per-case over-fetch multiplier for MS questions (diagnostic-only).
       const hybridOverFetchForCase =
         isMsCase && typeof ctx.config.omRetrieverMsOverFetchMultiplier === 'number'
           ? ctx.config.omRetrieverMsOverFetchMultiplier
@@ -920,6 +1043,7 @@ export class LongMemEvalS implements IBenchmark {
         hybridSparseWeightForCase,
         hybridOverFetchForCase,
         retrievalConfigOverride,
+        this.opts.allowCharHashFallback,
       );
       system = out.prompt;
       // Step 18 v2 + Step 19 stacked test (NULL at Tier A): the
@@ -1807,6 +1931,7 @@ export async function runFullCognitiveCase(
     readerTopK?: number;
     rerankCandidateMultiplier?: number;
   },
+  allowCharHashFallback?: boolean,
 ): Promise<FullCognitiveOutput> {
   // Apply the RetrievalConfigRouter per-case overrides BEFORE any
   // downstream code reads the flags. This lets the rest of the
@@ -2046,6 +2171,7 @@ export async function runFullCognitiveCase(
   const handle = await createCognitiveManager({
     brainPath,
     embedder: trackedEmbedder,
+    allowCharHashFallback,
     disableMechanism: ctx.config.ablateMechanism,
     reranker:
       rerankRequest?.provider === 'cohere' && rerankApiKey
@@ -2116,12 +2242,49 @@ export async function runFullCognitiveCase(
     if (process.env.AGENTOS_BENCH_TRACE_STAGE_E) {
       process.stderr.write(`[stage-e-trace] case=${c.id} STAGE=createCognitiveManager-DONE; replayForCognitive-START sessions=${c.haystack.length}\n`);
     }
+
+    // Isolate SessionSummaryStore per case so Question A's indexed session
+    // summaries never leak into Question B's Stage-1 session selection.
+    const caseSummaryScopeId = `bench:${c.id}`;
+    let perCaseSummaryVectorStore:
+      | { shutdown?: () => Promise<void> }
+      | undefined;
+    let isolatedSessionSummaryStore = sessionSummaryStore;
+    if (sessionSummaryStore && trackedEmbedder) {
+      const [{ InMemoryVectorStore }, { SessionSummaryStore }] = await Promise.all([
+        import('@framers/agentos/cognition/rag'),
+        import('@framers/agentos/memory'),
+      ]);
+      const dimRaw = await Promise.resolve(
+        trackedEmbedder.getEmbeddingDimension?.(),
+      ).catch(() => 1536);
+      const summaryDim =
+        typeof dimRaw === 'number' && Number.isInteger(dimRaw) && dimRaw > 0
+          ? dimRaw
+          : 1536;
+      const caseVecStore = new InMemoryVectorStore();
+      await caseVecStore.initialize({
+        id: `bench-session-summaries-${c.id.replace(/[^a-zA-Z0-9-_]/g, '_')}`,
+        type: 'in_memory',
+        defaultEmbeddingDimension: summaryDim,
+        similarityMetric: 'cosine',
+      } as import('@framers/agentos/core/vector-store/IVectorStore').VectorStoreProviderConfig);
+      perCaseSummaryVectorStore = caseVecStore as unknown as {
+        shutdown?: () => Promise<void>;
+      };
+      isolatedSessionSummaryStore = new SessionSummaryStore({
+        vectorStore: caseVecStore,
+        embeddingManager: trackedEmbedder,
+      });
+    }
+
+    try {
     const replayStats = await replayForCognitive(
       c,
       handle,
       ctx.config.replayMode,
       sessionSummarizer,
-      sessionSummaryStore,
+      isolatedSessionSummaryStore,
       hybridRetriever?.bm25,
       observerReflectorEnabled,
       observerReflectorReplaceEnabled,
@@ -2132,17 +2295,26 @@ export async function runFullCognitiveCase(
         temporalHeaders: ctx.config.temporalHeaders,
         memMod: memModDynamic,
       },
+      caseSummaryScopeId,
     );
 
     if (process.env.AGENTOS_BENCH_TRACE_STAGE_E) {
       process.stderr.write(`[stage-e-trace] case=${c.id} STAGE=replayForCognitive-DONE\n`);
     }
 
-    // Build a per-call weight override when --ablate-signal is set.
-    // Undefined → agentos uses DEFAULT_SCORING_WEIGHTS.
+    // Build a per-call weight override when --ablate-signal is set; otherwise
+    // prefer FACTUAL_SCORING_WEIGHTS when exported by @framers/agentos.
     const scoringWeights = ctx.config.ablateSignal
       ? { [ctx.config.ablateSignal]: 0 }
       : undefined;
+    const rootAgentosMod = (await import('@framers/agentos')) as unknown as Record<
+      string,
+      unknown
+    >;
+    const factualScoringWeights = (memModDynamic.FACTUAL_SCORING_WEIGHTS ??
+      rootAgentosMod.FACTUAL_SCORING_WEIGHTS) as Record<string, unknown> | undefined;
+    const effectiveHybridWeights = scoringWeights ?? factualScoringWeights;
+    const questionAtMs = parseHistoricalTimestampMs(c.questionDate);
 
     // Step 2/3: swap retrieval path based on which opt-in retriever is
     // configured. HybridRetriever wins when both (guarded by mutex
@@ -2161,6 +2333,11 @@ export async function runFullCognitiveCase(
         overFetchMultiplier?: number;
       } = {
         recallTopK: useTieredLocalHybrid ? recallTopK : retrievalTopK,
+        neutralMood: true,
+        ...(effectiveHybridWeights !== undefined
+          ? { scoringWeights: effectiveHybridWeights }
+          : {}),
+        ...(questionAtMs !== undefined ? { at: questionAtMs } : {}),
         ...(useTieredLocalHybrid ? { overFetchMultiplier: Math.max(3, candidateMultiplier) } : {}),
         ...(effectiveNeighborWindow === 1
           ? {
@@ -2185,10 +2362,10 @@ export async function runFullCognitiveCase(
         { scope: 'user', scopeId: 'bench' },
         hybridOptions as Parameters<typeof hybridRetriever.retrieve>[3],
       );
-    } else if (sessionSummaryStore && trackedEmbedder) {
+    } else if (isolatedSessionSummaryStore && trackedEmbedder) {
       const { SessionRetriever } = await import('@framers/agentos/memory');
       const sessionRetriever = new SessionRetriever({
-        summaryStore: sessionSummaryStore,
+        summaryStore: isolatedSessionSummaryStore,
         memoryStore: handle.manager.getStore(),
         embeddingManager: trackedEmbedder,
         defaultTopSessions: sessionRetrievalTopSessions ?? 5,
@@ -2197,7 +2374,7 @@ export async function runFullCognitiveCase(
       retrieval = await sessionRetriever.retrieve(
         c.question,
         { valence: 0, arousal: 0, dominance: 0 },
-        { scope: 'user', scopeId: 'bench' },
+        { scope: 'user', scopeId: caseSummaryScopeId },
         { recallTopK: retrievalTopK },
       );
     } else {
@@ -2220,6 +2397,7 @@ export async function runFullCognitiveCase(
     // canonical retrieval pool. The reader then sees both raw chunks
     // and typed facts. Errors are non-critical; canonical pool stays
     // intact on any failure.
+    const typedNetworkIds = new Set<string>();
     if (
       handle.typedNetworkStore &&
       handle.typedNetworkSpreadingActivation &&
@@ -2236,10 +2414,28 @@ export async function runFullCognitiveCase(
           scope: { scope: 'user', scopeId: 'bench' },
         });
         if (typedTraces.length > 0) {
-          retrieval = {
-            ...retrieval,
-            retrieved: [...retrieval.retrieved, ...typedTraces],
-          };
+          const existingIds = new Set(retrieval.retrieved.map((t) => t.id));
+          const existingContents = new Set(
+            retrieval.retrieved
+              .map((t) => String(t.content ?? '').trim().toLowerCase())
+              .filter(Boolean),
+          );
+          const uniqueTyped = typedTraces.filter((t) => {
+            const cNorm = String(t.content ?? '').trim().toLowerCase();
+            if (existingIds.has(t.id) || (cNorm.length > 0 && existingContents.has(cNorm))) {
+              return false;
+            }
+            existingIds.add(t.id);
+            if (cNorm.length > 0) existingContents.add(cNorm);
+            typedNetworkIds.add(t.id);
+            return true;
+          });
+          if (uniqueTyped.length > 0) {
+            retrieval = {
+              ...retrieval,
+              retrieved: [...retrieval.retrieved, ...uniqueTyped],
+            };
+          }
         }
       } catch {
         // Typed-network retrieval errors non-critical; canonical pool intact.
@@ -2315,30 +2511,12 @@ export async function runFullCognitiveCase(
     const scoreFloor = rerankActive
       ? RETRIEVAL_SCORE_MIN_RERANKED
       : RETRIEVAL_SCORE_MIN;
-    const filtered = retrieval.retrieved.filter(
-      (t) => (t.retrievalScore ?? 0) >= scoreFloor,
+    const reader_chunks = fuseTypedNetworkRetrievedTraces(
+      retrieval.retrieved,
+      typedNetworkIds,
+      recallTopK,
+      scoreFloor,
     );
-    // Always include at least the top result so the reader has something
-    // to work with even on questions where every chunk scored poorly.
-    // After score-floor filtering, truncate to the reader K so the
-    // prompt doesn't balloon when we over-fetched for rerank candidates.
-    //
-    // Failed experiment log — session-diverse top-K (Fix A, 2026-04-19):
-    //   Tried capping MAX_CHUNKS_PER_SESSION=3 to force retrieval
-    //   across multiple sessions. Targeted the 3/5 multi-session
-    //   failures at Phase A where gold-session coverage was 2/3 to
-    //   4/5 of required sessions in top-10. Smoke result: multi-session
-    //   crashed 100% → 25% and overall 95.8% → 79.2% at N=24. Root
-    //   cause of regression: Cohere rerank already orders chunks by
-    //   genuine relevance; displacing rank 1-10 with rank 11-30 chunks
-    //   from other sessions added noise without adding gold coverage
-    //   when the answer legitimately lived in 1-2 sessions. The
-    //   candidate pool — not the final slice — was the actual coverage
-    //   gap. Reverted 2026-04-19.
-    const reader_chunks = (filtered.length > 0
-      ? filtered
-      : retrieval.retrieved.slice(0, 1)
-    ).slice(0, recallTopK);
 
     const traceTurns = replayStats.traceIdToTurns;
     const retrievedEvidence = reader_chunks.map((t) => {
@@ -2401,6 +2579,9 @@ export async function runFullCognitiveCase(
       brainPath,
       brainBytes,
     };
+    } finally {
+      await perCaseSummaryVectorStore?.shutdown?.().catch(() => undefined);
+    }
   } finally {
     await handle.close();
   }
@@ -2657,10 +2838,12 @@ export async function executeForwardCompatibleBatchIngest(params: {
     piece: string;
     turnIndices: number[];
   }> = [];
+  const safeNowMs = Date.now();
   let turnsReplayed = 0;
 
   for (const session of benchCase.haystack) {
     const sessionTag = `${BENCH_SESSION_TAG_PREFIX}${session.sessionId}`;
+    const sessionBaseAtMs = parseHistoricalTimestampMs(session.date, safeNowMs);
     turnsReplayed += session.turns.length;
 
     if (chunkExchangesFn) {
@@ -2714,7 +2897,12 @@ export async function executeForwardCompatibleBatchIngest(params: {
           syntheticTurnChunk,
         )) {
           if (!piece.trim()) continue;
+          const pieceAtMs =
+            sessionBaseAtMs !== undefined
+              ? Math.min(safeNowMs, sessionBaseAtMs + sessionPieceIdx * 1000)
+              : undefined;
           const options: Record<string, unknown> = {
+            ...(pieceAtMs !== undefined ? { at: pieceAtMs } : {}),
             type: 'episodic',
             scope: 'user',
             scopeId: 'bench',
@@ -2758,7 +2946,12 @@ export async function executeForwardCompatibleBatchIngest(params: {
         const dated = session.date ? `[${session.date}] ${chunk.text}` : chunk.text;
         for (const { piece, turns: pieceTurns } of splitChunkWithTurns(dated, chunk)) {
           if (!piece.trim()) continue;
+          const pieceAtMs =
+            sessionBaseAtMs !== undefined
+              ? Math.min(safeNowMs, sessionBaseAtMs + sessionPieceIdx * 1000)
+              : undefined;
           const options: Record<string, unknown> = {
+            ...(pieceAtMs !== undefined ? { at: pieceAtMs } : {}),
             type: 'episodic',
             scope: 'user',
             scopeId: 'bench',
@@ -2845,6 +3038,7 @@ async function replayForCognitive(
   factGraphIngestEnabled?: boolean,
   graphActivationEnabled?: boolean,
   batchOpts?: ForwardCompatibleBatchIngestOptions,
+  summaryScopeId: string = 'bench',
 ): Promise<{
   sessionsReplayed: number;
   turnsReplayed: number;
@@ -2913,17 +3107,35 @@ async function replayForCognitive(
     if (slots > peakWorkingMemorySlots) peakWorkingMemorySlots = slots;
   };
 
+  const observeTurnScoped = async (
+    role: 'user' | 'assistant' | 'system' | 'tool',
+    content: string,
+  ): Promise<void> => {
+    const observeFn = handle.manager.observe as unknown as (
+      r: 'user' | 'assistant' | 'system' | 'tool',
+      text: string,
+      mood?: typeof neutralMood,
+      scope?: { scope: 'user'; scopeId: string },
+    ) => Promise<unknown>;
+    await observeFn.call(handle.manager, role, content, neutralMood, {
+      scope: 'user',
+      scopeId: 'bench',
+    });
+  };
+
   const timedEncode = async (
     content: string,
     tags: string[],
     turnIndexes?: number[],
+    at?: number,
   ): Promise<string> => {
     const t0 = Date.now();
     // Step 13: when graph activation is enabled, extract entities
     // heuristically and pass them so `MemoryStore.store` can upsert
     // entity nodes + co-occurrence edges. Zero cost (pure regex);
     // safe no-op when flag is off.
-    const encodeOptions: Parameters<typeof handle.manager.encode>[3] = {
+    const encodeOptions: Parameters<typeof handle.manager.encode>[3] & { at?: number } = {
+      ...(typeof at === 'number' ? { at } : {}),
       type: 'episodic',
       scope: 'user',
       scopeId: 'bench',
@@ -2956,6 +3168,8 @@ async function replayForCognitive(
   if (mode === 'observe') {
     for (const session of c.haystack) {
       const sessionTag = `${BENCH_SESSION_TAG_PREFIX}${session.sessionId}`;
+      const sessionBaseAtMs = parseHistoricalTimestampMs(session.date, start);
+      let sessionPieceSeq = 0;
       // Optional session-level context summary (Anthropic Sep 2024
       // contextual retrieval, session-granularity variant). One LLM
       // call per unique session; cached on disk so re-runs amortize
@@ -2976,7 +3190,7 @@ async function replayForCognitive(
           if (sessionSummaryStore && sessionContext) {
             await sessionSummaryStore.indexSession({
               scope: 'user',
-              scopeId: 'bench',
+              scopeId: summaryScopeId,
               sessionId: session.sessionId,
               summary: sessionContext,
               sessionDate: session.date,
@@ -2995,7 +3209,12 @@ async function replayForCognitive(
         if (!observerReflectorReplaceEnabled) {
           // Each piece names the turn only when it holds the turn's words, not the summary before them.
           for (const { piece, turns: pieceTurns } of splitChunkWithTurns(full, own)) {
-            const traceId = await timedEncode(piece, [sessionTag], pieceTurns);
+            const pieceAtMs =
+              sessionBaseAtMs !== undefined
+                ? Math.min(start, sessionBaseAtMs + sessionPieceSeq * 1000)
+                : undefined;
+            sessionPieceSeq += 1;
+            const traceId = await timedEncode(piece, [sessionTag], pieceTurns, pieceAtMs);
             // Step 3: also index into BM25 when hybrid retrieval is active.
             if (hybridBm25) {
               hybridBm25.addDocument(traceId, piece, { tag: sessionTag });
@@ -3010,7 +3229,7 @@ async function replayForCognitive(
           const role = turn.role as 'user' | 'assistant' | 'system' | 'tool';
           if (role === 'user' || role === 'assistant' || role === 'system' || role === 'tool') {
             try {
-              await handle.manager.observe(role, turn.content, neutralMood);
+              await observeTurnScoped(role, turn.content);
             } catch {
               // Observer errors are non-critical; continue ingest.
             }
@@ -3119,7 +3338,7 @@ async function replayForCognitive(
               continue;
             }
             try {
-              await handle.manager.observe(role, turn.content, neutralMood);
+              await observeTurnScoped(role, turn.content);
             } catch {
               // Non-critical.
             }
@@ -3159,6 +3378,8 @@ async function replayForCognitive(
     } else {
       for (const session of c.haystack) {
         const sessionTag = `${BENCH_SESSION_TAG_PREFIX}${session.sessionId}`;
+        const sessionBaseAtMs = parseHistoricalTimestampMs(session.date, start);
+        let sessionPieceSeq = 0;
         // Session-level context summary — same as the observe branch
         // above. Generated once per session; the date goes first, then the
         // summary, then the chunk, so the final chunk shape is:
@@ -3178,7 +3399,7 @@ async function replayForCognitive(
             if (sessionSummaryStore && sessionContext) {
               await sessionSummaryStore.indexSession({
                 scope: 'user',
-                scopeId: 'bench',
+                scopeId: summaryScopeId,
                 sessionId: session.sessionId,
                 summary: sessionContext,
                 sessionDate: session.date,
@@ -3203,7 +3424,12 @@ async function replayForCognitive(
               : contextualized;
             // Each piece names the dataset turns whose lines it overlaps.
             for (const { piece, turns: pieceTurns } of splitChunkWithTurns(dated, chunk)) {
-              const traceId = await timedEncode(piece, [sessionTag], pieceTurns);
+              const pieceAtMs =
+                sessionBaseAtMs !== undefined
+                  ? Math.min(start, sessionBaseAtMs + sessionPieceSeq * 1000)
+                  : undefined;
+              sessionPieceSeq += 1;
+              const traceId = await timedEncode(piece, [sessionTag], pieceTurns, pieceAtMs);
               // Step 3: also index into BM25 when hybrid retrieval is active.
               if (hybridBm25) {
                 hybridBm25.addDocument(traceId, piece, { tag: sessionTag });
@@ -3219,7 +3445,7 @@ async function replayForCognitive(
             const role = turn.role as 'user' | 'assistant' | 'system' | 'tool';
             if (role !== 'user' && role !== 'assistant' && role !== 'system' && role !== 'tool') continue;
             try {
-              await handle.manager.observe(role, turn.content, neutralMood);
+              await observeTurnScoped(role, turn.content);
             } catch {
               // Observer errors are non-critical; continue ingest.
             }

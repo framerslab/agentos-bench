@@ -11,7 +11,37 @@ from time import monotonic
 from uuid import uuid4
 import weakref
 
-from memory_modules.memory import Memory, MemoryContextItem, require
+try:
+    import memory_modules.memory as _memory_mod  # type: ignore[import-not-found]
+    Memory = _memory_mod.Memory
+    MemoryContextItem = _memory_mod.MemoryContextItem
+    require = _memory_mod.require
+    register_memory = getattr(_memory_mod, "register_memory", lambda _cls: None)
+except ModuleNotFoundError:
+    MemoryContextItem = dict  # type: ignore[misc,assignment]
+
+    def register_memory(_cls):  # type: ignore[misc]
+        return None
+
+    def require(condition: bool, message: str) -> None:
+        if not condition:
+            raise RuntimeError(message)
+
+    class Memory:  # type: ignore[no-redef]
+        def __init__(self, memory_params: dict[str, object]) -> None:
+            self.memory_params = dict(memory_params)
+            self._active_query_context: dict[str, str] = {}
+
+        def set_query_context(self, *, query_invocation_id: str | None = None) -> None:
+            self._active_query_context = (
+                {"query_invocation_id": query_invocation_id} if query_invocation_id else {}
+            )
+
+        def get_query_context(self) -> dict[str, str]:
+            return dict(self._active_query_context)
+
+        def clear_query_context(self) -> None:
+            self._active_query_context = {}
 
 TIMEOUT = {"open": 600, "insert": 120, "finalize": 120, "query": 180, "close": 30}
 PERSISTENCE_ERROR = "AgentOS cannot save or load memory. It rebuilds its view from the index on insert."
@@ -158,3 +188,7 @@ class AgentOSMemory(Memory):
     def query(self, query: str, query_image: str | None = None) -> list[MemoryContextItem]:
         self._dirty = False
         return _server.send("query", view=self.view, question=query, image=query_image)["items"]
+
+
+if callable(register_memory):
+    register_memory(AgentOSMemory)

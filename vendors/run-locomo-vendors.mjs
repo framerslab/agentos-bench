@@ -66,7 +66,27 @@ export const BENCHMARK_RECEIPT_ID = 'locomo-vendor-head2head';
 export const ADVERSARIAL_SYNTH_VERSION = 'v2-2026-12-31';
 export const ABSTENTION_FN_PROBE_VERSION = 'v1-2026-12-30';
 export const DEFAULT_FPR_SYNTH_MODEL = 'gpt-4o-mini-2024-07-18';
-export const READER_PROMPT_REV = 'v13-unscored-omit-1';
+export const READER_PROMPT_REV = 'v13-uniform-unscored-2';
+
+const INLINE_RETRIEVAL_SCORE_TAG_RE =
+  /\s*(?:\[\s*score\s*=\s*[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?\s*\]|\(\s*retrieval\s+score\s+[-+]?\d+(?:\.\d+)?(?:e[-+]?\d+)?\s*\))/gi;
+
+/**
+ * Strip vendor-specific numeric relevance scores (`[score=...]` / `(retrieval score ...)`)
+ * from reader-facing prompt lines while keeping uniform speaker/date/text lines.
+ */
+export function buildLocomoReaderPrompt({ questionDate = '', excerpts = [], noAbstention = false }) {
+  const sanitizedExcerpts = (Array.isArray(excerpts) ? excerpts : []).map((item) => ({
+    content: String(item?.content ?? '').replace(INLINE_RETRIEVAL_SCORE_TAG_RE, '').trim(),
+    score: null,
+  }));
+  return buildV11ReaderPrompt({
+    questionDate,
+    excerpts: sanitizedExcerpts,
+    noAbstention,
+    includeScores: false,
+  });
+}
 export const LEGACY_PRE_V12_RUBRIC_VERSION = '2026-11-15.1';
 export const ABSTENTION_EXPLANATION_FORMAT = 'locomo-abstention-v2';
 export const MIN_AGENTOS_SELECTIVE_NEIGHBOR_VERSION = '0.27.3';
@@ -2495,6 +2515,24 @@ export async function createAndIngestConversationStore({
           chatIn: ingestBucket.chatTokensIn,
           chatOut: ingestBucket.chatTokensOut,
         },
+        get runtimeWriteFallbacks() {
+          return fallbackCounts.writes;
+        },
+        get runtimeSearchFallbacks() {
+          return fallbackCounts.searches;
+        },
+        getStoreDiagnostics() {
+          return {
+            runtimeWriteFallbacks: fallbackCounts.writes,
+            runtimeSearchFallbacks: fallbackCounts.searches,
+          };
+        },
+        get storeDiagnostics() {
+          return {
+            runtimeWriteFallbacks: fallbackCounts.writes,
+            runtimeSearchFallbacks: fallbackCounts.searches,
+          };
+        },
         async retrieve(question) {
           const elizaLimit = resolveElizaEffectiveTopK(args);
           const embRes = await embedderClient.embeddings.create({
@@ -2821,6 +2859,9 @@ export function buildSystemSummary({
   const localRerankStatusCounts = {};
   let hasLocalRerankCounts = false;
   const workerDiagRecords = [];
+  let totalRuntimeWriteFallbacks = 0;
+  let totalRuntimeSearchFallbacks = 0;
+  let hasStoreDiagnostics = false;
   for (const convRec of conversationRecords) {
     const counts = convRec?.localRerankStatusCounts;
     if (counts && typeof counts === 'object') {
@@ -2835,7 +2876,18 @@ export function buildSystemSummary({
     if (convRec?.workerDiagnostics && typeof convRec.workerDiagnostics === 'object') {
       workerDiagRecords.push(convRec.workerDiagnostics);
     }
+    if (convRec?.storeDiagnostics && typeof convRec.storeDiagnostics === 'object') {
+      hasStoreDiagnostics = true;
+      totalRuntimeWriteFallbacks += Number(convRec.storeDiagnostics.runtimeWriteFallbacks ?? 0) || 0;
+      totalRuntimeSearchFallbacks += Number(convRec.storeDiagnostics.runtimeSearchFallbacks ?? 0) || 0;
+    }
   }
+  const storeDiagnostics = hasStoreDiagnostics
+    ? {
+        runtimeWriteFallbacks: totalRuntimeWriteFallbacks,
+        runtimeSearchFallbacks: totalRuntimeSearchFallbacks,
+      }
+    : null;
 
   let workerDiagnostics = null;
   if (workerDiagRecords.length > 0) {
@@ -2934,6 +2986,7 @@ export function buildSystemSummary({
         }
       : {}),
     ...(workerDiagnostics ? { workerDiagnostics } : {}),
+    ...(storeDiagnostics ? { storeDiagnostics } : {}),
     strictPassed: strictSummary.passed,
     strictAccuracy: strictSummary.accuracy,
     strictAccuracyPct: strictSummary.accuracyPct,
@@ -3253,10 +3306,23 @@ export function buildCheckpointEvidenceConfig({
           },
         }
       : {}),
+    ...(args.matchTurnBudget
+      ? {
+          matchTurnBudget: true,
+          turnBudgetMode: `turn-ceiling-${args.topK * 2}`,
+          turnCeiling: args.topK * 2,
+        }
+      : {}),
     ...(vendorId === 'elizaos_memory_runtime'
       ? {
           effectiveTopK: elizaEffectiveTopK,
           matchTurnBudget: Boolean(args.matchTurnBudget),
+          ...(args.matchTurnBudget
+            ? {
+                turnBudgetMode: `turn-ceiling-${elizaEffectiveTopK}`,
+                turnCeiling: elizaEffectiveTopK,
+              }
+            : {}),
         }
       : {}),
   };
@@ -3615,6 +3681,8 @@ export function resolveRejudgeEvidenceConfig({
           mastraConfig: savedCfg.mastraConfig ?? null,
         }
       : {}),
+    ...(savedCfg.turnBudgetMode ? { turnBudgetMode: savedCfg.turnBudgetMode } : {}),
+    ...(typeof savedCfg.turnCeiling === 'number' ? { turnCeiling: savedCfg.turnCeiling } : {}),
     ...(vendorId === 'elizaos_memory_runtime'
       ? {
           effectiveTopK: savedCfg.effectiveTopK ?? sourceTopK,
@@ -4441,10 +4509,33 @@ export function verifyCrossVendorEvidenceCompatibility(agentosCfg, competitorCfg
     typeof competitorCfg.effectiveTopK === 'number'
       ? competitorCfg.effectiveTopK
       : competitorCfg.topK;
+  const agentosTurnCeiling =
+    typeof agentosCfg.turnCeiling === 'number'
+      ? agentosCfg.turnCeiling
+      : typeof agentosCfg.topK === 'number'
+        ? agentosCfg.topK * 2
+        : null;
+  const competitorTurnCeiling =
+    typeof competitorCfg.turnCeiling === 'number'
+      ? competitorCfg.turnCeiling
+      : typeof competitorCfg.mastraConfig?.turnCap === 'number'
+        ? competitorCfg.mastraConfig.turnCap
+        : competitorEffectiveTopK;
+  const isEqualTurnCeilingRun =
+    (competitorCfg.matchTurnBudget === true ||
+      agentosCfg.matchTurnBudget === true ||
+      (typeof competitorCfg.turnBudgetMode === 'string' &&
+        competitorCfg.turnBudgetMode.startsWith('turn-ceiling-')) ||
+      (typeof agentosCfg.turnBudgetMode === 'string' &&
+        agentosCfg.turnBudgetMode.startsWith('turn-ceiling-'))) &&
+    typeof agentosTurnCeiling === 'number' &&
+    typeof competitorTurnCeiling === 'number' &&
+    competitorTurnCeiling === agentosTurnCeiling;
+
   if (
     typeof agentosCfg.topK !== 'number' ||
     typeof competitorCfg.topK !== 'number' ||
-    agentosCfg.topK !== competitorCfg.topK
+    (!isEqualTurnCeilingRun && agentosCfg.topK !== competitorCfg.topK)
   ) {
     reasons.push(
       `topK mismatch (${agentosCfg.topK ?? 'unknown'} vs ${competitorCfg.topK ?? 'unknown'})`,
@@ -4452,7 +4543,7 @@ export function verifyCrossVendorEvidenceCompatibility(agentosCfg, competitorCfg
   } else if (
     typeof agentosEffectiveTopK !== 'number' ||
     typeof competitorEffectiveTopK !== 'number' ||
-    agentosEffectiveTopK !== competitorEffectiveTopK
+    (!isEqualTurnCeilingRun && agentosEffectiveTopK !== competitorEffectiveTopK)
   ) {
     reasons.push(
       `effectiveTopK mismatch (${agentosEffectiveTopK ?? 'unknown'} vs ${competitorEffectiveTopK ?? 'unknown'})`,
@@ -4460,7 +4551,7 @@ export function verifyCrossVendorEvidenceCompatibility(agentosCfg, competitorCfg
   }
   if (
     competitorCfg.matchTurnBudget === true &&
-    agentosCfg.matchTurnBudget !== true &&
+    !isEqualTurnCeilingRun &&
     competitorEffectiveTopK !== agentosEffectiveTopK
   ) {
     reasons.push('turn-budget retrieval override mismatch');
@@ -5459,7 +5550,12 @@ async function main() {
                 const deliveredTokens = countDeliveredExcerptTokens(excerpts);
                 const deliveredTurns = countDeliveredExcerptTurns(excerpts);
 
-                const systemPrompt = buildV11ReaderPrompt({
+                const retrievedScores = excerpts.map((e) =>
+                  typeof e?.score === 'number' && Number.isFinite(e.score)
+                    ? round6(e.score)
+                    : null,
+                );
+                const systemPrompt = buildLocomoReaderPrompt({
                   questionDate: '',
                   excerpts,
                 });
@@ -5546,6 +5642,7 @@ async function main() {
                   expected: qaCase.expected,
                   actualOutput: readerRes.text,
                   retrievedCount: excerpts.length,
+                  retrievedScores,
                   deliveredTokens,
                   deliveredTurns,
                   retrieveLatencyMs,
@@ -5579,6 +5676,10 @@ async function main() {
             typeof store.getWorkerDiagnostics === 'function'
               ? store.getWorkerDiagnostics()
               : null;
+          const storeDiag =
+            typeof store.getStoreDiagnostics === 'function'
+              ? store.getStoreDiagnostics()
+              : store.storeDiagnostics ?? null;
 
           const convRecord = {
             conversationId: conv.conversationId,
@@ -5593,6 +5694,7 @@ async function main() {
               ? { localRerankStatusCounts: store.localRerankStatusCounts }
               : {}),
             ...(workerDiag ? { workerDiagnostics: workerDiag } : {}),
+            ...(storeDiag ? { storeDiagnostics: storeDiag } : {}),
             cases: convCasesOut,
           };
           completedConvs.set(conv.conversationId, convRecord);

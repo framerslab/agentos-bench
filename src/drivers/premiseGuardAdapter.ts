@@ -406,11 +406,8 @@ export async function evaluatePremiseGuardTurn(
           confidence: 0,
           triggered: true,
           rewritten: false,
-          allowMemoryWrite: true,
-          messagesToPersist: [
-            { role: 'user', content: userMessage },
-            { role: 'assistant', content: draftReply },
-          ],
+          allowMemoryWrite: false,
+          messagesToPersist: [],
           usage: {
             promptTokens,
             completionTokens,
@@ -466,7 +463,8 @@ export async function evaluatePremiseGuardTurn(
           ? standaloneRes.rewritten
           : standaloneRes.action === 'rewritten' || reply.trim() !== draftReply.trim();
       const blocked =
-        (status === 'conflict' || status === 'absent') && confidence >= minConfidence;
+        ((status === 'conflict' || status === 'absent') && confidence >= minConfidence) ||
+        status === 'unverified';
       const allowMemoryWrite = !blocked && standaloneRes.allowMemoryWrite !== false;
 
       return {
@@ -537,11 +535,8 @@ export async function evaluatePremiseGuardTurn(
       confidence: 0,
       triggered: true,
       rewritten: false,
-      allowMemoryWrite: true,
-      messagesToPersist: [
-        { role: 'user', content: userMessage },
-        { role: 'assistant', content: draftReply },
-      ],
+      allowMemoryWrite: false,
+      messagesToPersist: [],
       usage: {
         promptTokens,
         completionTokens,
@@ -600,6 +595,7 @@ export async function evaluatePremiseGuardTurn(
     confidence >= minConfidence;
 
   if (!confirmedFalsePremise) {
+    const allowWriteForNonFalse = status !== 'unverified';
     return {
       reply: draftReply,
       draft: draftReply,
@@ -607,11 +603,13 @@ export async function evaluatePremiseGuardTurn(
       confidence,
       triggered: true,
       rewritten: false,
-      allowMemoryWrite: true,
-      messagesToPersist: [
-        { role: 'user', content: userMessage },
-        { role: 'assistant', content: draftReply },
-      ],
+      allowMemoryWrite: allowWriteForNonFalse,
+      messagesToPersist: allowWriteForNonFalse
+        ? [
+            { role: 'user', content: userMessage },
+            { role: 'assistant', content: draftReply },
+          ]
+        : [],
       usage: {
         promptTokens,
         completionTokens,

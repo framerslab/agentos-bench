@@ -85,6 +85,7 @@ const SAMPLES: Record<(typeof OPTIONAL_RUN_CONFIG_KEYS)[number], unknown> = {
   omRetrieverMsKOverride: 30,
   omRetrieverMsBm25Weight: 0.7,
   omRetrieverMsOverFetchMultiplier: 6,
+  allowOracleCategoryRouting: true,
   captureRetentionInputs: true,
   policyRouter: true,
   policyRouterPreset: 'minimize-cost',

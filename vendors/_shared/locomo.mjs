@@ -155,9 +155,18 @@ function extractConversationSessions(conv) {
         typeof raw.dia_id === 'string' && raw.dia_id.trim().length > 0
           ? raw.dia_id.trim()
           : undefined;
+      const blipCaption =
+        typeof raw.blip_caption === 'string' && raw.blip_caption.trim().length > 0
+          ? raw.blip_caption.trim()
+          : '';
+      const turnText = blipCaption
+        ? raw.text.trim().length > 0
+          ? `${raw.text} [Shared image: ${blipCaption}]`
+          : `[Shared image: ${blipCaption}]`
+        : raw.text;
       turns.push({
         role: raw.speaker.toLowerCase().includes('assistant') ? 'assistant' : 'user',
-        content: `${raw.speaker}: ${raw.text}`,
+        content: `${raw.speaker}: ${turnText}`,
         ...(diaId !== undefined ? { diaId } : {}),
       });
     }

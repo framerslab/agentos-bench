@@ -62,7 +62,7 @@ export class LongMemEvalJudge implements IJudge {
     const response = await this.reader.invoke({
       system: this.systemPrompt,
       user: prompt,
-      maxTokens: 8, // the rubric asks for "yes" or "no" — keep it tight
+      maxTokens: 32,
       temperature: 0,
     });
 

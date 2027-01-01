@@ -77,10 +77,16 @@ export interface CreateCognitiveManagerOptions {
   mood?: PADState;
   /**
    * Optional real embedder — inject an OpenAI / Ollama-backed
-   * implementation for publishable benchmark numbers. Defaults to the
-   * char-hash stub so tests run offline.
+   * implementation for publishable benchmark numbers. Scored benchmark runs
+   * require a real embedder unless {@link allowCharHashFallback} is set.
    */
   embedder?: IEmbeddingManager;
+  /**
+   * Explicit offline unit-test / `--dry-run` opt-in permitting fallback to
+   * the 128-dim deterministic {@link CharHashEmbedder} stub when `embedder`
+   * is omitted. Disabled by default so scored runs never silently degrade.
+   */
+  allowCharHashFallback?: boolean;
   /**
    * Optional name of a cognitive mechanism to disable for this run.
    * Passed through as `cognitiveMechanisms.<name>.enabled = false`
@@ -419,6 +425,11 @@ export async function disposeSharedLocalRerankers(): Promise<void> {
 export async function createCognitiveManager(
   opts: CreateCognitiveManagerOptions,
 ): Promise<BenchCognitiveHandle> {
+  if (!opts.embedder && opts.allowCharHashFallback !== true) {
+    throw new Error(
+      'createCognitiveManager requires a real embedder for scored benchmark runs (pass --embedder-model or opts.embedder; set allowCharHashFallback: true only in offline unit tests or --dry-run).',
+    );
+  }
   const brain = await Brain.openSqlite(opts.brainPath);
 
   const knowledgeGraph = new SqlKnowledgeGraph(brain);

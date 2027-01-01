@@ -265,7 +265,10 @@ def brief_check(args, ids, params, haystacks):
     for row, text, timing in ask(args, rows, params, haystacks):
         # A brief can start a paragraph with a record's id too. A record's own line ends after its kind.
         brief = re.split(
-            r"\n\n\[\S+\] (?:page record|kind of page|site record|page|change|steps|notes|layout)(?: on page \S+?)?(?: \([^)\n]*\))?(?:, \d+ characters)?\n",
+            r"\n\n\[\S+\](?: \[Session #\d+ of \d+\])? "
+            r"(?:page record|kind of page|site record|page|change|steps|notes|layout)"
+            r"(?: \([^)\n]*\))?(?: on page \S+?)?(?: \([^)\n]*\))?(?:, \d+ characters)?"
+            r"(?:\nSession goal: [^\n]*)?\n",
             text,
             maxsplit=1,
         )[0]
@@ -512,12 +515,17 @@ def main():
     stage = {"search-check": search_check, "brief-check": brief_check, "answer": answer}[args.stage]
     try:
         stage(args, ids, params, haystacks)
+    except ValueError:
+        raise RuntimeError("Evaluator returned an unreadable judgement") from None
     except OpenAIError as exc:
         # Provider messages can echo the supplied key or endpoint.
         raise RuntimeError(f"{type(exc).__name__} during {args.stage}, "
                            f"HTTP status {getattr(exc, 'status_code', 'unknown')}, "
                            f"code {getattr(exc, 'code', None)}") from None
-    AgentOSMemory.shutdown()
+    finally:
+        shutdown = getattr(AgentOSMemory, "shutdown", None)
+        if callable(shutdown):
+            shutdown()
 
 
 if __name__ == "__main__":

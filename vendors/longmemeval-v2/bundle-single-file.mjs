@@ -162,6 +162,27 @@ function collectBundleFiles() {
   ];
   tracePackageFiles(agentosEntries, '@framers/agentos', 'node_modules/@framers/agentos', files);
 
+  const agentosResolver = createRequire(pageAtlasEntry);
+  const naturalMod = agentosResolver('natural');
+  const naturalResolved = naturalMod?.default ?? naturalMod?.['module.exports'] ?? naturalMod;
+  if (!Array.isArray(naturalResolved?.stopwords) || naturalResolved.stopwords.length === 0) {
+    throw new Error('Could not resolve non-empty stopwords list from build-time natural package');
+  }
+  files['node_modules/natural/package.json'] =
+    JSON.stringify(
+      {
+        name: 'natural',
+        version: '8.2.6-stopwords-subset',
+        private: true,
+        type: 'commonjs',
+        main: './index.js',
+      },
+      null,
+      2,
+    ) + '\n';
+  files['node_modules/natural/index.js'] =
+    `'use strict';\nmodule.exports = { stopwords: ${JSON.stringify([...naturalResolved.stopwords])} };\n`;
+
   return Object.fromEntries(Object.keys(files).sort().map(key => [key, files[key]]));
 }
 
@@ -204,10 +225,16 @@ from uuid import uuid4
 import weakref
 
 try:
-    from memory_modules.memory import Memory, MemoryContextItem, register_memory, require
+    import memory_modules.memory as _memory_mod  # type: ignore[import-not-found]
+    Memory = _memory_mod.Memory
+    MemoryContextItem = _memory_mod.MemoryContextItem
+    require = _memory_mod.require
+    register_memory = getattr(_memory_mod, "register_memory", lambda _cls: None)
 except ModuleNotFoundError:
     MemoryContextItem = dict  # type: ignore[misc,assignment]
-    register_memory = None  # type: ignore[assignment]
+
+    def register_memory(_cls):  # type: ignore[misc]
+        return None
 
     def require(condition: bool, message: str) -> None:
         if not condition:
@@ -260,7 +287,7 @@ def _link_host_node_modules(staging: Path) -> None:
         if not host_nm.is_dir():
             continue
         for entry in host_nm.iterdir():
-            if entry.name.startswith(".") or entry.name in ("@framers", "gpt-tokenizer"):
+            if entry.name.startswith(".") or entry.name in ("@framers", "gpt-tokenizer", "natural"):
                 continue
             dest = bundled_nm / entry.name
             if not dest.exists():

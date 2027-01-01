@@ -91,7 +91,7 @@ describe('LongMemEvalS metrics integration', () => {
       resultsDir,
       judge: new LongMemEvalJudge({ reader: judgeMock }),
     });
-    return runner.run(new LongMemEvalS({ reader: readerMock, variant: 's' }), {
+    return runner.run(new LongMemEvalS({ reader: readerMock, variant: 's', allowCharHashFallback: true }), {
       reader: 'claude-sonnet-4-6',
       memoryMode: 'full-cognitive',
       replayMode: 'ingest',

@@ -451,7 +451,8 @@ export async function evaluateVendorPremiseGuard(input) {
       const isSignatureTypeError =
         err instanceof TypeError && /\bllm\b|not a function/i.test(err.message);
       if (!isSignatureTypeError || typeof mod?.createLlmClaimVerifier !== 'function') {
-        // Fail-open on transient runtime/model timeout while surfacing setup faults and recording error
+        // Quarantine durable writeback when verification fails at runtime (`status: 'unverified'`),
+        // surfacing provider setup faults separately and recording the runtime error.
         return {
           reply: draftReply,
           draft: draftReply,
@@ -459,11 +460,8 @@ export async function evaluateVendorPremiseGuard(input) {
           confidence: 0,
           triggered: true,
           rewritten: false,
-          allowMemoryWrite: true,
-          messagesToPersist: [
-            { role: 'user', content: userMessage },
-            { role: 'assistant', content: draftReply },
-          ],
+          allowMemoryWrite: false,
+          messagesToPersist: [],
           usage: usageTotals,
           strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
           error: err instanceof Error ? err.message : String(err),
@@ -513,7 +511,9 @@ export async function evaluateVendorPremiseGuard(input) {
       const isConfirmedFalsePremise =
         (status === 'conflict' || status === 'absent') && confidence >= minConfidence;
       const allowMemoryWrite =
-        !isConfirmedFalsePremise && standaloneResult.allowMemoryWrite !== false;
+        !isConfirmedFalsePremise &&
+        status !== 'unverified' &&
+        standaloneResult.allowMemoryWrite !== false;
       const messagesToPersist = allowMemoryWrite
         ? [
             { role: 'user', content: userMessage },
@@ -573,11 +573,8 @@ export async function evaluateVendorPremiseGuard(input) {
       confidence: 0,
       triggered: true,
       rewritten: false,
-      allowMemoryWrite: true,
-      messagesToPersist: [
-        { role: 'user', content: userMessage },
-        { role: 'assistant', content: draftReply },
-      ],
+      allowMemoryWrite: false,
+      messagesToPersist: [],
       usage: usageTotals,
       strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
       error: err instanceof Error ? err.message : String(err),
@@ -625,6 +622,7 @@ export async function evaluateVendorPremiseGuard(input) {
     confidence >= minConfidence;
 
   if (!isConfirmedFalsePremise) {
+    const allowWriteForNonFalse = status !== 'unverified';
     return {
       reply: draftReply,
       draft: draftReply,
@@ -632,11 +630,13 @@ export async function evaluateVendorPremiseGuard(input) {
       confidence,
       triggered: true,
       rewritten: false,
-      allowMemoryWrite: true,
-      messagesToPersist: [
-        { role: 'user', content: userMessage },
-        { role: 'assistant', content: draftReply },
-      ],
+      allowMemoryWrite: allowWriteForNonFalse,
+      messagesToPersist: allowWriteForNonFalse
+        ? [
+            { role: 'user', content: userMessage },
+            { role: 'assistant', content: draftReply },
+          ]
+        : [],
       usage: usageTotals,
       strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
     };

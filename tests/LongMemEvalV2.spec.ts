@@ -831,14 +831,16 @@ serverTest('lets the writer of a brief open pages and search, then puts what it 
           data: body.input.map((_, index) => ({ index, embedding: Array(256).fill(1) })) });
         appendFileSync(process.env.STUB_LOG, options.body + '\n');
         if (++turn === 2) return Response.json({ error: { code: 'too_long', message: 'CANARY' } }, { status: 400 });
-        if (turn > 4) return new Response(null, { status: 429, headers: { 'retry-after': '0' } });
+        if (turn > 5) return new Response(null, { status: 429, headers: { 'retry-after': '0' } });
         const message = turn === 1 ? { content: null, tool_calls: [
           call('a', 'open_pages', '{"pages":["P2","P99"]}'), call('b', 'search', '{"queries":["Vane pitch"]}'),
           call('c', 'open_session', '{"session":"wind","from":0,"to":0}'), call('d', 'search', 'not json'),
           call('e', 'search', '{"queries":"Tide offset"}'), call('f', 'open_pages', '{"pages":[null,""]}'),
         ] } : turn === 3
           ? { content: 'The Harbour page lists "Tide offset" and "Phantom control" [P2] alongside Priority P1.\nUnresolved: Only the arrival state was recorded.' }
-          : { content: 'The Harbour page lists "Tide offset" [P2].\nSupported answer: Tide offset' };
+          : turn === 4
+            ? { content: 'ready' }
+            : { content: 'The Harbour page lists "Tide offset" [P2].\nSupported answer: Tide offset' };
         return Response.json({ usage, choices: [{ finish_reason: 'stop', message }] });
       };
     `);
@@ -871,16 +873,20 @@ serverTest('lets the writer of a brief open pages and search, then puts what it 
     expect(items.find(item => item.startsWith('['))).toMatch(/^\[P2\] page record \(complete outline\)\nPage P2 · Harbour/);
     const sent = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     const requests = sent.slice(0, 3);
-    // 3 calls for view v (no settle retry) + 1 call for view w query 1 + 5 attempts on 429 for view w query 2 = 9.
-    expect(sent).toHaveLength(9);
+    // 3 calls for view v + 2 calls for view w deictic image query 1 (promoted to 1 lookup round + final brief) + 5 attempts on 429 for view w query 2 = 10.
+    expect(sent).toHaveLength(10);
     expect(sent[3].service_tier).toBeUndefined();
     const last = replies[2].items.map((item: { value: string }) => item.value).join('');
     expect(last).toContain('textbox "Tide offset"');
     expect(last).not.toContain('## Support Analysis');
-    // The balanced setting reads once, with the picture, and has nothing to look things up with.
-    expect(sent[3].tools).toBeUndefined();
-    expect(sent[3].messages[0].content).not.toMatch(/Lookup protocol|page list/);
+    // A deictic screenshot query on 0-round balanced promotes to 1 fast lookup round with the page list.
+    expect(sent[3].tools).toBeDefined();
+    expect(sent[3].reasoning_effort).toBe('none');
+    expect(sent[3].messages[1].content[0].text).toContain('Page list (id | title | address | sessions that recorded it)');
     expect(sent[3].messages[1].content[1].image_url.url).toBe('data:image/png;base64,' + Buffer.from('pixels').toString('base64'));
+    expect(sent[4].tools).toBeUndefined();
+    expect(sent[4].reasoning_effort).toBe('low');
+    expect(sent[4].messages[1].content[1].image_url.url).toBe('data:image/png;base64,' + Buffer.from('pixels').toString('base64'));
     expect(replies[1].items.map((item: { value: string }) => item.value).join('')).toContain('Supported answer: Tide offset');
     // The second request is refused. The analysis is then asked for once without further lookups or forced retry.
     expect(requests.map(({ tool_choice }) => tool_choice)).toEqual(['auto', 'auto', undefined]);
@@ -1412,7 +1418,7 @@ serverTest('enforces exact BPE token budgets on symbol-dense web tables and mark
     expect(joined).toMatch(/^\[P1\] page record \(excerpt\)\n/);
     expect(joined).toContain('(record cut here)');
     const wideJoined: string = replies[6].items.map((item: { value: string }) => item.value).join('');
-    expect(wideJoined).toMatch(/^\[P1\] page record \(excerpt\)\n/);
+    expect(wideJoined).toMatch(/^\[P1\] page record \(all controls shown; table rows excerpted\)\n/);
     expect(wideJoined).toContain('(212 more rows)');
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1584,8 +1590,251 @@ memory = AgentOSMemory({"index": sys.argv[1], "setting": "evidence", "notesModel
 memory.close()
 AgentOSMemory.shutdown()
 `, indexDir], { env: nonFakeEnv, cwd: dir, encoding: 'utf8', timeout: 30000 });
+
+    // Verify bundled natural.stopwords parity when isolated from host node_modules.
+    const emptyHostNm = mkdtempSync(join(tmpdir(), 'lme-empty-nm-'));
+    try {
+      const extractedRoot = execFileSync('python3', ['-B', '-c', String.raw`
+from agentos_page_atlas_memory import ensure_runtime_extracted
+print(ensure_runtime_extracted())
+`], {
+        env: { ...env, AGENTOS_NODE_MODULES: emptyHostNm },
+        cwd: emptyHostNm,
+        encoding: 'utf8',
+      }).trim();
+
+      const hostVendorResolver = createRequire(vendorPkg);
+      const hostPageAtlasPath = hostVendorResolver.resolve('@framers/agentos/memory/page-atlas');
+      const hostNatural = createRequire(hostPageAtlasPath)('natural');
+      const expectedStopwords: string[] = hostNatural.stopwords;
+      expect(Array.isArray(expectedStopwords)).toBe(true);
+      expect(expectedStopwords.length).toBeGreaterThan(150);
+
+      const parityJson = execFileSync(process.execPath, ['--input-type=module', '-e', String.raw`
+        import { createRequire } from 'node:module';
+        import { join } from 'node:path';
+        import { pathToFileURL } from 'node:url';
+        const root = process.argv[1];
+        const req = createRequire(join(root, 'package.json'));
+        const bundledNatural = req('natural');
+        const runtime = await import(pathToFileURL(join(root, 'vendors/longmemeval-v2/runtime.mjs')).href);
+        const atlasMod = await import(pathToFileURL(join(root, 'vendors/longmemeval-v2/atlas.mjs')).href);
+        const bm25 = new runtime.BM25Index();
+        const probe = 'The operator went through and between panels about calibrate_azimuth';
+        const bm25Tokens = bm25.tokenize(probe);
+        const atlasWords = [...new atlasMod.PageAtlas().words(probe)];
+        console.log(JSON.stringify({
+          stopwords: bundledNatural.stopwords,
+          bm25Tokens,
+          atlasWords,
+        }));
+      `, extractedRoot], { env, cwd: emptyHostNm, encoding: 'utf8' });
+
+      const parity = JSON.parse(parityJson.trim());
+      expect(parity.stopwords).toEqual(expectedStopwords);
+      // Words in natural.stopwords ('through', 'between', 'about') must be filtered just like CI.
+      for (const stop of ['through', 'between', 'about']) {
+        expect(expectedStopwords).toContain(stop);
+        expect(parity.bm25Tokens).not.toContain(stop);
+      }
+      expect(parity.bm25Tokens).toContain('operator');
+    } finally {
+      rmSync(emptyHostNm, { recursive: true, force: true });
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+it('registers AgentOSMemory on import, tolerates standalone import without memory_modules, and supports simplified trajectories', () => {
+  const accurateConfig = JSON.parse(readFileSync(join(vendor, 'accurate.json'), 'utf8'));
+  expect(accurateConfig.brief.rounds).toBe(1);
+  expect(accurateConfig.brief.lookEffort).toBe('none');
+  expect(accurateConfig.brief.effort).toBe('medium');
+  expect(accurateConfig.brief.lastTokens).toBe(80000);
+
+  // 1. Auto-registration when memory_modules.memory exposes register_memory + standalone fallback when absent.
+  execFileSync('python3', ['-B', '-c', String.raw`
+import importlib, sys, types
+
+registered = []
+class BaseMemory:
+    def __init__(self, params):
+        self.memory_params = dict(params)
+
+sys.modules['memory_modules'] = types.ModuleType('memory_modules')
+sys.modules['memory_modules.memory'] = types.SimpleNamespace(
+    Memory=BaseMemory,
+    MemoryContextItem=dict,
+    require=lambda ok, msg: (_ for _ in ()).throw(RuntimeError(msg)) if not ok else None,
+    register_memory=lambda cls: registered.append(cls),
+)
+import agentos_memory
+assert registered == [agentos_memory.AgentOSMemory], registered
+
+del sys.modules['agentos_memory']
+sys.modules['memory_modules'] = None
+sys.modules['memory_modules.memory'] = None
+standalone = importlib.import_module('agentos_memory')
+assert standalone.AgentOSMemory.memory_type == 'agentos'
+`], { env, cwd: vendor, timeout: 10000 });
+
+  // 2. Simplified trajectory fallbacks (state.text and state.thoughts).
+  execFileSync(process.execPath, ['--input-type=module', '-e', String.raw`
+    import assert from 'node:assert/strict';
+    const { sliceSession } = await import(process.argv[1]);
+    const sliced = sliceSession({
+      id: 'simple-traj',
+      goal: 'Verify simplified state fields',
+      outcome: 'success',
+      states: [{
+        step: 0,
+        url: 'https://example.test/simple',
+        text: "RootWebArea 'Simple Panel'\n  [11] textbox 'Fallback Input' value='ready'",
+        thoughts: 'Check Fallback Input on bid=11 before submitting',
+      }],
+    });
+    const combined = sliced.docs.map(d => d.text).join('\n');
+    assert.match(combined, /textbox "Fallback Input" \(= ready\)/);
+    assert.match(combined, /Plan for the next step: Check Fallback Input on before submitting/);
+    assert.doesNotMatch(combined, /bid=11/);
+  `, pathToFileURL(join(vendor, 'slices.mjs')).href], { env });
+
+  // 3. run.py brief_check header splitting & main() ValueError redaction without retry.
+  execFileSync('python3', ['-B', '-c', String.raw`
+import json, os, sys, tempfile
+from pathlib import Path
+from types import SimpleNamespace as Box
+from unittest.mock import patch
+
+def require(ok, msg):
+    if not ok:
+        raise RuntimeError(msg)
+
+harness = Box(BadRequestError=Exception, score_prediction=lambda row, judge: (row["response_parsed_boxed"] == "Ok", "", False))
+metrics = Box(_create_openai_client=lambda: None, extract_boxed_answer=lambda t: t.strip(), eval_name=lambda s: "phrase", is_unknown=lambda t: False)
+launcher = Box(METHODS=set())
+sys.modules["evaluation"] = Box(harness=harness, run_eval=launcher, qa_eval_metrics=metrics)
+sys.modules["data.public_data"] = Box(load_haystack=lambda *a: {"q1": [], "q2": []}, load_questions=None, resolve_question_image=None, write_json=None)
+sys.modules["memory_modules.memory"] = Box(register_memory=lambda cls: None, require=require)
+sys.modules["agentos_memory"] = Box(AgentOSMemory=Box(memory_type="agentos", shutdown=lambda: None))
+sys.modules["openai"] = Box(APIConnectionError=ConnectionError, APIStatusError=Exception, APITimeoutError=TimeoutError, OpenAIError=Exception, RateLimitError=Exception)
+import run
+
+saved = {}
+contexts = {
+    "q1": "## Support Analysis\nAll controls present [P1].\nSupported answer: Ok\n\n[P1] page record (all controls shown; table rows excerpted)\nSupported answer: Poison",
+    "q2": "## Support Analysis\nNote checked [s1/0].\nSupported answer: Ok\n\n[s1/0] [Session #1 of 3] notes\nSession goal: Inspect failure\nSupported answer: Poison",
+}
+with patch.multiple(
+    run,
+    AnswerBudget=lambda limit, models: None,
+    meter_judge=lambda budget: None,
+    load_questions=lambda root, domain: [
+        dict(id="q1", question_type="static", question="?", answer="Ok", eval_function="phrase|"),
+        dict(id="q2", question_type="static", question="?", answer="Ok", eval_function="phrase|"),
+    ],
+    ask=lambda args, rows, params, haystacks: ((row, contexts[row["id"]], dict(seconds=1.0, tokens_kept=10)) for row in rows),
+    write_json=lambda path, payload: saved.update({path.name: payload}),
+):
+    check = Box(max_usd=1, data_root=Path("."), domain="web", sample=0, output_dir=Path("."))
+    run.brief_check(check, ["q1", "q2"], {"brief": {}}, {})
+assert [r["right"] for r in saved["brief.json"]["results"]] == [True, True], saved["brief.json"]["results"]
+
+with tempfile.TemporaryDirectory() as root:
+    stage_calls = 0
+    def malformed_stage(*_a):
+        nonlocal stage_calls
+        stage_calls += 1
+        raise ValueError("unterminated string: SECRET_JUDGE_PAYLOAD")
+    sys.argv = [
+        "run.py", "--stage", "brief-check", "--method", "agentos_balanced", "--domain", "web",
+        "--data-root", root, "--index", root, "--output-dir", root + "/out", "--max-usd", "1",
+    ]
+    with patch.object(run.subprocess, "check_output", lambda cmd: json.dumps(["q1"])), \
+         patch.object(run, "brief_check", malformed_stage):
+        try:
+            run.main()
+            raise AssertionError("Expected RuntimeError from malformed judge JSON")
+        except RuntimeError as err:
+            assert str(err) == "Evaluator returned an unreadable judgement", str(err)
+            assert "SECRET_JUDGE_PAYLOAD" not in str(err)
+    assert stage_calls == 1, stage_calls
+`], { env, cwd: vendor, timeout: 10000 });
+});
+
+serverTest('unifies slices outline helpers with runtime pageAtlas, stratifies notes slices, and short-circuits pack BPE counting', () => {
+  const report = execFileSync(process.execPath, ['--input-type=module', '-e', String.raw`
+    import assert from 'node:assert/strict';
+    const slicesMod = await import(process.argv[1]);
+    const runtimeMod = await import(process.argv[2]);
+    const searchMod = await import(process.argv[3]);
+
+    // 1. Unified outline helpers between build-time slices.mjs and query-time runtime.mjs.
+    assert.strictEqual(slicesMod.identity, runtimeMod.pageAtlas.identity);
+    assert.strictEqual(slicesMod.outline, runtimeMod.pageAtlas.outline);
+    assert.strictEqual(slicesMod.controlOf, runtimeMod.pageAtlas.controlOf);
+
+    // 2. pack() short-circuits countTokens once budgetLeft <= 0.
+    let tokenCalls = 0;
+    const countSpy = text => {
+      tokenCalls += 1;
+      return Math.ceil(text.length / 3);
+    };
+    const manyDocs = Array.from({ length: 50 }, (_, i) => ({
+      id: 'P' + (i + 1),
+      kind: 'page record',
+      complete: true,
+      text: 'Page record body '.repeat(35) + i,
+    }));
+    const packed = searchMod.pack(manyDocs, ['Initial premise check'], 120, { countTokens: countSpy });
+    assert.ok(packed.length >= 1);
+    assert.ok(tokenCalls < 12, 'Expected countTokens short-circuit after budget exhaustion, got ' + tokenCalls);
+
+    // 3. Stratified notes slice & session notes companion surface in query().
+    const view = new searchMod.View();
+    const mkVec = slot => Buffer.from(
+      Float32Array.from({ length: 256 }, (_, i) => (i === 0 ? 1 : i === slot ? 0.01 : 0)).buffer,
+    ).toString('base64');
+    for (let s = 0; s < 12; s += 1) {
+      const id = 'sess-' + s;
+      const docs = [
+        { kind: 'page', step: 0, page: 'app.test/form-' + s, text: 'Step 0 · Form ' + s + '\nalpha_probe token', vector: mkVec(1) },
+        { kind: 'steps', step: 0, text: 'Goal: Run ' + s + '\nOutcome: ok\n0. start', vector: mkVec(2) },
+      ];
+      if (s === 11) {
+        docs.push({
+          kind: 'notes',
+          step: 0,
+          text: 'Step 3. Root cause note: calibration valve jammed on alpha_probe.',
+          vector: mkVec(3),
+        });
+      }
+      view.insert(searchMod.prepareSession({
+        key: 'k-' + id,
+        id,
+        goal: 'Run ' + s,
+        docs,
+        pages: [{ title: 'Form ' + s, url: 'https://app.test/form-' + s, kind: 'app.test/form-' + s, names: ['Form ' + s] }],
+      }));
+    }
+    view.finalize();
+    assert.equal(view.notes('sess-11').length, 1);
+    const items = await searchMod.query(
+      view,
+      { maxTokens: 4000, candidates: 6, reranked: 6 },
+      'What happened with alpha_probe?',
+      null,
+      { outage: false },
+    );
+    const joined = items.map(item => item.value).join('');
+    assert.match(joined, /calibration valve jammed/);
+    console.log('v2-levers-ok');
+  `,
+    pathToFileURL(join(vendor, 'slices.mjs')).href,
+    pathToFileURL(join(vendor, 'runtime.mjs')).href,
+    pathToFileURL(join(vendor, 'search.mjs')).href,
+  ], { env, encoding: 'utf8' });
+  expect(report).toContain('v2-levers-ok');
 });

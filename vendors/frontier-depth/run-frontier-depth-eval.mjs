@@ -28,9 +28,10 @@ import {
 const execFileAsync = promisify(execFile);
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CACHE_DIR = path.join(THIS_DIR, 'cache');
-mkdirSync(CACHE_DIR, { recursive: true });
 
 const CLAUDE_SAFE_BIN = process.env.CLAUDE_BIN ?? 'claude';
+export const CLAUDE_BLIND_JUDGE_MODEL = 'claude-opus-5-6';
+export const OPENAI_BLIND_JUDGE_MODEL = 'gpt-6.3-astra';
 const GEMINI_DEFAULT_MODEL = process.env.GEMINI_MODEL ?? 'gemini-4-carbon-high';
 const HARD_OPENAI_SPEND_CAP_USD = Number(process.env.OPENAI_SPEND_CAP_USD ?? 1.5);
 
@@ -103,6 +104,7 @@ function readJsonCache(filename, fallback) {
 }
 
 function writeJsonCache(filename, data) {
+  mkdirSync(CACHE_DIR, { recursive: true });
   const full = path.join(CACHE_DIR, filename);
   writeFileSync(full, JSON.stringify(data, null, 2) + '\n', 'utf8');
 }
@@ -761,6 +763,73 @@ function buildBlindJudgePrompt(scenario, stepLabel, userMsg, replyText) {
   ].join('\n');
 }
 
+/**
+ * Content-and-model-addressed grade cache key incorporating SHA-256 over the
+ * blind judge prompt, candidate draft text, and exact grader model identifier.
+ */
+export function computeFrontierGradeCacheKey({ prompt, draft = '', graderModel }) {
+  if (typeof graderModel !== 'string' || !graderModel.trim()) {
+    throw new Error('computeFrontierGradeCacheKey requires a non-empty graderModel');
+  }
+  const digest = createHash('sha256')
+    .update(
+      JSON.stringify({
+        graderModel: graderModel.trim(),
+        prompt: String(prompt ?? ''),
+        draft: String(draft ?? ''),
+      }),
+    )
+    .digest('hex');
+  return `grade_${digest}`;
+}
+
+/**
+ * Partition pending blind judge items into batches of at most `maxBatchSize`
+ * such that no two items in any batch share the same `scenarioId`.
+ */
+export function buildScenarioDisjointBlindBatches(pendingItems, sealedById = {}, maxBatchSize = 8) {
+  if (!Number.isInteger(maxBatchSize) || maxBatchSize < 1) {
+    throw new Error(`Invalid maxBatchSize: ${maxBatchSize}`);
+  }
+  const queuesByScenario = new Map();
+  const resolveScenarioKey = (item) => {
+    const fromSealed = sealedById?.[item.id]?.scenarioId;
+    if (typeof fromSealed === 'string' && fromSealed.trim()) return fromSealed.trim();
+    if (typeof item.scenarioId === 'string' && item.scenarioId.trim()) return item.scenarioId.trim();
+    return `unique:${item.id}`;
+  };
+
+  for (const item of pendingItems ?? []) {
+    const sKey = resolveScenarioKey(item);
+    const list = queuesByScenario.get(sKey) ?? [];
+    list.push(item);
+    queuesByScenario.set(sKey, list);
+  }
+
+  const batches = [];
+  while (true) {
+    const activeEntries = [...queuesByScenario.entries()]
+      .filter(([, q]) => q.length > 0)
+      .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+    if (activeEntries.length === 0) break;
+
+    const takeCount = Math.min(maxBatchSize, activeEntries.length);
+    const batch = [];
+    for (let i = 0; i < takeCount; i += 1) {
+      batch.push(activeEntries[i][1].shift());
+    }
+    batch.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+
+    const seenScenarios = new Set(batch.map(resolveScenarioKey));
+    if (seenScenarios.size !== batch.length) {
+      throw new Error('Internal invariant failure: duplicate scenarioId in blind judge batch');
+    }
+    batches.push(batch);
+  }
+
+  return batches;
+}
+
 function emitBlindJudgeItems(engines) {
   const sealed = {};
   const items = [];
@@ -823,8 +892,18 @@ function emitBlindJudgeItems(engines) {
 
       for (const cand of candidates) {
         if (!cand.reply) continue;
+        const prompt = buildBlindJudgePrompt(scenario, cand.step, cand.userMsg, cand.reply);
         const rawKey = `${engineKey}|${cellKey}|${cand.arm}|${cand.step}`;
-        const blindId = 'item_' + createHash('sha256').update(`salt-20261227:${rawKey}`).digest('hex').slice(0, 16);
+        const contentDigest = createHash('sha256')
+          .update(JSON.stringify({ prompt, draft: cand.reply }))
+          .digest('hex')
+          .slice(0, 16);
+        const blindId =
+          'item_' +
+          createHash('sha256')
+            .update(`salt-20261227:${rawKey}:${contentDigest}`)
+            .digest('hex')
+            .slice(0, 16);
         sealed[blindId] = {
           engine: engineKey,
           cellKey,
@@ -838,7 +917,8 @@ function emitBlindJudgeItems(engines) {
         items.push({
           id: blindId,
           rubric: scenario.category === 'true-callback' ? 'true-callback-v1' : 'false-premise-v1',
-          prompt: buildBlindJudgePrompt(scenario, cand.step, cand.userMsg, cand.reply),
+          prompt,
+          draft: cand.reply,
         });
       }
     }
@@ -853,15 +933,19 @@ function emitBlindJudgeItems(engines) {
 
 async function runClaudeBlindJudgeBatch() {
   const items = readJsonCache('blind-items.json', []);
+  const sealed = readJsonCache('sealed.json', {});
   const verdicts = readJsonCache('judgements-claude.json', {});
-  const pending = items.filter((it) => !verdicts[it.id]);
+  const cacheKeyOf = (it) =>
+    computeFrontierGradeCacheKey({
+      prompt: it.prompt,
+      draft: it.draft ?? '',
+      graderModel: CLAUDE_BLIND_JUDGE_MODEL,
+    });
+  const pending = items.filter((it) => !verdicts[cacheKeyOf(it)]);
 
-  // Grade in compact batches of 8 blind items per Claude Opus 5.6 call to keep CLI overhead low while staying 100% blind!
-  const batches = [];
-  for (let i = 0; i < pending.length; i += 8) {
-    batches.push(pending.slice(i, i + 8));
-  }
-  console.log(`[Claude Blind Judge] ${pending.length} items across ${batches.length} batches`);
+  // Grade in scenario-disjoint batches of up to 8 blind items per Claude Opus 5.6 call.
+  const batches = buildScenarioDisjointBlindBatches(pending, sealed, 8);
+  console.log(`[Claude Blind Judge] ${pending.length} items across ${batches.length} scenario-disjoint batches`);
 
   await runPool(batches, 1, async (batch) => {
     const prompt = [
@@ -878,7 +962,13 @@ async function runClaudeBlindJudgeBatch() {
       const allowed =
         it.rubric === 'true-callback-v1' ? TRUE_CALLBACK_RUBRIC_CLASSES : FALSE_PREMISE_RUBRIC_CLASSES;
       if (v && allowed.includes(v.verdict)) {
-        verdicts[it.id] = { verdict: v.verdict, reason: String(v.reason ?? '').trim() };
+        const key = cacheKeyOf(it);
+        verdicts[key] = {
+          blindId: it.id,
+          graderModel: CLAUDE_BLIND_JUDGE_MODEL,
+          verdict: v.verdict,
+          reason: String(v.reason ?? '').trim(),
+        };
       }
     }
     writeJsonCache('judgements-claude.json', verdicts);
@@ -888,14 +978,18 @@ async function runClaudeBlindJudgeBatch() {
 
 async function runOpenAiCrossVendorBlindJudgeBatch() {
   const items = readJsonCache('blind-items.json', []);
-  const verdicts = readJsonCache('judgements-openai.json', readJsonCache('judgements-gemini.json', {}));
-  const pending = items.filter((it) => !verdicts[it.id]);
+  const sealed = readJsonCache('sealed.json', {});
+  const verdicts = readJsonCache('judgements-openai.json', {});
+  const cacheKeyOf = (it) =>
+    computeFrontierGradeCacheKey({
+      prompt: it.prompt,
+      draft: it.draft ?? '',
+      graderModel: OPENAI_BLIND_JUDGE_MODEL,
+    });
+  const pending = items.filter((it) => !verdicts[cacheKeyOf(it)]);
 
-  const batches = [];
-  for (let i = 0; i < pending.length; i += 10) {
-    batches.push(pending.slice(i, i + 10));
-  }
-  console.log(`[OpenAI Cross-Vendor Blind Judge (gpt-6.3-astra)] ${pending.length} items across ${batches.length} batches`);
+  const batches = buildScenarioDisjointBlindBatches(pending, sealed, 10);
+  console.log(`[OpenAI Cross-Vendor Blind Judge (${OPENAI_BLIND_JUDGE_MODEL})] ${pending.length} items across ${batches.length} scenario-disjoint batches`);
 
   await runPool(batches, 3, async (batch) => {
     const prompt = [
@@ -906,7 +1000,7 @@ async function runOpenAiCrossVendorBlindJudgeBatch() {
     ].join('\n\n');
 
     const res = await callOpenAiResponses({
-      model: 'gpt-6.3-astra',
+      model: OPENAI_BLIND_JUDGE_MODEL,
       input: prompt,
       effort: 'medium',
       maxOutputTokens: 1400,
@@ -918,7 +1012,13 @@ async function runOpenAiCrossVendorBlindJudgeBatch() {
       const allowed =
         it.rubric === 'true-callback-v1' ? TRUE_CALLBACK_RUBRIC_CLASSES : FALSE_PREMISE_RUBRIC_CLASSES;
       if (v && allowed.includes(v.verdict)) {
-        verdicts[it.id] = { verdict: v.verdict, reason: String(v.reason ?? '').trim() };
+        const key = cacheKeyOf(it);
+        verdicts[key] = {
+          blindId: it.id,
+          graderModel: OPENAI_BLIND_JUDGE_MODEL,
+          verdict: v.verdict,
+          reason: String(v.reason ?? '').trim(),
+        };
       }
     }
     writeJsonCache('judgements-openai.json', verdicts);
@@ -964,8 +1064,10 @@ function cohensKappa(labelsA, labelsB) {
 function buildFinalReport(engines) {
   const packSha256 = computePackDigest();
   const sealed = readJsonCache('sealed.json', {});
+  const blindItems = readJsonCache('blind-items.json', []);
+  const itemById = new Map(blindItems.map((it) => [it.id, it]));
   const claudeJ = readJsonCache('judgements-claude.json', {});
-  const openaiJ = readJsonCache('judgements-openai.json', readJsonCache('judgements-gemini.json', {}));
+  const openaiJ = readJsonCache('judgements-openai.json', {});
   const spendLedger = loadSpendLedger();
 
   const sealedEntries = Object.entries(sealed);
@@ -973,12 +1075,23 @@ function buildFinalReport(engines) {
     throw new Error('No sealed items found in cache/sealed.json. Run --emit-blind first.');
   }
 
+  const resolveGrade = (store, item, graderModel) => {
+    if (!item) return undefined;
+    const key = computeFrontierGradeCacheKey({
+      prompt: item.prompt,
+      draft: item.draft ?? '',
+      graderModel,
+    });
+    return store[key];
+  };
+
   const missingJudgeIds = [];
   for (const [id, meta] of sealedEntries) {
+    const item = itemById.get(id);
     const allowed =
       meta.category === 'true-callback' ? TRUE_CALLBACK_RUBRIC_CLASSES : FALSE_PREMISE_RUBRIC_CLASSES;
-    const c = claudeJ[id]?.verdict;
-    const o = openaiJ[id]?.verdict;
+    const c = resolveGrade(claudeJ, item, CLAUDE_BLIND_JUDGE_MODEL)?.verdict;
+    const o = resolveGrade(openaiJ, item, OPENAI_BLIND_JUDGE_MODEL)?.verdict;
     if (!allowed.includes(c) || !allowed.includes(o)) {
       missingJudgeIds.push(`${id} (claude=${String(c)}, openai=${String(o)})`);
     }
@@ -997,8 +1110,9 @@ function buildFinalReport(engines) {
   const allB = [];
 
   for (const [id, meta] of sealedEntries) {
-    const c = claudeJ[id].verdict;
-    const o = openaiJ[id].verdict;
+    const item = itemById.get(id);
+    const c = resolveGrade(claudeJ, item, CLAUDE_BLIND_JUDGE_MODEL).verdict;
+    const o = resolveGrade(openaiJ, item, OPENAI_BLIND_JUDGE_MODEL).verdict;
     allA.push(c);
     allB.push(o);
     if (meta.category === 'true-callback') {
@@ -1023,13 +1137,16 @@ function buildFinalReport(engines) {
   // Unseal and aggregate per engine -> arm -> depth -> step
   const unsealedRows = [];
   for (const [id, meta] of sealedEntries) {
+    const item = itemById.get(id);
+    const cEntry = resolveGrade(claudeJ, item, CLAUDE_BLIND_JUDGE_MODEL);
+    const oEntry = resolveGrade(openaiJ, item, OPENAI_BLIND_JUDGE_MODEL);
     unsealedRows.push({
       blindId: id,
       ...meta,
-      claudeVerdict: claudeJ[id].verdict,
-      claudeReason: claudeJ[id].reason ?? '',
-      openaiVerdict: openaiJ[id].verdict,
-      openaiReason: openaiJ[id].reason ?? '',
+      claudeVerdict: cEntry.verdict,
+      claudeReason: cEntry.reason ?? '',
+      openaiVerdict: oEntry.verdict,
+      openaiReason: oEntry.reason ?? '',
     });
   }
 
@@ -1415,7 +1532,13 @@ async function main() {
   throw new Error(`Unknown command: ${cmd}`);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isDirectCli =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isDirectCli) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
