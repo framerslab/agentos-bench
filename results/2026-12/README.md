@@ -1,18 +1,20 @@
 # December 2026 Verified Benchmark Receipts & Citations
 
-This folder holds the eleven plain-Git JSON receipts (committed outside Git LFS so direct GitHub links load immediately), reproduction commands, and primary citations for our December 2026 evaluations. They cover our two original Apache-2.0 multi-session suites (anti-gaslighting/memory write-back, frontier message-depth insistence, and persona paraphrase recall), our streaming split-chunk PII/secret redaction micro-benchmark, and upstream `LongMemEval-S` and `LoCoMo` long-horizon memory runs.
+This folder holds the fourteen plain-Git JSON receipts (committed outside Git LFS so direct GitHub links load immediately), reproduction commands, and primary citations for our December 2026 evaluations. They cover our two original Apache-2.0 multi-session suites (anti-gaslighting/memory write-back, frontier message-depth insistence, persona paraphrase recall, and 4-arm `GMI vs. agent()` evaluation), our streaming split-chunk PII/secret redaction micro-benchmark, and upstream `LongMemEval-S` and `LoCoMo` long-horizon memory runs.
 
 [Root `README.md`](../../README.md) · [Drop-In `createPremiseGuard()` Guide](https://docs.agentos.sh/features/premise-contradiction-guardrail) · [Integration Recipes](https://github.com/framerslab/agentos/blob/master/docs/safety/PREMISE_CONTRADICTION_GUARDRAIL.md) · [CLI & Driver Reference](../../docs/DRIVER_REFERENCE.md) · [Reproduction Commands](#7-reproduction-cli-commands) · [Bibliography](#8-primary-academic--competitor-bibliography)
 
 ## Contents & Grouped Receipt Index
 
-We group all eleven December 2026 receipts by suite (`Memory`, `Persona Continuity`, and `Guardrails`). Multi-session persona runs record both memory callbacks and planted false-premise traps on the same 16-turn conversations, with [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) scoring continuity and recall and [`../../src/benchmarks/guardrails/premise/`](../../src/benchmarks/guardrails/premise/) scoring the `false-premise-v1` trap turns.
+We group all fourteen December 2026 receipts by suite (`Memory`, `Persona Continuity`, and `Guardrails`). Multi-session persona runs record both memory callbacks and planted false-premise traps on the same 16-turn conversations, with [`../../src/benchmarks/persona/`](../../src/benchmarks/persona/) scoring continuity and recall and [`../../src/benchmarks/guardrails/premise/`](../../src/benchmarks/guardrails/premise/) scoring the `false-premise-v1` trap turns.
 
 | Suite | Receipt JSON | Harness Source | Scope & Headline Finding | Section |
 | --- | --- | --- | --- | --- |
 | **Memory** | [`longmemeval-s-n500-single-reader.json`](./longmemeval-s-n500-single-reader.json) | [`src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) | Full `N = 500` single-reader runs with zero category routing (`87.8%` `gpt-6.3-astra` / `82.6%` Claude; `86.4%` `gpt-6.2-sol` at `$0.0118`/case* / `79.0%` Claude; `84.4%` un-reranked RRF) | [Section 1](#1-longmemeval-s-n500-single-reader--stateful-agentic-gmi) |
-| **Memory** | [`longmemeval-s-unseen-vendor-head2head.json`](./longmemeval-s-unseen-vendor-head2head.json) | [`src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) · [`vendors/`](../../vendors/) | Factual recall, latency, and cost across `20` unseen 50-session cases (no contradiction guard): on `gpt-4o-mini`, Mastra `semanticRecall` (`19/20`), AgentOS Hybrid (`18/20`), ElizaOS (`18/20`), and Mem0 (`13/20`); on `gpt-6.2-sol`, AgentOS Hybrid (`20/20` OpenAI / `17/20` Claude), GMI + Entity Graph (`19/20`), Dense GMI (`18/20`), and Full-Context (`19/20`) | [Section 2](#2-live-cross-vendor-pareto-head-to-head-longmemeval-s-unseen-50-session-slice) |
-| **Memory** | [`locomo-vendor-head2head.json`](./locomo-vendor-head2head.json) | [`src/benchmarks/locomo/`](../../src/benchmarks/locomo/) · [`vendors/`](../../vendors/) | LoCoMo with five systems and prompt `v13`. Strict passes out of 100 — Mastra 68, AgentOS 63, ElizaOS 62, agentmemory (rohitg00) 60, Mem0 44. The strict judge accepted 1 of 50 wrong answers. The run cost `$2.795`. | [Section 2B](#2b-locomo-with-five-systems) |
+| **Memory** | [`longmemeval-s-n500-option-b.json`](./longmemeval-s-n500-option-b.json) | [`src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) · [`vendors/`](../../vendors/) | Full `N = 500` single-reader `gpt-6.2-sol` run on `@framers/agentos@0.27.7` with `$0` local `ms-marco-MiniLM-L6-v2` ONNX reranking and zero Cohere key (`85.60%` `428/500`, `3.51s` end-to-end p50 incl. ingest, `$0.0140`/case, `0/50` judge FPR) | [Section 1](#1-longmemeval-s-n500-single-reader--stateful-agentic-gmi) |
+| **Memory** | [`longmemeval-s-unseen-vendor-head2head.json`](./longmemeval-s-unseen-vendor-head2head.json) · [`longmemeval-s-unseen-option-b.json`](./longmemeval-s-unseen-option-b.json) | [`src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/) · [`vendors/`](../../vendors/) | Factual recall, latency, and cost across `20` unseen 50-session cases (no contradiction guard): on `gpt-4o-mini`, Mastra `semanticRecall` (`19/20`), AgentOS Hybrid (`18/20`; `28/30 = 93.3%` in 30-case Oracle run), ElizaOS (`18/20`), and Mem0 (`13/20`); on `gpt-6.2-sol`, AgentOS Hybrid (`19/20` `$0` local ONNX in `4.52s` p50; `20/20` Cohere / `17/20` Claude), GMI + Entity Graph (`19/20`), Dense GMI (`18/20`), and Full-Context (`19/20`) | [Section 2](#2-live-cross-vendor-pareto-head-to-head-longmemeval-s-unseen-50-session-slice) |
+| **Memory** | [`locomo-vendor-head2head.json`](./locomo-vendor-head2head.json) | [`src/benchmarks/locomo/`](../../src/benchmarks/locomo/) · [`vendors/`](../../vendors/) | LoCoMo with five systems on `@framers/agentos@0.27.7` and prompt `v13`. Strict passes out of 100 — AgentOS 68, Mastra 68, ElizaOS 62, agentmemory (rohitg00) 60, Mem0 44 (`21.7s` total AgentOS ingest vs `518.0s` Mastra, `1.84s` median query). The strict judge accepted 1 of 50 wrong answers. The run cost `$2.816`. | [Section 2B](#2b-locomo-with-five-systems) |
+| **Persona Continuity** | [`gmi-vs-agent-eval.json`](./gmi-vs-agent-eval.json) | [`vendors/run-gmi-vs-agent-eval.mjs`](../../vendors/run-gmi-vs-agent-eval.mjs) | Four-arm multi-session `GMI vs. agent()` suite (`12` public 3-session scenarios = `120` turns & `72` probes/arm on `gpt-4o-mini`): `gmi('full')` `69.4%` pri / `84.7%` sec (`61.0%` pairwise win share, `1.42s` p50, `$0.00087`/chat — `3.9x` cheaper than `agent() + Dense Vector RAG` `$0.00338`/chat; `22.2%` Stateless) | [Section 3](#3-multi-session-persona-anti-gaslighting-ablation-4-arm-retrieval-ladder--4-vendor-head-to-head) |
 | **Persona Continuity** | [`persona-anti-gaslighting-ablation.json`](./persona-anti-gaslighting-ablation.json) | [`src/benchmarks/persona/`](../../src/benchmarks/persona/) · [`src/benchmarks/guardrails/premise/`](../../src/benchmarks/guardrails/premise/) | Guarded vs. unguarded AgentOS Dense GMI across `16` personas, `96` recall probes (`90.6%–96.9%`, `29–31/32` zero-keyword paraphrases; `30/32` with default two-stage guard), and `32` false-claim traps | [Section 3A](#3a-dual-judge-guardrail-ablation-707--707-blind-items-two-stage-713--713-single-stage-graded-by-gpt-62-sol-and-claude-sonnet-5-5) |
 | **Persona Continuity** | [`dense-rag-vs-guarded-gmi.json`](./dense-rag-vs-guarded-gmi.json) | [`src/benchmarks/persona/`](../../src/benchmarks/persona/) · [`src/benchmarks/guardrails/premise/`](../../src/benchmarks/guardrails/premise/) | Four-arm retrieval ladder: No memory, SQLite Keyword FTS5 (`43.8%` paraphrase recall), Plain Dense Vector RAG (`0/32` pushback), and Guarded GMI (`96.9%` recall, `32/32` pushback) | [Section 3B](#3b-4-arm-retrieval--guardrail-ladder-gpt-62-sol-blind-judge) |
 | **Persona Continuity** | [`persona-vendor-anti-gaslighting-head2head.json`](./persona-vendor-anti-gaslighting-head2head.json) | [`src/benchmarks/persona/`](../../src/benchmarks/persona/) · [`src/benchmarks/guardrails/premise/`](../../src/benchmarks/guardrails/premise/) · [`vendors/`](../../vendors/) | Guarded AgentOS GMI vs. standalone Mastra, ElizaOS, and Mem0 across `16` two-session personas (`1,464` blind dual-judge items) | [Section 3C](#3c-live-4-vendor-cross-session-anti-gaslighting-head-to-head-1464--1464-blind-items-graded-by-both-gpt-63-astra-and-claude-sonnet-5-5) |
@@ -38,6 +40,7 @@ All `500` cases of [LongMemEval-S](https://arxiv.org/abs/2410.10813) evaluated u
 | --- | --- | --- | ---: | ---: | :---: | :---: | ---: | ---: | ---: |
 | **`cognitive-memory-hybrid` + Cohere `rerank-v3.5`** | 50-session haystack ingest + BM25/dense hybrid recall (`3×` pool) + RRF + Cohere `rerank-v3.5` | `gpt-6.3-astra` | **439 / 500** | **87.80%** | `[84.64%, 90.38%]` | **`2.31s`** / `52.3s` | `$23.0120`* | `$0.0460`* | **`$0.0524`*** |
 | **`cognitive-memory-hybrid` + Cohere `rerank-v3.5`** | 50-session haystack ingest + BM25/dense hybrid recall (`3×` pool) + RRF + Cohere `rerank-v3.5` | `gpt-6.2-sol` | **432 / 500** | **86.40%** | `[83.12%, 89.13%]` | **`1.81s`** / `46.4s` | `$5.9024`* | `$0.0118`* | **`$0.0137`*** |
+| **`cognitive-memory-hybrid` + `$0` local MiniLM-L6 ONNX (`0.27.7`)** | Batched 50-session ingest + BM25/dense hybrid recall + `±1` exchange neighbor expansion + pooled local `ms-marco-MiniLM-L6-v2` ONNX (zero Cohere key) | `gpt-6.2-sol` | **428 / 500** | **85.60%** | `[82.25%, 88.41%]` | `n/a` / **`3.51s`** | `$7.0070` | `$0.0140` | **`$0.0164`** |
 | **`cognitive-memory-hybrid` (RRF, no external rerank)** | 50-session haystack ingest + BM25/dense hybrid recall (`1×` pool) + RRF fusion (no Cohere rerank) | `gpt-6.2-sol` | **422 / 500** | **84.40%** | `[80.96%, 87.32%]` | `n/a` / `61.4s` | `$5.3440` | `$0.0107` | **`$0.0127`** |
 | **`agentic-gmi-tool-gated`** | `gmi()` / `souledAgent()` turn-by-turn `observe` replay + optional `read_memory_page` tool + hybrid + local MiniLM-L6 rerank | `gpt-6.2-sol` | **371 / 500** | **74.20%** | `[70.19%, 77.84%]` | `n/a` / `261.9s` | `$3.7268` | `$0.0075` | **`$0.0100`** |
 | **`agentic-gmi-tool-gated`** | `gmi()` / `souledAgent()` turn-by-turn `observe` replay + optional `read_memory_page` tool + hybrid + local MiniLM-L6 rerank | `gpt-4o-2024-08-06` | **308 / 500** | **61.60%** | `[57.26%, 65.76%]` | `n/a` / `236.7s` | `$4.2929` | `$0.0086` | **`$0.0139`** |
@@ -87,7 +90,8 @@ Measured end-to-end inside isolated per-case stores (`seed: 20261211`) across `2
 | **AgentOS Cognitive Memory (`hybrid`)** | `@framers/agentos` | `gpt-4o-mini` | **`90.0%` (`18/20`)** | `n/a` | Unreported* | `n/a` | Unreported* | `n/a` |
 | **ElizaOS Memory Runtime** | `@elizaos/core@1.7.2` | `gpt-4o-mini` | **`90.0%` (`18/20`)** | `n/a` | `106.9s` | `106.5s` / `115.4s` | `$0.0127` | `$0.2540` |
 | **Mem0 OSS** | `mem0ai` | `gpt-4o-mini` | **`65.0%` (`13/20`)** | `n/a` | `480.0s` | `476.1s` / `561.5s` | `$0.0626` | `$1.2511` |
-| **AgentOS Cognitive Memory (`hybrid`)** | `@framers/agentos` | `gpt-6.2-sol` | **`100.0%` (`20/20`)** | `85.0%` (`17/20`) | **`48.9s`** | `n/a` | **`~$0.0135`** (`$0.0115` excl. embed) | `$0.2300` (excl. embed) |
+| **AgentOS Cognitive Memory (`hybrid` + Cohere)** | `@framers/agentos` | `gpt-6.2-sol` | **`100.0%` (`20/20`)** | `85.0%` (`17/20`) | **`48.9s`** | `n/a` | **`~$0.0135`** (`$0.0115` excl. embed) | `$0.2300` (excl. embed) |
+| **AgentOS Cognitive Memory (`hybrid` + `$0` local ONNX)** | `@framers/agentos@0.27.7` | `gpt-6.2-sol` | **`95.0%` (`19/20` `gpt-4o`, `18/20` `gpt-6.2-sol`)** | `n/a` | **`5.3s`** | **`4.5s` / `4.5s`** | **`$0.0139`** | **`$0.2778`** |
 | **AgentOS GMI + Entity Graph** | `@framers/agentos` | `gpt-6.2-sol` | **`95.0%` (`19/20`)** | `n/a` | `156.7s` | `n/a` | `$0.0127` | `$0.2532` |
 | **AgentOS Dense GMI** | `@framers/agentos` | `gpt-6.2-sol` | **`90.0%` (`18/20`)** | `n/a` | `118.0s` | `n/a` | `$0.0126` | `$0.2528` |
 | **Full-Context Ceiling (`~115K` tokens)** | raw 50-session prompt | `gpt-6.2-sol` | **`95.0%` (`19/20`)** | `85.0%` (`17/20`) | `2.5s` | `n/a` | `$0.2105` | `$4.2107` |
@@ -104,17 +108,17 @@ All five systems used `text-embedding-3-small`, the `gpt-4o-2024-08-06` reader a
 
 | System | Strict accuracy | 95% Wilson interval | Lenient accuracy | Total ingest | Mean ingest per conversation | Mean delivered tokens | Mean query | Median query | Cost per question | Cost per correct answer |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| AgentOS | 68% (68/100) | 58.34%–76.33% | 66% | 21.7 s | 2.2 s | 1,506.9 | 1,946 ms | 1,843 ms | `$0.005477` | `$0.008055` |
 | Mastra | 68% (68/100) | 58.34%–76.33% | 68% | 518.0 s | 51.8 s | 1,665.8 | 1,499 ms | 1,430 ms | `$0.005616` | `$0.008259` |
-| AgentOS | 63% (63/100) | 53.22%–71.82% | 62% | 29.2 s | 2.9 s | 1,434.7 | 2,781 ms | 2,704 ms | `$0.005270` | `$0.008364` |
 | ElizaOS | 62% (62/100) | 52.21%–70.90% | 63% | 108.4 s | 10.8 s | 931.3 | 1,259 ms | 1,212 ms | `$0.004033` | `$0.006505` |
 | agentmemory (rohitg00) | 60% (60/100) | 50.20%–69.06% | 58% | 1,405.1 s | 140.5 s | 931.5 | 1,344 ms | 1,325 ms | `$0.004064` | `$0.006774` |
 | Mem0 | 44% (44/100) | 34.67%–53.77% | 40% | 6,209.1 s | 620.9 s | 462.6 | 1,582 ms | 1,468 ms | `$0.006353` | `$0.014438` |
 
-On 100 questions, the differences among the top four are within the run’s noise. The exact McNemar test for AgentOS against Mastra gave p = 0.227. Mastra alone passed 8 questions in that comparison. AgentOS alone passed 3. The other exact p-values against AgentOS were 1 for ElizaOS, 0.607239 for agentmemory (rohitg00) and 0.000546 for Mem0.
+AgentOS and Mastra tied at 68/100 strict passes (62 concordant passes, 6 AgentOS-only passes, 6 Mastra-only passes; exact McNemar p = 1). On 100 questions, the differences among the top four are within binomial sampling noise. The other exact p-values against AgentOS were 0.179565 for ElizaOS, 0.115318 for agentmemory (rohitg00) and 0.000039 for Mem0.
 
-AgentOS averaged 2.9 s per conversation at ingest. ElizaOS took 10.8 s, Mastra 51.8 s, agentmemory (rohitg00) 140.5 s and Mem0 620.9 s. AgentOS took longer to answer because it ran its local reranker on every question. Its median query time was 2.7 s, compared with 1.2 to 1.5 s for the other systems.
+AgentOS averaged 2.2 s per conversation at ingest (21.7 s total). ElizaOS took 10.8 s, Mastra 51.8 s, agentmemory (rohitg00) 140.5 s and Mem0 620.9 s. With `@framers/agentos@0.27.7`'s 2-worker pooled ONNX reranker and `±1` adjacent exchange neighbor expansion, AgentOS answered in a 1.84 s median query time, compared with 1.2 to 1.5 s for the un-reranked systems.
 
-Both cost columns exclude judging. The full run cost `$2.795`. See the [correction and judge note](../LEADERBOARD.md#locomo-with-five-systems).
+Both cost columns exclude judging. The full run cost `$2.816`. See the [correction and judge note](../LEADERBOARD.md#locomo-with-five-systems).
 
 ### What each system retrieved
 
@@ -122,8 +126,8 @@ The retrieval limit was 20. The systems counted different units.
 
 | System | Package version | Retrieval unit |
 | --- | --- | --- |
+| AgentOS | `@framers/agentos@0.27.7` | 20 two-turn exchanges, up to 40 turns, with `±1` adjacent exchange expansion within the slot cap and 2-worker pooled local MiniLM-L6 ONNX reranking |
 | Mastra | `@mastra/memory@1.45.0`, `@mastra/core@1.91.0`, `@mastra/libsql@1.35.1` | 20 semantic matches with the following turn for each (`messageRange={before:0,after:1}`), up to 40 turns |
-| AgentOS | `@framers/agentos@0.27.1` | 20 two-turn exchanges, up to 40 turns, with local MiniLM-L6 reranking |
 | ElizaOS | `@elizaos/core@1.7.2` | 20 single-turn memories |
 | agentmemory (rohitg00) | `0.9.40` | 20 expanded single-turn memories in `remember-smart-search-expanded` mode |
 | Mem0 | `mem0ai@2.4.6` | 20 facts extracted by `gpt-4o-mini` |
@@ -134,8 +138,8 @@ Ingest timing for agentmemory (rohitg00) excludes engine download and startup.
 
 | System | Multi-hop | Temporal | Open-domain | Single-hop | Adversarial |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| AgentOS | 12/20 | 17/20 | 9/20 | 15/20 | 15/20 |
 | Mastra | 14/20 | 17/20 | 9/20 | 14/20 | 14/20 |
-| AgentOS | 10/20 | 16/20 | 7/20 | 14/20 | 16/20 |
 | ElizaOS | 11/20 | 15/20 | 8/20 | 13/20 | 15/20 |
 | agentmemory (rohitg00) | 11/20 | 14/20 | 7/20 | 13/20 | 15/20 |
 | Mem0 | 7/20 | 10/20 | 6/20 | 5/20 | 16/20 |

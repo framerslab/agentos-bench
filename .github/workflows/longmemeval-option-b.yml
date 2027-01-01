@@ -177,7 +177,7 @@ jobs:
     name: Run Shard ${{ matrix.shard }} / ${{ needs.plan.outputs.shards_total }}
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -252,7 +252,7 @@ jobs:
           ls -lh "data/longmemeval/${DATASET_FILE}"
 
       - name: Execute shard ${{ matrix.shard }}
-        timeout-minutes: 75
+        timeout-minutes: 135
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           NODE_OPTIONS: '--max-old-space-size=6144'
