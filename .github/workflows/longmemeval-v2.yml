@@ -214,9 +214,9 @@ jobs:
         id: cache
         with:
           path: /mnt/lme/index
-          key: lme-v2-${{ env.DATASET_REVISION }}-${{ matrix.domain }}-${{ inputs.tier }}-${{ hashFiles('vendors/longmemeval-v2/build-index.mjs', 'vendors/longmemeval-v2/api.mjs', 'vendors/longmemeval-v2/slices.mjs') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: lme-v2-${{ env.DATASET_REVISION }}-${{ matrix.domain }}-${{ inputs.tier }}-${{ hashFiles('vendors/longmemeval-v2/build-index.mjs', 'vendors/longmemeval-v2/api.mjs', 'vendors/longmemeval-v2/slices.mjs', 'vendors/longmemeval-v2/outline.mjs') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            lme-v2-${{ env.DATASET_REVISION }}-${{ matrix.domain }}-${{ inputs.tier }}-${{ hashFiles('vendors/longmemeval-v2/build-index.mjs', 'vendors/longmemeval-v2/api.mjs', 'vendors/longmemeval-v2/slices.mjs') }}-
+            lme-v2-${{ env.DATASET_REVISION }}-${{ matrix.domain }}-${{ inputs.tier }}-${{ hashFiles('vendors/longmemeval-v2/build-index.mjs', 'vendors/longmemeval-v2/api.mjs', 'vendors/longmemeval-v2/slices.mjs', 'vendors/longmemeval-v2/outline.mjs') }}-
       - name: Build missing sessions
         id: index
         env:
