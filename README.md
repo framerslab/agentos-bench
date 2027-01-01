@@ -112,7 +112,7 @@ We gave all four libraries the same `20` previously unseen questions (`seed = 20
 | **AgentOS Hybrid** | `gpt-4o-mini` | **`18 / 20`** (`90.0%`) | `n/a` | Unreported | Unreported |
 | **ElizaOS Memory Runtime** (`@elizaos/core`) | `gpt-4o-mini` | **`18 / 20`** (`90.0%`) | `n/a` | `106.9 s` (`106.5 s` p50) | `$0.0127` |
 | **Mem0 OSS** (`mem0ai`) | `gpt-4o-mini` | `13 / 20` (`65.0%`) | `n/a` | `480.0 s` (`476.1 s` p50) | `$0.0626` |
-| **AgentOS Hybrid (`0.27.7` `$0` local ONNX)** | `gpt-6.2-sol` | **`19 / 20`** (`95.0%` `gpt-4o`, `18 / 20` `gpt-6.2-sol`) | `n/a` | **`5.3 s`** (`4.5 s` p50) | **`$0.0139`** ([`option-b`](results/2026-12/longmemeval-s-unseen-option-b.json)) |
+| **AgentOS Hybrid (`0.27.7` `$0` local ONNX)** | `gpt-6.2-sol` | **`18 / 20`** (`90.0%`; `19 / 20` = `95.0%` `gpt-4o`) | `n/a` | **`5.3 s`** (`4.5 s` p50) | **`$0.0139`** ([`option-b`](results/2026-12/longmemeval-s-unseen-option-b.json)) |
 | **AgentOS Hybrid (Cohere `rerank-v3.5`)** | `gpt-6.2-sol` | **`20 / 20`** (`100.0%`) | `17 / 20` (`85.0%`) | **`48.9 s`** | **`~$0.0135`** (`$0.0115` excl. embed) |
 | **AgentOS GMI + Entity Graph** | `gpt-6.2-sol` | **`19 / 20`** (`95.0%`) | `n/a` | `156.7 s` | `$0.0127` |
 | **AgentOS Dense GMI** | `gpt-6.2-sol` | **`18 / 20`** (`90.0%`) | `n/a` | `118.0 s` | `$0.0126` |

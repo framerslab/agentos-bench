@@ -241,12 +241,22 @@ export class OpenAIHttpReader implements IReader {
       if (attempt >= this.maxRetries || !isRetryableHttp) {
         throw httpErr;
       }
-      const retryAfterSec = Number(resp.headers.get('retry-after'));
-      const headerMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? Math.ceil(retryAfterSec * 1000) : 0;
-      const waitMs = Math.min(
-        15_000,
-        Math.max(headerMs, Math.round(500 * Math.pow(1.8, attempt))) + Math.floor(Math.random() * 300),
-      );
+      const retryAfterRaw = resp.headers.get('retry-after')?.trim() ?? '';
+      let headerMs = 0;
+      if (retryAfterRaw) {
+        const retryAfterSec = Number(retryAfterRaw);
+        if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+          headerMs = Math.ceil(retryAfterSec * 1000);
+        } else {
+          const retryAtMs = Date.parse(retryAfterRaw);
+          if (Number.isFinite(retryAtMs)) {
+            headerMs = Math.max(0, Math.ceil(retryAtMs - Date.now()));
+          }
+        }
+      }
+      const jitterMs = Math.floor(Math.random() * 300);
+      const cappedBackoffMs = Math.min(15_000, Math.round(500 * Math.pow(1.8, attempt)) + jitterMs);
+      const waitMs = headerMs > 0 ? Math.max(headerMs + jitterMs, cappedBackoffMs) : cappedBackoffMs;
       attempt += 1;
       await new Promise((resolve) => setTimeout(resolve, waitMs));
     }

@@ -34,7 +34,7 @@ Companion write-ups:
 
 Receipt: [`longmemeval-s-n500-single-reader.json`](./longmemeval-s-n500-single-reader.json) · Harness: [`../../src/benchmarks/longmemeval/`](../../src/benchmarks/longmemeval/)
 
-All `500` cases of [LongMemEval-S](https://arxiv.org/abs/2410.10813) evaluated under rubric `2026-11-15.1` (verbatim upstream `get_anscheck_prompt` including dedicated `_abs` abstention grading) with `gpt-4o-2024-08-06` as primary judge, `claude-sonnet-5-5` as cross-vendor second judge, and `text-embedding-3-small` embeddings. Unlike the historical April 2026 per-category reader-router configuration (`85.6%`, `gpt-4o` + retired `gpt-5-mini`), every row below uses a single reader model across all six question categories with zero per-category routing and zero in-sample calibration.
+All `500` cases of [LongMemEval-S](https://arxiv.org/abs/2410.10813) evaluated under rubric `2026-11-15.1` (verbatim upstream `get_anscheck_prompt` including dedicated `_abs` abstention grading) with `gpt-4o-2024-08-06` as primary judge, `claude-sonnet-5-5` as cross-vendor second judge on the two Cohere-reranked rows (`gpt-6.2-sol` served as the secondary audit judge on the `$0` local-ONNX row, with no Claude cross-judge), and `text-embedding-3-small` embeddings. Unlike the historical April 2026 per-category reader-router configuration (`85.6%`, `gpt-4o` + retired `gpt-5-mini`), every row below uses a single reader model across all six question categories with zero per-category routing and zero in-sample calibration.
 
 | Configuration | Architecture | Reader | Passed / Total | Accuracy | 95% Wilson CI | Query `p50` / End-to-End `p50` | OpenAI USD* | Cost / Case* | Cost / Correct* |
 | --- | --- | --- | ---: | ---: | :---: | :---: | ---: | ---: | ---: |
@@ -91,7 +91,7 @@ Measured end-to-end inside isolated per-case stores (`seed: 20261211`) across `2
 | **ElizaOS Memory Runtime** | `@elizaos/core@1.7.2` | `gpt-4o-mini` | **`90.0%` (`18/20`)** | `n/a` | `106.9s` | `106.5s` / `115.4s` | `$0.0127` | `$0.2540` |
 | **Mem0 OSS** | `mem0ai` | `gpt-4o-mini` | **`65.0%` (`13/20`)** | `n/a` | `480.0s` | `476.1s` / `561.5s` | `$0.0626` | `$1.2511` |
 | **AgentOS Cognitive Memory (`hybrid` + Cohere)** | `@framers/agentos` | `gpt-6.2-sol` | **`100.0%` (`20/20`)** | `85.0%` (`17/20`) | **`48.9s`** | `n/a` | **`~$0.0135`** (`$0.0115` excl. embed) | `$0.2300` (excl. embed) |
-| **AgentOS Cognitive Memory (`hybrid` + `$0` local ONNX)** | `@framers/agentos@0.27.7` | `gpt-6.2-sol` | **`95.0%` (`19/20` `gpt-4o`, `18/20` `gpt-6.2-sol`)** | `n/a` | **`5.3s`** | **`4.5s` / `4.5s`** | **`$0.0139`** | **`$0.2778`** |
+| **AgentOS Cognitive Memory (`hybrid` + `$0` local ONNX)** | `@framers/agentos@0.27.7` | `gpt-6.2-sol` | **`90.0%` (`18/20`; `95.0%` = `19/20` `gpt-4o`)** | `n/a` | **`5.3s`** | **`4.5s` / `4.5s`** | **`$0.0139`** | **`$0.2778`** |
 | **AgentOS GMI + Entity Graph** | `@framers/agentos` | `gpt-6.2-sol` | **`95.0%` (`19/20`)** | `n/a` | `156.7s` | `n/a` | `$0.0127` | `$0.2532` |
 | **AgentOS Dense GMI** | `@framers/agentos` | `gpt-6.2-sol` | **`90.0%` (`18/20`)** | `n/a` | `118.0s` | `n/a` | `$0.0126` | `$0.2528` |
 | **Full-Context Ceiling (`~115K` tokens)** | raw 50-session prompt | `gpt-6.2-sol` | **`95.0%` (`19/20`)** | `85.0%` (`17/20`) | `2.5s` | `n/a` | `$0.2105` | `$4.2107` |

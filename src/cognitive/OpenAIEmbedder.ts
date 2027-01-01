@@ -89,22 +89,53 @@ function parseRetryAfterHintMs(message: string): number {
   return 0;
 }
 
+function extractEmbedHttpStatus(err: unknown, message: string): number | null {
+  if (typeof err === 'object' && err !== null) {
+    const rawStatus = (err as { status?: unknown; statusCode?: unknown }).status ??
+      (err as { statusCode?: unknown }).statusCode;
+    if (typeof rawStatus === 'number' && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599) {
+      return rawStatus;
+    }
+  }
+  const prefixMatch = /Embedding request failed \((\d{3})\):/i.exec(message);
+  if (prefixMatch) {
+    return Number(prefixMatch[1]);
+  }
+  return null;
+}
+
+function extractEmbedErrorCode(err: unknown, message: string): string | null {
+  if (typeof err === 'object' && err !== null) {
+    const rawCode = (err as { code?: unknown }).code;
+    if (typeof rawCode === 'string' && rawCode.trim()) {
+      return rawCode.trim();
+    }
+  }
+  const jsonCodeMatch = /"(?:code|type)"\s*:\s*"([^"]+)"/i.exec(message);
+  return jsonCodeMatch ? jsonCodeMatch[1] : null;
+}
+
 function isTransientEmbeddingError(err: unknown): boolean {
   if (setupFaultOf(err) !== null) return false;
   const msg = err instanceof Error ? err.message : String(err ?? '');
+  const code = extractEmbedErrorCode(err, msg);
   if (
-    /"code"\s*:\s*"(?:insufficient_quota|invalid_api_key|billing_hard_limit_reached)"/i.test(msg) ||
+    (code !== null && /^(?:insufficient_quota|invalid_api_key|billing_hard_limit_reached)$/i.test(code)) ||
     /\bYou exceeded your current quota\b/i.test(msg) ||
-    /\bIncorrect API key provided\b/i.test(msg) ||
-    /\b(?:401|403)\b/.test(msg)
+    /\bIncorrect API key provided\b/i.test(msg)
   ) {
     return false;
   }
+  const status = extractEmbedHttpStatus(err, msg);
+  if (status !== null) {
+    return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+  }
+  if (code !== null && /^(?:rate_limit_exceeded|ECONNRESET|ETIMEDOUT|ENETUNREACH|EAI_AGAIN|UND_ERR_SOCKET)$/i.test(code)) {
+    return true;
+  }
   return (
-    /\b429\b/.test(msg) ||
     /\brate[ _-]?limit/i.test(msg) ||
     /\btokens per min\b/i.test(msg) ||
-    /\b(?:500|502|503|504)\b/.test(msg) ||
     /\b(?:ECONNRESET|ETIMEDOUT|ENETUNREACH|EAI_AGAIN|UND_ERR_SOCKET|fetch failed)\b/i.test(msg)
   );
 }
@@ -167,7 +198,8 @@ export class OpenAIEmbedder implements IEmbeddingManager {
         const hintMs = parseRetryAfterHintMs(msg);
         const expMs = Math.round(this.retryBaseDelayMs * Math.pow(1.65, Math.min(attempt, 9)));
         const jitterMs = Math.floor(Math.random() * Math.max(25, Math.min(350, this.retryBaseDelayMs)));
-        const waitMs = Math.min(MAX_EMBED_RETRY_DELAY_MS, Math.max(hintMs + 150, expMs) + jitterMs);
+        const cappedBackoffMs = Math.min(MAX_EMBED_RETRY_DELAY_MS, expMs + jitterMs);
+        const waitMs = hintMs > 0 ? Math.max(hintMs + 150, cappedBackoffMs) : cappedBackoffMs;
         attempt += 1;
         await new Promise((resolve) => setTimeout(resolve, waitMs));
       }
