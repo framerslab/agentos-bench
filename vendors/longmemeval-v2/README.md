@@ -12,6 +12,8 @@ Open **LongMemEval-V2** and choose **Run workflow**. Start with `small`, `fast`,
 
 Set the secret `OPENAI_API_KEY` for notes, embeddings, controller calls and judging. Answer also needs `READER_BASE_URL` and `READER_API_KEY` for an OpenAI-compatible reader.
 
+The workflow **LongMemEval-V2 reader** puts the fixed reader on Modal: [`reader/modal_reader.py`](reader/modal_reader.py) serves the released Qwen3.5-9B weights with vLLM, as its model card describes, with thinking on. It needs the secrets `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. The reader stops after four idle minutes, and an answer run wakes it first. The variable `LME_READER_MODEL` holds the name the endpoint knows the model by (`Qwen/Qwen3.5-9B` by default). Hosts behind a router differ: one we tried answered without thinking, so results from a router are not comparable with a served copy.
+
 By default the artifacts contain only aggregate metrics, timing, the search summary and run arguments, as applicable. **Leave `upload_records` off unless the benchmark's answers may be shared.** Turning it on uploads the full run directory for an evaluation or the compressed session files for an index run. The cache is separate from these downloads.
 
 ## Costs and limits

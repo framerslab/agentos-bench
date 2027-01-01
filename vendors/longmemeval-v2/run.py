@@ -21,7 +21,8 @@ HERE = Path(__file__).resolve().parent
 METHODS = ["agentos_fast", "agentos_balanced", "agentos_accurate"]
 
 
-READER = "qwen/qwen3.5-9b"
+# The name the reader's endpoint knows the fixed model by. A router spells it in lower case.
+READER = os.environ.get("LME_READER_MODEL") or "Qwen/Qwen3.5-9B"
 JUDGE = "gpt-5.2"
 READER_OUTPUT = 20000
 JUDGE_OUTPUT = 4096
@@ -268,6 +269,7 @@ def main():
     parser.add_argument("--index", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--notes-model", default="gpt-6-luna")
+    parser.add_argument("--override", default="{}", help="JSON with maxTokens, candidates or rounds for a tuning run")
     parser.add_argument("--prompt-build-max-workers", type=int, default=1)
     parser.add_argument("--max-usd", type=Decimal, required=True)
     parser.add_argument("--preflight", action="store_true")
@@ -295,7 +297,13 @@ def main():
     require(ids, "No permitted questions")
     setting = args.method.removeprefix("agentos_")
     params = json.loads((HERE / f"{setting}.json").read_text(encoding="utf-8"))
-    params.update(index=str(args.index.resolve()), notesModel=args.notes_model)
+    override = json.loads(args.override or "{}")
+    require(isinstance(override, dict) and override.keys() <= {"maxTokens", "candidates", "rounds"}
+            and all(type(value) is int and value > 0 for value in override.values()),
+            "--override takes positive whole numbers for maxTokens, candidates and rounds")
+    params.update(override, index=str(args.index.resolve()), notesModel=args.notes_model)
+    if override:
+        print(f"Tuning run with {json.dumps(override, sort_keys=True)}", flush=True)
     if not args.preflight:
         args.output_dir.mkdir(parents=True, exist_ok=True)
     haystacks = load_haystack(args.data_root, args.tier)
@@ -305,7 +313,8 @@ def main():
     except OpenAIError as exc:
         # Provider messages can echo the supplied key or endpoint.
         raise RuntimeError(f"{type(exc).__name__} during {args.stage}, "
-                           f"HTTP status {getattr(exc, 'status_code', 'unknown')}") from None
+                           f"HTTP status {getattr(exc, 'status_code', 'unknown')}, "
+                           f"code {getattr(exc, 'code', None)}") from None
     AgentOSMemory.shutdown()
 
 
