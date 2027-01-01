@@ -16,7 +16,7 @@ The workflow **LongMemEval-V2 reader** puts the fixed reader on Modal: [`reader/
 
 The workflow tries to upload available aggregate metrics, timing, run arguments, the search summary and the spend total even after a failure or cancellation. The spend file counts billionths of a dollar, including outstanding reservations. **Leave `upload_records` off unless the benchmark's answers may be shared.** Turning it on uploads the available evaluation directory, including partial records, or the compressed session files for a successful index run. The cache is separate from these downloads.
 
-When the secret `LME_RECORDS_KEY` is set, every search check and answer run also uploads its full records as one encrypted file (`openssl enc -aes-256-cbc -pbkdf2 -iter 200000`). That is how we read the misses of a development run without publishing the benchmark's answers.
+When the secret `LME_RECORDS_KEY` is set, every search check and answer run also uploads its full records as one encrypted file, and an index run its session files (`openssl enc -aes-256-cbc -pbkdf2 -iter 200000`). That is how we read the misses of a development run without publishing the benchmark's answers.
 
 ## Costs and limits
 
