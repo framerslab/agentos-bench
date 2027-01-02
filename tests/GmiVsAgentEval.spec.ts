@@ -494,6 +494,72 @@ describe('End-to-end 4-arm GMI vs agent() orchestrator & spend guard', () => {
     }
   });
 
+  it('supports optional --include-consolidation diagnostic arm without mutating canonical ARM_IDS', async () => {
+    expect(gmiEval.ARM_IDS).toEqual([
+      'plain_agent_stateless',
+      'plain_agent_dense_rag',
+      'gmi_light_cognitive',
+      'gmi_full_adaptive',
+    ]);
+    const parsed = gmiEval.parseGmiVsAgentArgs(['--include-consolidation']);
+    expect(parsed.arms).toEqual([...gmiEval.ARM_IDS, 'gmi_full_consolidation']);
+    const parsedReverse = gmiEval.parseGmiVsAgentArgs([
+      '--include-consolidation',
+      '--arms',
+      'gmi_light_cognitive,gmi_full_adaptive',
+    ]);
+    expect(parsedReverse.arms).toEqual([
+      'gmi_light_cognitive',
+      'gmi_full_adaptive',
+      'gmi_full_consolidation',
+    ]);
+    expect(gmiEval.sanitizeReplyForBlindJudge('Reply from gmi_full_consolidation')).toBe(
+      'Reply from [REDACTED_ARM]',
+    );
+    expect(() =>
+      gmiEval.assertZeroArmLeakage('Prompt mentions gmi_full_consolidation'),
+    ).toThrow(/leaked arm ID 'gmi_full_consolidation'/i);
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gmi-vs-agent-consol-'));
+    try {
+      const mock = createMock4ArmRuntime();
+      const receipt = await gmiEval.runGmiVsAgentEvaluation(
+        [
+          '--limit',
+          '1',
+          '--arms',
+          'gmi_light_cognitive,gmi_full_adaptive,gmi_full_consolidation',
+          '--output',
+          path.join(tmpDir, 'out.json'),
+          '--runs-dir',
+          path.join(tmpDir, 'runs'),
+        ],
+        {
+          runtimeOverride: mock.runtimeOverride,
+          anthropicKeyPresent: false,
+        },
+      );
+      expect(Object.keys(receipt.arms)).toEqual([
+        'gmi_light_cognitive',
+        'gmi_full_adaptive',
+        'gmi_full_consolidation',
+      ]);
+      const consolCfg = mock.builtConfigs.find(
+        (c) =>
+          c.kind === 'gmi' &&
+          typeof c.opts.cognition === 'object' &&
+          c.opts.cognition !== null,
+      );
+      expect(consolCfg?.opts.cognition).toEqual({
+        sentiment: true,
+        metaprompts: 'all',
+        memoryConsolidation: { everyUserTurns: 4 },
+      });
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('enforces hardened CI workflow guards on .github/workflows/gmi-vs-agent-eval.yml', async () => {
     const wfPath = path.resolve(process.cwd(), '.github/workflows/gmi-vs-agent-eval.yml');
     const yaml = await fs.readFile(wfPath, 'utf8');

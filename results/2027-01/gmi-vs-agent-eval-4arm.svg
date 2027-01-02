@@ -1,0 +1,102 @@
+<svg data-diagram-id="evals/gmi-vs-agent-eval-4arm" xmlns="http://www.w3.org/2000/svg" width="760" height="468" viewBox="0 0 760 468" role="img" aria-labelledby="gva-title" aria-describedby="gva-desc" lang="en">
+  <title id="gva-title">GMI vs. agent(): Dual-Judge Accuracy and Cost per Turn</title>
+  <desc id="gva-desc">GMI vs. agent(): Dual-Judge Accuracy and Cost per Turn. 12 three-session scenarios · 72 blind probes/arm · matched gpt-4o-mini-2024-07-18. Light GMI (gmi({ cognition: 'light' })): 72.2% strict dual-judge consensus (52/72, 95% Wilson CI 61% to 81.2%), 75.0% primary judge, 83.3% secondary judge, $0.000419 per turn. Dense Vector RAG (agent() + memoryProvider): 70.8% strict dual-judge consensus (51/72, 95% Wilson CI 59.5% to 80.1%), 73.6% primary judge, 84.7% secondary judge, $0.000345 per turn. Full GMI (gmi({ cognition: 'full' })): 63.9% strict dual-judge consensus (46/72, 95% Wilson CI 52.4% to 74%), 68.1% primary judge, 81.9% secondary judge, $0.000452 per turn. Stateless agent() (agent() without memory): 25.0% strict dual-judge consensus (18/72, 95% Wilson CI 16.4% to 36.1%), 26.4% primary judge, 40.3% secondary judge, $0.000164 per turn.</desc>
+  <style>
+    .gva text {
+      font-family: system-ui, Inter, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-variant-numeric: tabular-nums;
+      font-feature-settings: "tnum" 1;
+      font-size: 15px;
+      font-weight: 500;
+      fill: #0F172A;
+    }
+    .gva .heading { font-size: 21px; font-weight: 700; fill: #0F172A; }
+    .gva .subtitle { font-size: 15px; font-weight: 500; fill: #334155; }
+    .gva .col { font-size: 15px; font-weight: 600; fill: #334155; }
+    .gva .arm { font-size: 16px; font-weight: 700; fill: #0F172A; }
+    .gva .sub { font-size: 15px; font-weight: 500; fill: #334155; }
+    .gva .consensus { font-size: 20px; font-weight: 700; fill: #0F172A; }
+    .gva .num { font-size: 15.5px; font-weight: 600; fill: #0F172A; }
+    .gva .foot-strong { font-size: 15px; font-weight: 600; fill: #0F172A; }
+    .gva .foot { font-size: 15px; font-weight: 500; fill: #334155; }
+  </style>
+  <g class="gva">
+    <rect x="0.75" y="0.75" width="758.5" height="466.5" rx="16" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+    <text class="heading" x="24" y="36">GMI vs. agent(): Dual-Judge Accuracy and Cost per Turn</text>
+    <text class="subtitle" x="24" y="60">12 three-session scenarios · 72 blind probes/arm · matched gpt-4o-mini-2024-07-18</text>
+
+    <text class="col" x="28" y="92">Runtime configuration</text>
+    <text class="col" x="236" y="92">Consensus &amp; 95% CI</text>
+    <text class="col" x="456" y="92" text-anchor="end">Both pass</text>
+    <text class="col" x="544" y="92" text-anchor="end">Primary</text>
+    <text class="col" x="632" y="92" text-anchor="end">2nd judge</text>
+    <text class="col" x="732" y="92" text-anchor="end">Cost / turn</text>
+    <line x1="24" y1="102" x2="736" y2="102" stroke="#94A3B8" stroke-width="1.5"/>
+
+    <g>
+      <rect x="16" y="111" width="728" height="56" rx="10" fill="#ECFDF5" stroke="#059669" stroke-opacity="0.65" stroke-width="1.5"/>
+      <text class="arm" x="28" y="133">Light GMI</text>
+      <text class="sub" x="28" y="154">gmi({ cognition: 'light' })</text>
+      <rect x="236" y="127" width="130" height="8" rx="4" fill="#CBD5E1"/>
+      <rect x="236" y="127" width="93.89" height="8" rx="4" fill="#059669"/>
+      <line x1="315.3" y1="145" x2="341.56" y2="145" stroke="#334155" stroke-width="1.5"/>
+      <line x1="315.3" y1="142" x2="315.3" y2="148" stroke="#334155" stroke-width="1.5"/>
+      <line x1="341.56" y1="142" x2="341.56" y2="148" stroke="#334155" stroke-width="1.5"/>
+      <text class="consensus" x="456" y="136" text-anchor="end">72.2%</text>
+      <text class="sub" x="456" y="155" text-anchor="end">52/72</text>
+      <text class="num" x="544" y="142" text-anchor="end">75.0%</text>
+      <text class="num" x="632" y="142" text-anchor="end">83.3%</text>
+      <text class="num" x="732" y="142" text-anchor="end">$0.000419</text>
+    </g>
+    <g>
+      <line x1="24" y1="170" x2="736" y2="170" stroke="#E2E8F0" stroke-width="1"/>
+      <text class="arm" x="28" y="197">Dense Vector RAG</text>
+      <text class="sub" x="28" y="218">agent() + memoryProvider</text>
+      <rect x="236" y="191" width="130" height="8" rx="4" fill="#CBD5E1"/>
+      <rect x="236" y="191" width="92.08" height="8" rx="4" fill="#475569"/>
+      <line x1="313.35" y1="209" x2="340.13" y2="209" stroke="#334155" stroke-width="1.5"/>
+      <line x1="313.35" y1="206" x2="313.35" y2="212" stroke="#334155" stroke-width="1.5"/>
+      <line x1="340.13" y1="206" x2="340.13" y2="212" stroke="#334155" stroke-width="1.5"/>
+      <text class="consensus" x="456" y="200" text-anchor="end">70.8%</text>
+      <text class="sub" x="456" y="219" text-anchor="end">51/72</text>
+      <text class="num" x="544" y="206" text-anchor="end">73.6%</text>
+      <text class="num" x="632" y="206" text-anchor="end">84.7%</text>
+      <text class="num" x="732" y="206" text-anchor="end">$0.000345</text>
+    </g>
+    <g>
+      <line x1="24" y1="234" x2="736" y2="234" stroke="#E2E8F0" stroke-width="1"/>
+      <text class="arm" x="28" y="261">Full GMI</text>
+      <text class="sub" x="28" y="282">gmi({ cognition: 'full' })</text>
+      <rect x="236" y="255" width="130" height="8" rx="4" fill="#CBD5E1"/>
+      <rect x="236" y="255" width="83.06" height="8" rx="4" fill="#475569"/>
+      <line x1="304.12" y1="273" x2="332.2" y2="273" stroke="#334155" stroke-width="1.5"/>
+      <line x1="304.12" y1="270" x2="304.12" y2="276" stroke="#334155" stroke-width="1.5"/>
+      <line x1="332.2" y1="270" x2="332.2" y2="276" stroke="#334155" stroke-width="1.5"/>
+      <text class="consensus" x="456" y="264" text-anchor="end">63.9%</text>
+      <text class="sub" x="456" y="283" text-anchor="end">46/72</text>
+      <text class="num" x="544" y="270" text-anchor="end">68.1%</text>
+      <text class="num" x="632" y="270" text-anchor="end">81.9%</text>
+      <text class="num" x="732" y="270" text-anchor="end">$0.000452</text>
+    </g>
+    <g>
+      <line x1="24" y1="298" x2="736" y2="298" stroke="#E2E8F0" stroke-width="1"/>
+      <text class="arm" x="28" y="325">Stateless agent()</text>
+      <text class="sub" x="28" y="346">agent() without memory</text>
+      <rect x="236" y="319" width="130" height="8" rx="4" fill="#CBD5E1"/>
+      <rect x="236" y="319" width="32.5" height="8" rx="4" fill="#475569"/>
+      <line x1="257.32" y1="337" x2="282.93" y2="337" stroke="#334155" stroke-width="1.5"/>
+      <line x1="257.32" y1="334" x2="257.32" y2="340" stroke="#334155" stroke-width="1.5"/>
+      <line x1="282.93" y1="334" x2="282.93" y2="340" stroke="#334155" stroke-width="1.5"/>
+      <text class="consensus" x="456" y="328" text-anchor="end">25.0%</text>
+      <text class="sub" x="456" y="347" text-anchor="end">18/72</text>
+      <text class="num" x="544" y="334" text-anchor="end">26.4%</text>
+      <text class="num" x="632" y="334" text-anchor="end">40.3%</text>
+      <text class="num" x="732" y="334" text-anchor="end">$0.000164</text>
+    </g>
+
+    <rect x="16" y="376" width="728" height="76" rx="10" fill="#F1F5F9" stroke="#E2E8F0" stroke-width="1"/>
+    <text class="foot-strong" x="28" y="401">Top score: Light GMI 72.2% (52/72, +1.4 pp vs. Dense RAG, +$0.000074/turn) · Full GMI 63.9% (46/72)</text>
+    <text class="foot" x="28" y="425">Blind position-debiased A/B (Full GMI vs. Dense RAG): 24W / 21L / 15T (53.3% non-tied primary) · 9W / 10L / 41T secondary</text>
+    <text class="foot" x="28" y="445">Pooled 2-judge agreement (288 replies): 82.6% raw, Cohen's kappa = 0.615</text>
+  </g>
+</svg>

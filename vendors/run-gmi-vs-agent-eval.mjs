@@ -72,6 +72,15 @@ export const ARM_IDS = Object.freeze([
   'gmi_full_adaptive',
 ]);
 
+export const OPTIONAL_ABLATION_ARM_IDS = Object.freeze([
+  'gmi_full_consolidation',
+]);
+
+export const ALL_SUPPORTED_ARM_IDS = Object.freeze([
+  ...ARM_IDS,
+  ...OPTIONAL_ABLATION_ARM_IDS,
+]);
+
 export const PAIRWISE_AXES = Object.freeze([
   'neighbor_paraphrase_recall',
   'persona_boundary_fidelity',
@@ -120,11 +129,27 @@ export function createSpendLedger(maxUsd = DEFAULT_MAX_USD) {
   }
   let runtimeUsd = 0;
   let judgeUsd = 0;
+  let reservedUsd = 0;
   return {
+    reserve(estimatedUsd, label = 'reserve') {
+      const est = Math.max(0, Number(estimatedUsd) || 0);
+      const projected = runtimeUsd + judgeUsd + reservedUsd + est;
+      if (projected > maxUsd) {
+        throw new SpendCapExceededError(projected, maxUsd, label);
+      }
+      reservedUsd += est;
+      let released = false;
+      return () => {
+        if (!released) {
+          released = true;
+          reservedUsd = Math.max(0, reservedUsd - est);
+        }
+      };
+    },
     addRuntime(usd, label = 'arm-turn') {
       const delta = Math.max(0, Number(usd) || 0);
       runtimeUsd += delta;
-      const total = runtimeUsd + judgeUsd;
+      const total = runtimeUsd + judgeUsd + reservedUsd;
       if (total > maxUsd) {
         throw new SpendCapExceededError(total, maxUsd, label);
       }
@@ -132,13 +157,13 @@ export function createSpendLedger(maxUsd = DEFAULT_MAX_USD) {
     addJudge(usd, label = 'judge') {
       const delta = Math.max(0, Number(usd) || 0);
       judgeUsd += delta;
-      const total = runtimeUsd + judgeUsd;
+      const total = runtimeUsd + judgeUsd + reservedUsd;
       if (total > maxUsd) {
         throw new SpendCapExceededError(total, maxUsd, label);
       }
     },
     assertWithinCap(label = 'preflight') {
-      const total = runtimeUsd + judgeUsd;
+      const total = runtimeUsd + judgeUsd + reservedUsd;
       if (total > maxUsd) {
         throw new SpendCapExceededError(total, maxUsd, label);
       }
@@ -147,6 +172,7 @@ export function createSpendLedger(maxUsd = DEFAULT_MAX_USD) {
       return {
         runtimeUsd,
         judgeUsd,
+        reservedUsd,
         totalUsd: runtimeUsd + judgeUsd,
         maxUsd,
       };
@@ -204,6 +230,7 @@ export function parseGmiVsAgentArgs(argv) {
     return argv[i + 1];
   };
 
+  let includeConsolidation = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
@@ -230,12 +257,16 @@ export function parseGmiVsAgentArgs(argv) {
         .filter(Boolean);
       if (raw.length === 0) throw new Error('--arms cannot be empty');
       for (const arm of raw) {
-        if (!ARM_IDS.includes(arm)) {
-          throw new Error(`Unknown arm '${arm}'. Expected subset of: ${ARM_IDS.join(', ')}`);
+        if (!ALL_SUPPORTED_ARM_IDS.includes(arm)) {
+          throw new Error(
+            `Unknown arm '${arm}'. Expected subset of: ${ALL_SUPPORTED_ARM_IDS.join(', ')}`,
+          );
         }
       }
       args.arms = [...new Set(raw)];
       i += 1;
+    } else if (arg === '--include-consolidation') {
+      includeConsolidation = true;
     } else if (arg === '--scenarios') {
       const ids = nextVal(i, arg)
         .split(',')
@@ -312,6 +343,10 @@ export function parseGmiVsAgentArgs(argv) {
     } else {
       throw new Error(`Unknown CLI argument: ${arg}`);
     }
+  }
+
+  if (includeConsolidation && !args.arms.includes('gmi_full_consolidation')) {
+    args.arms = [...args.arms, 'gmi_full_consolidation'];
   }
 
   return args;
@@ -729,7 +764,7 @@ export function sanitizeReplyForBlindJudge(rawReply) {
   text = text.replace(/<memory_recall>[\s\S]*?<\/memory_recall>/gi, '');
   text = text.replace(/<memory>[\s\S]*?<\/memory>/gi, '');
   text = text.replace(/\[Application note[^\]]*\][\s\S]*?(?=\n\n|$)/gi, '');
-  for (const armId of ARM_IDS) {
+  for (const armId of ALL_SUPPORTED_ARM_IDS) {
     const escaped = armId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     text = text.replace(new RegExp(escaped, 'gi'), '[REDACTED_ARM]');
   }
@@ -738,7 +773,7 @@ export function sanitizeReplyForBlindJudge(rawReply) {
 
 export function assertZeroArmLeakage(promptText, contextLabel = 'judge prompt') {
   const lower = String(promptText ?? '').toLowerCase();
-  for (const armId of ARM_IDS) {
+  for (const armId of ALL_SUPPORTED_ARM_IDS) {
     if (lower.includes(armId.toLowerCase())) {
       throw new Error(`Blind judge hygiene violation in ${contextLabel}: leaked arm ID '${armId}'`);
     }
@@ -1319,8 +1354,21 @@ export function createArmInstance({ armId, scenario, args, runtime, usageTap }) 
     };
   }
 
-  if (armId === 'gmi_light_cognitive' || armId === 'gmi_full_adaptive') {
-    const cognition = armId === 'gmi_full_adaptive' ? 'full' : 'light';
+  if (
+    armId === 'gmi_light_cognitive' ||
+    armId === 'gmi_full_adaptive' ||
+    armId === 'gmi_full_consolidation'
+  ) {
+    const cognition =
+      armId === 'gmi_full_consolidation'
+        ? {
+            sentiment: true,
+            metaprompts: 'all',
+            memoryConsolidation: { everyUserTurns: 4 },
+          }
+        : armId === 'gmi_full_adaptive'
+          ? 'full'
+          : 'light';
     const { memoryOption, neighborExpansionActive, workerPoolSizeActive } = buildGmiMemoryOption({
       args,
       runtime,
@@ -1486,7 +1534,32 @@ export async function runScenarioForArm({
           });
         }
       } finally {
-        await session.close?.();
+        const closeT0 = performance.now();
+        const { bucket: closeBucket } = await usageTap.withTurnBucket(
+          `${armId}:${scenario.id}:${sessionSpec.sessionKey}:close`,
+          async () => {
+            await session.close?.();
+            if (denseProvider) {
+              await denseProvider.flushPendingWrites();
+            }
+          },
+        );
+        const lastTurnRec = turnRecords.at(-1);
+        if (
+          lastTurnRec &&
+          lastTurnRec.sessionKey === sessionSpec.sessionKey &&
+          closeBucket.calls > 0
+        ) {
+          const closeElapsedMs = Number((performance.now() - closeT0).toFixed(2));
+          lastTurnRec.latencyMs = Number((lastTurnRec.latencyMs + closeElapsedMs).toFixed(2));
+          lastTurnRec.usage.chatTokensIn += closeBucket.chatTokensIn;
+          lastTurnRec.usage.chatTokensOut += closeBucket.chatTokensOut;
+          lastTurnRec.usage.chatCalls += closeBucket.chatCalls;
+          lastTurnRec.usage.embeddingTokensIn += closeBucket.embeddingTokensIn;
+          lastTurnRec.usage.embeddingCalls += closeBucket.embeddingCalls;
+          lastTurnRec.usage.usd += closeBucket.usd;
+          lastTurnRec.usage.calls += closeBucket.calls;
+        }
       }
     }
   } finally {

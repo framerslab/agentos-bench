@@ -1,0 +1,271 @@
+name: Stacked GraphRAG vs Hybrid Recall 4-Arm Ablation
+
+on:
+  workflow_dispatch:
+    inputs:
+      per_category:
+        description: 'Stratified LoCoMo QA pairs per category across all 5 categories (20 = 100 QA/arm)'
+        required: false
+        default: '20'
+        type: string
+      reader:
+        description: 'Shared OpenAI reader model across all 4 arms'
+        required: false
+        default: 'gpt-4o-2024-08-06'
+        type: string
+      embedder:
+        description: 'Shared OpenAI embedding model'
+        required: false
+        default: 'text-embedding-3-small'
+        type: string
+      strict_judge:
+        description: 'Primary strict rubric judge model'
+        required: false
+        default: 'gpt-4o-2024-08-06'
+        type: string
+      lenient_judge:
+        description: 'Secondary rubric judge model'
+        required: false
+        default: 'gpt-4o-mini-2024-07-18'
+        type: string
+      agentos_version:
+        description: 'Immutable SemVer @framers/agentos version installed in vendors/agentos/'
+        required: false
+        default: '0.27.7'
+        type: string
+      agentos_git_sha:
+        description: 'Optional pinned 40-char git commit SHA on framerslab/agentos to build and pack'
+        required: false
+        default: ''
+        type: string
+      max_usd:
+        description: 'Hard total USD spend cap across all 4 arms and dual judging'
+        required: false
+        default: '6.0'
+        type: string
+      output_path:
+        description: 'Output JSON receipt path under results/'
+        required: false
+        default: 'results/2027-01/stacked-graphrag-4arm-ablation.json'
+        type: string
+      commit_receipt:
+        description: 'Commit and push the ablation receipt JSON'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: stacked-graphrag-ablation-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  ablate:
+    name: Run 4-Arm Hybrid Recall vs Stacked GraphRAG Ablation
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Setup pnpm 10
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Validate workflow inputs
+        id: validate
+        env:
+          INPUT_PER_CATEGORY: ${{ inputs.per_category }}
+          INPUT_READER: ${{ inputs.reader }}
+          INPUT_EMBEDDER: ${{ inputs.embedder }}
+          INPUT_STRICT_JUDGE: ${{ inputs.strict_judge }}
+          INPUT_LENIENT_JUDGE: ${{ inputs.lenient_judge }}
+          INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
+          INPUT_AGENTOS_GIT_SHA: ${{ inputs.agentos_git_sha }}
+          INPUT_MAX_USD: ${{ inputs.max_usd }}
+          INPUT_OUTPUT_PATH: ${{ inputs.output_path }}
+        run: |
+          set -euo pipefail
+          SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$'
+          if [ -n "${INPUT_AGENTOS_VERSION}" ] && [[ ! "${INPUT_AGENTOS_VERSION}" =~ ${SEMVER_RE} ]]; then
+            echo "Invalid agentos_version: ${INPUT_AGENTOS_VERSION}"
+            exit 1
+          fi
+          if [ -n "${INPUT_AGENTOS_GIT_SHA}" ] && [[ ! "${INPUT_AGENTOS_GIT_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid agentos_git_sha: ${INPUT_AGENTOS_GIT_SHA}"
+            exit 1
+          fi
+          if [[ ! "${INPUT_PER_CATEGORY}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Invalid per_category: ${INPUT_PER_CATEGORY}"
+            exit 1
+          fi
+          OUTPUT_PATH="${INPUT_OUTPUT_PATH:-results/2027-01/stacked-graphrag-4arm-ablation.json}"
+          if [[ ! "${OUTPUT_PATH}" =~ ^results/[A-Za-z0-9._/-]+\.json$ ]] || [[ "${OUTPUT_PATH}" == *".."* ]]; then
+            echo "Invalid output_path: ${OUTPUT_PATH}"
+            exit 1
+          fi
+          MODEL_RE='^[A-Za-z0-9._:-]+$'
+          for VAR_NAME in INPUT_READER INPUT_EMBEDDER INPUT_STRICT_JUDGE INPUT_LENIENT_JUDGE; do
+            VAL="${!VAR_NAME}"
+            if [[ ! "${VAL}" =~ ${MODEL_RE} ]]; then
+              echo "Invalid model in ${VAR_NAME}: ${VAL}"
+              exit 1
+            fi
+          done
+          node -e "
+            const maxUsd = Number(process.env.INPUT_MAX_USD);
+            if (!Number.isFinite(maxUsd) || maxUsd <= 0 || maxUsd > 50) {
+              throw new Error('max_usd must be in (0, 50]');
+            }
+          "
+
+      - name: Install root dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Checkout pinned framerslab/agentos source when agentos_git_sha is provided
+        if: ${{ inputs.agentos_git_sha != '' }}
+        uses: actions/checkout@v5
+        with:
+          repository: framerslab/agentos
+          ref: ${{ inputs.agentos_git_sha }}
+          path: .agentos-src
+
+      - name: Cache AgentOS vendor sub-package dependencies
+        id: agentos-vendor-cache
+        uses: actions/cache@v4
+        with:
+          path: vendors/agentos/node_modules
+          key: graphrag-ablation-vendor-${{ runner.os }}-node22-${{ inputs.agentos_git_sha || inputs.agentos_version }}-${{ hashFiles('vendors/agentos/package.json') }}
+
+      - name: Install AgentOS vendor sub-package
+        if: steps.agentos-vendor-cache.outputs.cache-hit != 'true'
+        env:
+          INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
+          INPUT_AGENTOS_GIT_SHA: ${{ inputs.agentos_git_sha }}
+        run: |
+          set -euo pipefail
+          (cd vendors/agentos && npm install --no-audit --no-fund)
+          if [ -n "${INPUT_AGENTOS_GIT_SHA}" ]; then
+            (cd .agentos-src && pnpm install --frozen-lockfile && pnpm run build)
+            TARBALL="$(cd .agentos-src && npm pack --silent | tail -n 1)"
+            (cd vendors/agentos && npm install --no-save --no-package-lock --no-audit --no-fund "../../.agentos-src/${TARBALL}")
+            rm -rf .agentos-src
+          else
+            PINNED_AGENTOS_VERSION="$(node -p "require('./vendors/agentos/package.json').dependencies['@framers/agentos']")"
+            if [ -n "${INPUT_AGENTOS_VERSION}" ] && [ "${INPUT_AGENTOS_VERSION}" != "${PINNED_AGENTOS_VERSION}" ]; then
+              (cd vendors/agentos && npm install --no-save --no-package-lock --no-audit --no-fund "@framers/agentos@${INPUT_AGENTOS_VERSION}")
+            fi
+          fi
+
+      - name: Cache local HuggingFace ONNX cross-encoder weights
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+            vendors/agentos/node_modules/@huggingface/transformers/.cache
+          key: hf-minilm-l6-233902d25c440f23af6f7d6e94d2946bac0bee0a-v1
+
+      - name: Cache LoCoMo dataset
+        uses: actions/cache@v4
+        with:
+          path: data/locomo/locomo10.json
+          key: locomo10-snap-research-main-v1
+
+      - name: Fetch and verify locomo10.json
+        run: |
+          mkdir -p data/locomo
+          if [ ! -s data/locomo/locomo10.json ]; then
+            curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 \
+              --output data/locomo/locomo10.json \
+              "https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json"
+          fi
+
+      - name: Execute 4-arm Hybrid Recall vs Stacked GraphRAG ablation
+        timeout-minutes: 75
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          INPUT_PER_CATEGORY: ${{ inputs.per_category }}
+          INPUT_READER: ${{ inputs.reader }}
+          INPUT_EMBEDDER: ${{ inputs.embedder }}
+          INPUT_STRICT_JUDGE: ${{ inputs.strict_judge }}
+          INPUT_LENIENT_JUDGE: ${{ inputs.lenient_judge }}
+          INPUT_MAX_USD: ${{ inputs.max_usd }}
+          INPUT_OUTPUT_PATH: ${{ inputs.output_path }}
+          INPUT_AGENTOS_GIT_SHA: ${{ inputs.agentos_git_sha }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'EOF'
+          import { spawnSync } from 'node:child_process';
+
+          const outputPath =
+            (process.env.INPUT_OUTPUT_PATH || '').trim() ||
+            'results/2027-01/stacked-graphrag-4arm-ablation.json';
+          const cliArgs = [
+            'vendors/run-stacked-graphrag-ablation.mjs',
+            '--per-category',
+            process.env.INPUT_PER_CATEGORY || '20',
+            '--reader',
+            process.env.INPUT_READER || 'gpt-4o-2024-08-06',
+            '--embedder',
+            process.env.INPUT_EMBEDDER || 'text-embedding-3-small',
+            '--strict-judge',
+            process.env.INPUT_STRICT_JUDGE || 'gpt-4o-2024-08-06',
+            '--lenient-judge',
+            process.env.INPUT_LENIENT_JUDGE || 'gpt-4o-mini-2024-07-18',
+            '--max-usd',
+            process.env.INPUT_MAX_USD || '6.0',
+            '--output',
+            outputPath,
+          ];
+          const sha = (process.env.INPUT_AGENTOS_GIT_SHA || '').trim();
+          if (sha) {
+            cliArgs.push('--agentos-git-sha', sha);
+          }
+          const res = spawnSync(process.execPath, cliArgs, { stdio: 'inherit', shell: false });
+          if (res.error) throw res.error;
+          process.exit(res.status ?? 1);
+          EOF
+
+      - name: Upload Stacked GraphRAG 4-arm ablation receipt
+        if: ${{ always() && steps.validate.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: stacked-graphrag-ablation-${{ github.run_id }}
+          path: ${{ inputs.output_path || 'results/2027-01/stacked-graphrag-4arm-ablation.json' }}
+          if-no-files-found: warn
+
+      - name: Commit and push receipt
+        if: ${{ inputs.commit_receipt }}
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+          INPUT_OUTPUT_PATH: ${{ inputs.output_path }}
+        run: |
+          set -euo pipefail
+          OUTPUT_PATH="${INPUT_OUTPUT_PATH:-results/2027-01/stacked-graphrag-4arm-ablation.json}"
+          if [ ! -s "${OUTPUT_PATH}" ]; then
+            echo "Receipt file missing or empty (${OUTPUT_PATH}); skipping commit."
+            exit 1
+          fi
+          PUSH_BRANCH="${TARGET_BRANCH}"
+          if [ "${PUSH_BRANCH}" = "master" ]; then
+            PUSH_BRANCH="bench/stacked-graphrag-receipt-${RUN_ID}"
+          fi
+          git config user.name "${GITHUB_ACTOR}"
+          git config user.email "${GITHUB_ACTOR_ID}+${GITHUB_ACTOR}@users.noreply.github.com"
+          git add -- "${OUTPUT_PATH}"
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git commit -m "bench(memory): record 4-arm hybrid recall vs stacked graphrag ablation receipt"
+          git push origin HEAD:"${PUSH_BRANCH}"
