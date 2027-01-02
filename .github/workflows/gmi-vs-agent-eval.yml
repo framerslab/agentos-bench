@@ -28,6 +28,11 @@ on:
         required: false
         default: '0.27.7'
         type: string
+      agentos_git_sha:
+        description: 'Optional pinned 40-char git commit SHA on framerslab/agentos to build and pack instead of npm semver'
+        required: false
+        default: ''
+        type: string
       rerank:
         description: 'Local MiniLM-L6 ONNX cross-encoder or none on GMI arms (local | none)'
         required: false
@@ -86,6 +91,7 @@ jobs:
         id: validate
         env:
           INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
+          INPUT_AGENTOS_GIT_SHA: ${{ inputs.agentos_git_sha }}
           INPUT_OUTPUT_PATH: ${{ inputs.output_path }}
           INPUT_MAX_USD: ${{ inputs.max_usd }}
           INPUT_RERANK: ${{ inputs.rerank }}
@@ -99,6 +105,10 @@ jobs:
           SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$'
           if [ -n "${INPUT_AGENTOS_VERSION}" ] && [[ ! "${INPUT_AGENTOS_VERSION}" =~ ${SEMVER_RE} ]]; then
             echo "agentos_version must be an exact SemVer 2.0.0 version: ${INPUT_AGENTOS_VERSION}"
+            exit 1
+          fi
+          if [ -n "${INPUT_AGENTOS_GIT_SHA}" ] && [[ ! "${INPUT_AGENTOS_GIT_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "agentos_git_sha must be a lowercase 40-char hex SHA: ${INPUT_AGENTOS_GIT_SHA}"
             exit 1
           fi
           OUTPUT_PATH="${INPUT_OUTPUT_PATH:-results/2026-12/gmi-vs-agent-eval.json}"
@@ -132,23 +142,39 @@ jobs:
       - name: Install root dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Checkout pinned framerslab/agentos source when agentos_git_sha is provided
+        if: ${{ inputs.agentos_git_sha != '' }}
+        uses: actions/checkout@v5
+        with:
+          repository: framerslab/agentos
+          ref: ${{ inputs.agentos_git_sha }}
+          path: .agentos-src
+
       - name: Cache AgentOS vendor sub-package dependencies
         id: agentos-vendor-cache
         uses: actions/cache@v4
         with:
           path: vendors/agentos/node_modules
-          key: gmi-vs-agent-vendor-${{ runner.os }}-node22-${{ inputs.agentos_version }}-${{ hashFiles('vendors/agentos/package.json') }}
+          key: gmi-vs-agent-vendor-${{ runner.os }}-node22-${{ inputs.agentos_git_sha || inputs.agentos_version }}-${{ hashFiles('vendors/agentos/package.json') }}
 
       - name: Install AgentOS vendor sub-package
         if: steps.agentos-vendor-cache.outputs.cache-hit != 'true'
         env:
           INPUT_AGENTOS_VERSION: ${{ inputs.agentos_version }}
+          INPUT_AGENTOS_GIT_SHA: ${{ inputs.agentos_git_sha }}
         run: |
           set -euo pipefail
           (cd vendors/agentos && npm install --no-audit --no-fund)
-          PINNED_AGENTOS_VERSION="$(node -p "require('./vendors/agentos/package.json').dependencies['@framers/agentos']")"
-          if [ -n "${INPUT_AGENTOS_VERSION}" ] && [ "${INPUT_AGENTOS_VERSION}" != "${PINNED_AGENTOS_VERSION}" ]; then
-            (cd vendors/agentos && npm install --no-save --no-package-lock --no-audit --no-fund "@framers/agentos@${INPUT_AGENTOS_VERSION}")
+          if [ -n "${INPUT_AGENTOS_GIT_SHA}" ]; then
+            (cd .agentos-src && pnpm install --frozen-lockfile && pnpm run build)
+            TARBALL="$(cd .agentos-src && npm pack --silent | tail -n 1)"
+            (cd vendors/agentos && npm install --no-save --no-package-lock --no-audit --no-fund "../../.agentos-src/${TARBALL}")
+            rm -rf .agentos-src
+          else
+            PINNED_AGENTOS_VERSION="$(node -p "require('./vendors/agentos/package.json').dependencies['@framers/agentos']")"
+            if [ -n "${INPUT_AGENTOS_VERSION}" ] && [ "${INPUT_AGENTOS_VERSION}" != "${PINNED_AGENTOS_VERSION}" ]; then
+              (cd vendors/agentos && npm install --no-save --no-package-lock --no-audit --no-fund "@framers/agentos@${INPUT_AGENTOS_VERSION}")
+            fi
           fi
 
       - name: Cache local HuggingFace ONNX cross-encoder weights
