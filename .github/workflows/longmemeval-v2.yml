@@ -319,7 +319,7 @@ jobs:
           READER_BASE_URL: ${{ secrets.READER_BASE_URL }}
         run: |
           if [[ "$READER_BASE_URL" == *.modal.run/* ]]; then echo "The reader starts with the first answer"; exit 0; fi
-          for attempt in 1 2 3 4 5; do
+          for attempt in $(seq 1 12); do
             code=$(curl -s -o /dev/null -w '%{http_code}' -m 30 -H "Authorization: Bearer $READER_API_KEY" "$READER_BASE_URL/models" || true)
             if [[ "$code" == 200 ]]; then echo "The reader answered on attempt $attempt"; exit 0; fi
             sleep 10
