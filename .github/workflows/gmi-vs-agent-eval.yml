@@ -198,6 +198,7 @@ jobs:
           INPUT_LIMIT: ${{ inputs.limit }}
           INPUT_MAX_USD: ${{ inputs.max_usd }}
           INPUT_OUTPUT_PATH: ${{ inputs.output_path }}
+          INPUT_AGENTOS_GIT_SHA: ${{ inputs.agentos_git_sha }}
         run: |
           set -euo pipefail
           node --input-type=module <<'EOF'
@@ -233,6 +234,14 @@ jobs:
           const rawLimit = (process.env.INPUT_LIMIT || '').trim();
           if (rawLimit) {
             cliArgs.push('--limit', rawLimit);
+          }
+
+          const rawGitSha = (process.env.INPUT_AGENTOS_GIT_SHA || '').trim();
+          if (rawGitSha) {
+            if (!/^[0-9a-f]{40}$/.test(rawGitSha)) {
+              throw new Error(`Invalid agentos_git_sha: ${rawGitSha}`);
+            }
+            cliArgs.push('--agentos-git-sha', rawGitSha);
           }
 
           const res = spawnSync(process.execPath, cliArgs, {

@@ -191,6 +191,30 @@ describe('Dense RAG memoryProvider ordering & blind judge hygiene', () => {
       }),
     ).toThrow(/requires @framers\/agentos >= 0\.27\.3/i);
   });
+
+  it('detects workerPoolSize capability directly from compiled source builds regardless of placeholder package.json semver', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gmi-worker-cap-'));
+    try {
+      expect(gmiEval.detectVendorWorkerPoolCapability(tmpDir)).toBe(false);
+      const providerDir = path.join(
+        tmpDir,
+        'dist',
+        'cognition',
+        'rag',
+        'reranking',
+        'providers',
+      );
+      await fs.mkdir(providerDir, { recursive: true });
+      await fs.writeFile(
+        path.join(providerDir, 'LocalCrossEncoderReranker.js'),
+        'const rawPoolSize = positiveInteger(config.workerPoolSize);\n',
+        'utf8',
+      );
+      expect(gmiEval.detectVendorWorkerPoolCapability(tmpDir)).toBe(true);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('End-to-end 4-arm GMI vs agent() orchestrator & spend guard', () => {
@@ -372,6 +396,45 @@ describe('End-to-end 4-arm GMI vs agent() orchestrator & spend guard', () => {
 
       const saved = JSON.parse(await fs.readFile(outputPath, 'utf8'));
       expect(saved.runId).toBe(receipt.runId);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('records --agentos-git-sha in checkpoints and receipt runtimeEnvironment and rejects malformed SHAs', async () => {
+    expect(() =>
+      gmiEval.parseGmiVsAgentArgs(['--agentos-git-sha', 'not-a-sha']),
+    ).toThrow(/lowercase 40-char hex SHA/i);
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gmi-vs-agent-sha-'));
+    try {
+      const sha = '00da67bc4b495e45de1b4f980507d4d6cebbddbe';
+      const outputPath = path.join(tmpDir, 'receipt.json');
+      const runsDir = path.join(tmpDir, 'checkpoints');
+      const mock = createMock4ArmRuntime();
+      const receipt = await gmiEval.runGmiVsAgentEvaluation(
+        [
+          '--limit',
+          '1',
+          '--agentos-git-sha',
+          sha,
+          '--output',
+          outputPath,
+          '--runs-dir',
+          runsDir,
+        ],
+        {
+          runtimeOverride: mock.runtimeOverride,
+          anthropicKeyPresent: false,
+        },
+      );
+      expect(receipt.runtimeEnvironment.agentosGitSha).toBe(sha);
+      const checkpointFiles = await fs.readdir(runsDir);
+      expect(checkpointFiles.length).toBeGreaterThan(0);
+      const firstCheckpoint = JSON.parse(
+        await fs.readFile(path.join(runsDir, checkpointFiles[0]), 'utf8'),
+      );
+      expect(firstCheckpoint.agentosGitSha).toBe(sha);
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
