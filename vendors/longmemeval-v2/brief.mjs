@@ -12,14 +12,32 @@ const {
   formatAtlasRecord,
 } = pageAtlas;
 
-const instructions = ({ rounds, words = 220 }) =>
-  buildSupportAnalysisInstructions({
-    rounds: Boolean(rounds),
-    maxWords: words,
-  });
+// AgentOS asks for cited ids, exact quotes and an open status where the evidence does not carry an answer. These rules
+// say how an answer follows from records that do not state it in words, and when a list is complete.
+const reading = `How to read the records
+- Compare recorded moments, rule out alternatives, and connect settings with their observed effects. Explain how the cited facts support an inference.
+- People may name a control by its function, icon, or hint. Check these before concluding it is missing.
+- Infer absence only from a complete record of the relevant list, form, menu, or procedure, within the recorded state. A record says at the place where lines were left out. A list, tab row, form, or menu that stands whole, with no such note inside, is complete, also in an "(excerpt)".
+- When such a complete list does not have what the question takes for granted, that is an established finding. Say so, and name what the list has.
+- Check whether differences in names, messages, or example values matter. Distinguish what someone reports from what the records confirm.
+- Compare successful and failed sessions. Treat differing steps as possible explanations unless the records establish a cause.
+
+`;
+
+const verdict = `3. Final line, one of these two:
+   - "Supported answer: <answer>" only when the cited records directly establish or strongly support it, alone or together. Use the form requested. If the records establish that an assumption is wrong, that is the answer: explain what they establish instead. Keep the claim within the scope of the evidence.
+   - "Unresolved: <what the records show and what evidence is missing>" when the evidence is missing, incomplete, conflicting, or too weak to support an answer. Never guess.`;
+
+const instructions = ({ rounds, words = 220 }) => {
+  const text = buildSupportAnalysisInstructions({ rounds: Boolean(rounds), maxWords: words });
+  const rules = text.indexOf("Verification rules\n");
+  const last = text.indexOf("3. Final line:");
+  requireValue(rules > 0 && last > rules, "The instructions of AgentOS are not the ones these rules were written for");
+  return text.slice(0, rules) + reading + text.slice(rules, last) + verdict;
+};
 
 const reminder =
-  'Do not reply only in the target answer format of the question. Write ## Support Analysis: list the observed facts with [record_id] citations and exact verbatim double-quoted labels or values, state any concrete premise contradiction on complete recorded pages, and end with "Supported answer: <answer>" when established by the records or "Unresolved: <what is shown and what is missing>" when evidence is missing.';
+  'Do not reply only in the target answer format of the question. Write ## Support Analysis: list the observed facts with [record_id] citations and exact verbatim double-quoted labels or values, state any contradiction of what the question takes for granted, and end with "Supported answer: <answer>" when the records establish or strongly support it, or with "Unresolved: <what is shown and what is missing>" when the evidence is insufficient.';
 
 const compare =
   'Several independent analyses of the records appear above. Group those reaching the same substantive verdict, check every claim against the cited records above, and discard any claim that a record contradicts or fails to establish. Do not reply only in the target answer format of the question. Write the final ## Support Analysis with [record_id] citations and exact verbatim double-quoted labels, ending with "Supported answer: <answer>" only when established by the records or "Unresolved: <what is shown and what is missing>" otherwise.';
