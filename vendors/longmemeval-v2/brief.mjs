@@ -15,18 +15,17 @@ const {
 // AgentOS asks for cited ids, exact quotes and an open status where the evidence does not carry an answer. These rules
 // say how an answer follows from records that do not state it in words, and when a list is complete.
 const reading = `How to read the records
-- Compare recorded moments, rule out alternatives, and connect settings with their observed effects. Explain how the cited facts support an inference.
-- People may name a control by its function, icon, or hint. Check these before concluding it is missing.
-- Infer absence only from a complete record of the relevant list, tab row, form, menu, or procedure, within the recorded state. In an "(excerpt)", both boundaries must be clear and no omission notice may affect it.
-- If that complete record contradicts an assumption, say what is absent and what is present instead. If completeness is uncertain, leave absence unresolved.
-- Check whether differences in names, messages, or example values matter. Distinguish what someone reports from what the records confirm.
-- Compare successful and failed sessions. Treat differing steps as possible explanations unless the records establish a cause.
+- When no record states the answer in words, compare two moments, connect a setting with what it affects, or rule out what a record contradicts. The result is established when the records determine it, not when it is the best guess. Say which part is your inference.
+- People name a control by what it does, by its icon, or by the hint it shows. Match it by what it does before you say that it is missing.
+- A list, menu, or form that was recorded whole and lacks a thing shows that the thing is not there. A finished procedure shows which steps were enough, not which were on offer. A page or step that no record shows proves nothing.
+- Another name, message, or example value in the same procedure is not a contradiction. What the person reports seeing may not have been recorded: neither deny it nor explain it without a record.
+- When something does not work, set the steps of a session where it worked beside those of one where it did not. A step missing from the second is the likely cause only if nothing else differs.
 
 `;
 
 const verdict = `3. Final line, one of these two:
-   - "Supported answer: <answer>" only when the cited records directly establish or strongly support it, alone or together. Use the form requested. If the records establish that an assumption is wrong, that is the answer: explain what they establish instead. Keep the claim within the scope of the evidence.
-   - "Unresolved: <what the records show and what evidence is missing>" when the evidence is missing, incomplete, conflicting, or too weak to support an answer. Never guess.`;
+   - "Supported answer: <answer>" only when the cited records establish the answer, in words or put together as above. Give it in the form the question asks for, with exact labels. When a complete page, form, list, or step sequence contradicts what the question rests on, that is the answer: say what that recorded page or list does not have and what it has instead, and do not answer as if it held. When the cited records strongly support one answer but do not show one link, add "(indirect evidence: <that link>)" after it.
+   - "Unresolved: <what the records show and what evidence is missing>" in every other case: the page or step is not recorded, an "(excerpt)" leaves out the needed part, or the evidence is weak, conflicting, or fits more than one answer. Never fill a gap with a guess or from general knowledge.`;
 
 const instructions = ({ rounds, words = 220 }) => {
   const text = buildSupportAnalysisInstructions({ rounds: Boolean(rounds), maxWords: words });
@@ -37,7 +36,7 @@ const instructions = ({ rounds, words = 220 }) => {
 };
 
 const reminder =
-  'Do not reply only in the target answer format of the question. Write ## Support Analysis: list the observed facts with [record_id] citations and exact verbatim double-quoted labels or values, state any contradiction of what the question takes for granted, and end with "Supported answer: <answer>" when the records establish or strongly support it, or with "Unresolved: <what is shown and what is missing>" when the evidence is insufficient.';
+  'Do not reply only in the target answer format of the question. Write ## Support Analysis: list the observed facts with [record_id] citations and exact verbatim double-quoted labels or values, state any contradiction of what the question takes for granted, and end with "Supported answer: <answer>" only when the records establish it, in words or put together, or with "Unresolved: <what is shown and what is missing>" in every other case.';
 
 const compare =
   'Several independent analyses of the records appear above. Group those reaching the same substantive verdict, check every claim against the cited records above, and discard any claim that a record contradicts or fails to establish. Do not reply only in the target answer format of the question. Write the final ## Support Analysis with [record_id] citations and exact verbatim double-quoted labels, ending with "Supported answer: <answer>" only when established by the records or "Unresolved: <what is shown and what is missing>" otherwise.';
