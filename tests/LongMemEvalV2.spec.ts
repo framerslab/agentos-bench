@@ -691,6 +691,35 @@ serverTest('gives a long session no more than its share', () => {
   }
 });
 
+serverTest('reports a missing control beside a page with more controls than a record keeps', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lme-capped-'));
+  try {
+    const wall = session('wall', 'Wall', 'Search the wall');
+    // Names that differ in letters, because digits do not tell two controls apart.
+    const tile = (i: number) => 'Tile ' + String.fromCharCode(97 + (i % 26), 97 + Math.floor(i / 26)) + ' of the wall';
+    wall.states[0].accessibility_tree += Array.from({ length: 450 }, (_, i) => `\n  link '${tile(i)}'`).join('');
+    const rows = [session('wind', 'Observatory', 'Vane pitch'), wall];
+    const input = join(dir, 'sessions.jsonl');
+    writeFileSync(input, rows.map(row => JSON.stringify(row)).join('\n'));
+    execFileSync(process.execPath, [join(vendor, 'build-index.mjs'), '--input', input,
+      '--index', dir, '--notes-model', 'none', '--max-usd', '0'], { env });
+    const commands = [
+      { op: 'open', view: 'v', config: { index: dir, setting: 'evidence', notesModel: 'none' } },
+      ...rows.map(trajectory => ({ op: 'insert', view: 'v', trajectory })),
+      { op: 'query', view: 'v', question: 'Where is the "Vane pitch override" field?' },
+      { op: 'query', view: 'v', question: 'Where is the "' + tile(449) + '" link?' },
+    ];
+    const [missing, last] = execFileSync(process.execPath, [join(vendor, 'server.mjs')], {
+      env, encoding: 'utf8', input: commands.map(row => JSON.stringify(row)).join('\n') + '\n',
+    }).trim().split('\n').slice(-2).map(line => JSON.parse(line).items.map((item: { value: string }) => item.value).join(''));
+    expect(missing).toMatch(/^No page in memory shows “Vane pitch override”/);
+    // The last of the 450 links is beyond what a record keeps, and its name is known all the same.
+    expect(last).not.toMatch(/No page in memory/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 serverTest('keeps what only one recording of a page shows', () => {
   const dir = mkdtempSync(join(tmpdir(), 'lme-beside-'));
   try {

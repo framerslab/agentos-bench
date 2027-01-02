@@ -170,9 +170,11 @@ const textOf = message =>
     .replace(/\\(?=[ ,;%&$#_])/g, '')
     .trim();
 
-function auditQuotes(rawText, seen, trace) {
+function auditQuotes(rawText, seen, trace, look) {
   if (!rawText) return '';
-  const records = [...seen.values()].map(doc => ({ id: doc.id, text: show(doc) }));
+  // A cited page may have been named in a header or a list only. Without its record every quote of that line is rejected.
+  const known = new Map([...seen, ...citedIn(rawText, seen, look).map(doc => [doc.id, doc])]);
+  const records = [...known.values()].map(doc => ({ id: doc.id, text: show(doc) }));
   const checked = verifyCitedQuotes(rawText, records, {
     stripUnverified: true,
     unverifiedAnnotation: ' (unverified quote)',
@@ -275,7 +277,7 @@ async function read(settings, question, shown, look, send, trace, order) {
     }
     text = textOf(await send(messages, effort));
   }
-  text = auditQuotes(text, seen, trace);
+  text = auditQuotes(text, seen, trace, look);
   return { text, cited: citedIn(text, seen, look), seen, messages };
 }
 
@@ -349,7 +351,7 @@ export async function investigate(settings, question, image, look, budget) {
       between: briefs.map(brief => extractSupportedAnswer(brief.text, false) || 'unresolved'),
     });
     tally.weighed++;
-    text = auditQuotes(textOf(await send(messages, effort)), compareSeen, trace);
+    text = auditQuotes(textOf(await send(messages, effort)), compareSeen, trace, look);
     cited = citedIn(text, compareSeen, look);
     if (!text) {
       tally.unweighed++;

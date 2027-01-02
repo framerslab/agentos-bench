@@ -62,10 +62,14 @@ export function reportPhases() {
 }
 
 export function prepareSession(artifact) {
-  return pageAtlas.preparePackedSession(artifact, {
+  const session = pageAtlas.preparePackedSession(artifact, {
     dimensions,
     countTokens: countBpeTokens,
   });
+  // slices.mjs keeps every name of a page and caps only its lines. AgentOS takes a capped page for one with missing
+  // names, and then reports no missing control in the whole memory.
+  for (const page of session.pages) page.complete = true;
+  return session;
 }
 
 const TABLE_ROW_OMISSION_RE = /\(\d+ more rows\)/;
