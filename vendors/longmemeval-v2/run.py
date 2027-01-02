@@ -40,7 +40,11 @@ ATTEMPTS = 5
 # at most between two calls, these are a quarter of an hour. Calls that fail slowly get little more.
 AWAY_ATTEMPTS = 20
 AWAY_SECONDS = 1200
-TIMEOUT_SECONDS = 600
+# The start of a sleeping reader and the longest answer at six tokens a second. A shorter limit cuts a slow answer
+# off and draws it again. Two such waits still fit into the run, five would not.
+READER_SECONDS = 4800
+READER_SLOW_ATTEMPTS = 2
+JUDGE_SECONDS = 600
 UNITS = 1_000_000_000
 
 
@@ -128,18 +132,19 @@ class AnswerBudget:
 class Retries:
     """How often one call is made when a network error or transient HTTP error interrupts transport."""
 
-    def __init__(self):
+    def __init__(self, slow=ATTEMPTS):
+        self.slow = slow
         self.counts = Counter()
         self.since = None
 
     def wait(self, error):
         """Seconds to wait, or the error again after the last attempt, without what led to it."""
         self.since = self.since or monotonic()
-        # A call that timed out has taken ten minutes already.
+        # A call that timed out has had its whole limit already.
         away = isinstance(error, (APIConnectionError, APIStatusError)) and not isinstance(error, APITimeoutError)
         self.counts[away] += 1
         attempt = self.counts[away]
-        ceiling = AWAY_ATTEMPTS if away and monotonic() - self.since < AWAY_SECONDS else ATTEMPTS
+        ceiling = AWAY_ATTEMPTS if away and monotonic() - self.since < AWAY_SECONDS else self.slow
         if attempt >= ceiling or (isinstance(error, APIStatusError) and
                                   error.status_code < 500 and error.status_code not in (408, 409, 429)):
             raise error from None
@@ -281,7 +286,7 @@ def brief_check(args, ids, params, haystacks):
     meter_judge(budget)
     judge = {"evaluator_model": JUDGE, "evaluator_base_url": None, "evaluator_api_key": os.environ.get("OPENAI_API_KEY"),
              "evaluator_reasoning_effort": "medium", "evaluator_max_completion_tokens": JUDGE_OUTPUT,
-             "evaluator_timeout_seconds": TIMEOUT_SECONDS}
+             "evaluator_timeout_seconds": JUDGE_SECONDS}
     for result in results:
         row = result.pop("row")
         result.update(id=row["id"], type=row["question_type"], question=row["question"], answer=row["answer"], right=False)
@@ -323,7 +328,7 @@ def meter_judge(budget):
         create = client.chat.completions.create
 
         def metered_create(**request):
-            request["timeout"] = TIMEOUT_SECONDS
+            request["timeout"] = JUDGE_SECONDS
             upper = budget.bound(request)
             retries = Retries()
             while True:
@@ -363,8 +368,8 @@ def answer(args, ids, params, haystacks):
 
     def timed_harness():
         # Keep run_args.json consistent with the timeout enforced at the judge client.
-        sys.argv.extend(["--evaluator-timeout-seconds", str(TIMEOUT_SECONDS),
-                         "--timeout-seconds", str(TIMEOUT_SECONDS)])
+        sys.argv.extend(["--evaluator-timeout-seconds", str(JUDGE_SECONDS),
+                         "--timeout-seconds", str(READER_SECONDS)])
         return harness_main()
 
     harness.main = timed_harness
@@ -387,7 +392,7 @@ def answer(args, ids, params, haystacks):
         if routing:
             request["extra_body"] = {**(request.get("extra_body") or {}), "provider": routing}
         upper = budget.bound(request)
-        retries = Retries()
+        retries = Retries(slow=READER_SLOW_ATTEMPTS)
         while True:
             # No await between the last check and reserve. All readers share one event loop.
             while budget.in_flight and budget.total + upper > budget.limit:
@@ -415,6 +420,10 @@ def answer(args, ids, params, haystacks):
         choices = getattr(response, "choices", None)
         message = getattr(choices[0], "message", None) if choices else None
         text = harness.extract_text_from_response_message(message) if message else ""
+        if not text:
+            # The harness reads the thinking from `reasoning` when an answer ends inside it. Some hosts call that field `reasoning_content`.
+            thinking = getattr(message, "reasoning_content", None)
+            text = thinking.strip() if isinstance(thinking, str) else ""
         require(text != "", "Model returned empty text")
         usage = harness.extract_usage_dict(response)
         # The harness writes its records at the very end. Until then this is the only copy.
