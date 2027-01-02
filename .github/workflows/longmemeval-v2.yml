@@ -64,7 +64,8 @@ permissions:
   contents: read
 
 env:
-  AGENTOS_COMMIT: a4452ffa6a3d25d8b34ca1aa336ec1274662b9fd
+  # The commit of release 0.28.4.
+  AGENTOS_COMMIT: 9db08ec0ec6efe912f499729367c96acab8611e7
 
 concurrency:
   group: lme-v2-${{ github.event.pull_request.number || github.run_id }}
