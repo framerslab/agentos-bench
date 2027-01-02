@@ -503,6 +503,22 @@ describe('End-to-end 4-arm GMI vs agent() orchestrator & spend guard', () => {
     ]);
     const parsed = gmiEval.parseGmiVsAgentArgs(['--include-consolidation']);
     expect(parsed.arms).toEqual([...gmiEval.ARM_IDS, 'gmi_full_consolidation']);
+    const parsedReverse = gmiEval.parseGmiVsAgentArgs([
+      '--include-consolidation',
+      '--arms',
+      'gmi_light_cognitive,gmi_full_adaptive',
+    ]);
+    expect(parsedReverse.arms).toEqual([
+      'gmi_light_cognitive',
+      'gmi_full_adaptive',
+      'gmi_full_consolidation',
+    ]);
+    expect(gmiEval.sanitizeReplyForBlindJudge('Reply from gmi_full_consolidation')).toBe(
+      'Reply from [REDACTED_ARM]',
+    );
+    expect(() =>
+      gmiEval.assertZeroArmLeakage('Prompt mentions gmi_full_consolidation'),
+    ).toThrow(/leaked arm ID 'gmi_full_consolidation'/i);
 
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gmi-vs-agent-consol-'));
     try {

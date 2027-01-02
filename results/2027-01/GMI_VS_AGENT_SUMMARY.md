@@ -1,4 +1,4 @@
-### Four-arm results on `@framers/agentos@0.27.7+9db08ec0` (`12` public 3-session scenarios, `480` live turns)
+### Four-arm results on `@framers/agentos@0.13.150+9db08ec0` (`12` public 3-session scenarios, `480` live turns)
 
 [`vendors/run-gmi-vs-agent-eval.mjs`](https://github.com/framerslab/agentos-bench/blob/master/vendors/run-gmi-vs-agent-eval.mjs) runs `12` public three-session engineering, craft, and operations scenarios (`10` turns and `6` scored probes per scenario = `120` turns and `72` probes per arm) on `gpt-4o-mini-2024-07-18` and `text-embedding-3-small` (`temperature: 0`, `topK: 12`, `$0` local `ms-marco-MiniLM-L6-v2` ONNX cross-encoder reranking; receipt: [`gmi-vs-agent-eval.json`](https://github.com/framerslab/agentos-bench/blob/master/results/2027-01/gmi-vs-agent-eval.json)). Blind candidate codes mask runtime names before independent grading by `gpt-6.2-sol` (primary) and `gpt-4o-2024-08-06` (secondary), paired with position-debiased `(1, 2)` and `(2, 1)` pairwise comparisons between `gmi({ cognition: 'full' })` and `agent()` + Dense Vector RAG.
 

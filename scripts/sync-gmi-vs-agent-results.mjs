@@ -181,6 +181,7 @@ export function analyzeReceipt(receipt, options = {}) {
     const byArm = {};
     for (const cand of Object.values(probe.candidateResults ?? {})) {
       byArm[cand.armId] = cand;
+      if (!ARM_ORDER.includes(cand.armId)) continue;
       if (cand.primaryPass && cand.secondaryPass) bothPass += 1;
       else if (cand.primaryPass && !cand.secondaryPass) onlyPrimary += 1;
       else if (!cand.primaryPass && cand.secondaryPass) onlySecondary += 1;
@@ -239,7 +240,7 @@ export function analyzeReceipt(receipt, options = {}) {
   const shortSha = gitSha ? gitSha.slice(0, 8) : null;
   const versionDisplay =
     env.runtimeSource === 'vendor-git-sha' && shortSha
-      ? `0.27.7+${shortSha}`
+      ? `${String(env.agentosVersion || '0.0.0')}+${shortSha}`
       : String(env.agentosVersion || '0.27.7');
 
   const arms = ARM_ORDER.map((armId) => {
@@ -671,11 +672,13 @@ export function renderMarkdownStudySection(analysis, { includeDiagram = true } =
     ? `Across \`${nSc}\` scenarios, \`gmi({ cognition: 'full' })\` led \`agent()\` + Dense Vector RAG by \`${formatSignedPp(analysis.deltas.fullVsDenseConsensusPp)}\` on strict dual-judge consensus (scenario-clustered 95% CI \`[${analysis.deltas.scenarioClusterCi95Pp[0]} pp, ${analysis.deltas.scenarioClusterCi95Pp[1]} pp]\`) and led \`gmi({ cognition: 'light' })\` by \`${formatSignedPp(analysis.deltas.fullVsLightConsensusPp)}\`.`
     : `Across \`${nSc}\` three-session scenarios (\`10\` turns total per conversation, where Dense Vector RAG selects up to \`12\` stored messages within a \`2,400\`-token budget), \`gmi({ cognition: 'light' })\` passed \`${light.consensusPct1}%\` (\`${light.consensusCorrect}/${nPr}\`) by strict dual-judge consensus, \`agent()\` + Dense Vector RAG passed \`${dense.consensusPct1}%\` (\`${dense.consensusCorrect}/${nPr}\`), and \`gmi({ cognition: 'full' })\` passed \`${full.consensusPct1}%\` (\`${full.consensusCorrect}/${nPr}\`; \`${formatSignedPp(analysis.deltas.fullVsDenseConsensusPp)}\` vs. Dense RAG, scenario-clustered 95% CI \`[${analysis.deltas.scenarioClusterCi95Pp[0]} pp, ${analysis.deltas.scenarioClusterCi95Pp[1]} pp]\`).`;
 
+  const secJudgeShort = String(analysis.secondaryJudge || '').replace(/-\d{4}-\d{2}-\d{2}$/, '');
+
   return `### Four-arm results on \`@framers/agentos@${analysis.versionDisplay}\` (\`${nSc}\` public 3-session scenarios, \`${analysis.totalLiveTurns}\` live turns)
 ${diagramLine}
 [\`vendors/run-gmi-vs-agent-eval.mjs\`](https://github.com/framerslab/agentos-bench/blob/master/vendors/run-gmi-vs-agent-eval.mjs) runs \`${nSc}\` public three-session engineering, craft, and operations scenarios (\`10\` turns and \`6\` scored probes per scenario = \`${analysis.turnsPerArm}\` turns and \`${nPr}\` probes per arm) on \`${analysis.matchedModel}\` and \`${analysis.matchedEmbedder}\` (\`temperature: 0\`, \`topK: 12\`, \`$0\` local \`ms-marco-MiniLM-L6-v2\` ONNX cross-encoder reranking; receipt: [\`${path.basename(analysis.receiptRelPath)}\`](${analysis.receiptUrl})). Blind candidate codes mask runtime names before independent grading by \`${analysis.primaryJudge}\` (primary) and \`${analysis.secondaryJudge}\` (secondary), paired with position-debiased \`(1, 2)\` and \`(2, 1)\` pairwise comparisons between \`gmi({ cognition: 'full' })\` and \`agent()\` + Dense Vector RAG.
 
-| Runtime arm | Primary judge (\`${analysis.primaryJudge}\`) | Secondary judge (\`gpt-4o\`) | Strict dual consensus | Cost / turn & latency |
+| Runtime arm | Primary judge (\`${analysis.primaryJudge}\`) | Secondary judge (\`${secJudgeShort}\`) | Strict dual consensus | Cost / turn & latency |
 |---|---:|---:|---:|---:|
 ${armSummaryRow("`gmi({ cognition: 'light' })`", light)}
 ${armSummaryRow('`agent()` + Dense Vector RAG', dense)}
@@ -743,7 +746,8 @@ export function renderDocsIndexTableRow(analysis) {
   const stateless = analysis.byId.plain_agent_stateless;
   const nPr = analysis.probesPerArm;
   const abPri = analysis.pairwise.primary;
-  return `| **[4-Arm \`GMI vs. agent()\` (\`${nPr}\` probes)](/benchmarks/gmi-vs-agent)** | \`gpt-4o-mini\` + \`$0\` local ONNX (\`${analysis.scenarioCount}\` 3-session scenarios) | **\`${light.consensusPct1}%\` (\`${light.consensusCorrect} / ${nPr}\`) consensus on \`gmi('light')\`** (\`${light.primaryPct1}% / ${light.secondaryPct1}%\`); \`agent()\` + Dense RAG \`${dense.consensusPct1}%\` (\`${dense.consensusCorrect} / ${nPr}\`); \`gmi('full')\` \`${full.consensusPct1}%\` (\`${full.consensusCorrect} / ${nPr}\`, \`${abPri.gmiWins}W–${abPri.denseWins}L\` blind A/B = \`${abPri.gmiWinRatePct.toFixed(1)}%\`); stateless \`agent()\` \`${stateless.consensusPct1}%\` | **\`$${light.usdPerTurn.toFixed(6)}\`/turn** (\`light\`) · \`$${full.usdPerTurn.toFixed(6)}\`/turn (\`full\`) |`;
+  const modelShort = String(analysis.matchedModel || '').replace(/-\d{4}-\d{2}-\d{2}$/, '');
+  return `| **[4-Arm \`GMI vs. agent()\` (\`${nPr}\` probes)](/benchmarks/gmi-vs-agent)** | \`${modelShort}\` + \`$0\` local ONNX (\`${analysis.scenarioCount}\` 3-session scenarios) | **\`${light.consensusPct1}%\` (\`${light.consensusCorrect} / ${nPr}\`) consensus on \`gmi('light')\`** (\`${light.primaryPct1}% / ${light.secondaryPct1}%\`); \`agent()\` + Dense RAG \`${dense.consensusPct1}%\` (\`${dense.consensusCorrect} / ${nPr}\`); \`gmi('full')\` \`${full.consensusPct1}%\` (\`${full.consensusCorrect} / ${nPr}\`, \`${abPri.gmiWins}W–${abPri.denseWins}L\` blind A/B = \`${abPri.gmiWinRatePct.toFixed(1)}%\`); stateless \`agent()\` \`${stateless.consensusPct1}%\` | **\`$${light.usdPerTurn.toFixed(6)}\`/turn** (\`light\`) · \`$${full.usdPerTurn.toFixed(6)}\`/turn (\`full\`) |`;
 }
 
 export function renderBenchmarksIndexTableRow(analysis) {
@@ -1257,9 +1261,8 @@ export function runCli(argv = process.argv.slice(2)) {
   let agentosDir = null;
   let liveDocsDir = null;
   let agentosShDir = null;
-  let receiptUrl =
-    'https://github.com/framerslab/agentos-bench/blob/master/results/2027-01/gmi-vs-agent-eval.json';
-  let receiptRelPath = 'results/2027-01/gmi-vs-agent-eval.json';
+  let receiptUrl = null;
+  let receiptRelPath = null;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -1296,13 +1299,23 @@ export function runCli(argv = process.argv.slice(2)) {
       const dec = path.join(benchDir, 'results/2026-12/gmi-vs-agent-eval.json');
       receiptPath = fs.existsSync(jan) ? jan : dec;
       if (receiptPath === dec) {
-        receiptRelPath = 'results/2026-12/gmi-vs-agent-eval.json';
-        receiptUrl =
-          'https://github.com/framerslab/agentos-bench/blob/master/results/2026-12/gmi-vs-agent-eval.json';
+        receiptRelPath = receiptRelPath ?? 'results/2026-12/gmi-vs-agent-eval.json';
       }
     } else if (agentosShDir) {
       receiptPath = path.join(agentosShDir, 'lib/data/generated/gmiVsAgentEvalReceipt.json');
     }
+  } else if (benchDir && !receiptRelPath) {
+    const rel = path.relative(path.resolve(benchDir), path.resolve(receiptPath)).replace(/\\/g, '/');
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      receiptRelPath = rel;
+    }
+  }
+
+  if (!receiptRelPath) {
+    receiptRelPath = 'results/2027-01/gmi-vs-agent-eval.json';
+  }
+  if (!receiptUrl) {
+    receiptUrl = `https://github.com/framerslab/agentos-bench/blob/master/${receiptRelPath}`;
   }
 
   if (!receiptPath || !fs.existsSync(receiptPath)) {

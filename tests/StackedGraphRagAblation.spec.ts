@@ -120,10 +120,11 @@ describe('Stacked GraphRAG vs Hybrid Recall 4-arm ablation runner', () => {
                 : 'Project Orion';
               return { text: ans, tokensIn: 80, tokensOut: 12 };
             }
-            // Judge call
+            // Judge call (positional buildJudgePrompt includes Question, Ground Truth Answer, Model Response)
+            expect(user).not.toContain('Question: undefined');
             const hit =
-              (user.includes('Postgres 17') && !user.includes('Not mentioned')) ||
-              (user.includes('Which project') && user.includes('Project Orion'));
+              (user.includes('Model Response: Postgres 17') && user.includes('Ground Truth Answer: Postgres 17')) ||
+              (user.includes('Model Response: Project Orion') && user.includes('Ground Truth Answer: Project Orion'));
             return { text: hit ? 'YES' : 'NO', tokensIn: 90, tokensOut: 4 };
           },
         },

@@ -289,12 +289,26 @@ export function createSharedCachingEmbedder({ rawEmbedBatchFn, embedModel, spend
         if (missing.length > 0) {
           const BATCH = 96;
           for (let offset = 0; offset < missing.length; offset += BATCH) {
-            spendLedger.assertWithinCap('embed-batch');
             const slice = missing.slice(offset, offset + BATCH);
-            const res = await rawEmbedBatchFn(slice.map((x) => x.text));
+            const estTokens = slice.reduce(
+              (acc, s) => acc + Math.max(1, Math.ceil(s.text.length / 3)),
+              0,
+            );
+            const release = spendLedger.reserve(
+              computeUsd(embedModel, estTokens, 0),
+              'embed-batch',
+            );
+            let res;
+            let tok = 0;
+            let usd = 0;
+            try {
+              res = await rawEmbedBatchFn(slice.map((x) => x.text));
+              tok = Number(res.tokensIn) || 0;
+              usd = computeUsd(embedModel, tok, 0);
+            } finally {
+              release();
+            }
             const vectors = res.embeddings;
-            const tok = Number(res.tokensIn) || 0;
-            const usd = computeUsd(embedModel, tok, 0);
             actualApiTokens += tok;
             actualApiUsd += usd;
             spendLedger.addRuntime(usd, 'embed-batch');
@@ -477,6 +491,10 @@ export async function runStackedGraphRagAblation(argv = [], overrides = {}) {
   if (!agentosRuntime) {
     const loader = createVendorLoader(REPO_ROOT, 'agentos');
     agentosRuntime = await loadAgentosVendorRuntime(loader, REPO_ROOT);
+    const memMod = await loader.importModule('@framers/agentos/memory').catch(() => ({}));
+    if (typeof memMod.extractEntities === 'function' && !agentosRuntime.extractEntities) {
+      agentosRuntime = { ...agentosRuntime, extractEntities: memMod.extractEntities };
+    }
     const pkgRaw = await fs.readFile(
       path.join(REPO_ROOT, 'vendors/agentos/node_modules/@framers/agentos/package.json'),
       'utf8',
@@ -648,14 +666,21 @@ export async function runStackedGraphRagAblation(argv = [], overrides = {}) {
           const { items, retrievalAnchorMs } = buildAgentosLocomoBatchItems(conv.sessions, {
             chunkConversationExchanges,
             knownSpeakers,
-            neighborWindow: 0,
+            neighborWindow: spec.useNeighborExpansion ? 1 : 0,
             temporalHeaders: true,
           });
 
+          const extractEntitiesFn = agentosRuntime.extractEntities;
           const scopedItems = items.map((it) => ({
             ...it,
-            scope: 'user',
-            scopeId: 'bench',
+            options: {
+              ...(it.options ?? {}),
+              scope: 'user',
+              scopeId: 'bench',
+              ...(spec.enableGraphActivation && typeof extractEntitiesFn === 'function'
+                ? { entities: extractEntitiesFn(it.input) }
+                : {}),
+            },
           }));
 
           const tIngest0 = performance.now();
@@ -717,30 +742,51 @@ export async function runStackedGraphRagAblation(argv = [], overrides = {}) {
             excerpts,
           });
 
-          spendLedger.assertWithinCap(`${armId}:${qaCase.id}:reader`);
+          const estReaderIn = Math.max(64, Math.ceil((systemPrompt.length + qaCase.question.length) / 3));
+          const releaseReader = spendLedger.reserve(
+            computeUsd(args.reader, estReaderIn, 400),
+            `${armId}:${qaCase.id}:reader`,
+          );
           const tRead0 = performance.now();
-          const readerRes = await chatCallFn({
-            model: args.reader,
-            system: systemPrompt,
-            user: qaCase.question,
-            maxTokens: 400,
-          });
+          let readerRes;
+          try {
+            readerRes = await chatCallFn({
+              model: args.reader,
+              system: systemPrompt,
+              user: qaCase.question,
+              maxTokens: 400,
+            });
+          } finally {
+            releaseReader();
+          }
           const readerLatencyMs = Number((performance.now() - tRead0).toFixed(2));
           const readerUsd = computeUsd(args.reader, readerRes.tokensIn, readerRes.tokensOut);
           spendLedger.addRuntime(readerUsd, `${armId}:${qaCase.id}:reader`);
 
-          const judgePrompt = buildJudgePrompt({
-            type: qaCase.rubricType,
-            question: qaCase.question,
-            expected: qaCase.expected,
-            actual: readerRes.text,
-            abstention: qaCase.abstention,
-          });
+          const judgePrompt = buildJudgePrompt(
+            qaCase.rubricType,
+            qaCase.question,
+            qaCase.expected,
+            readerRes.text,
+            qaCase.abstention,
+          );
 
-          const [strictRaw, lenientRaw] = await Promise.all([
-            chatCallFn({ model: args.strictJudge, user: judgePrompt, maxTokens: 120 }),
-            chatCallFn({ model: args.lenientJudge, user: judgePrompt, maxTokens: 120 }),
-          ]);
+          const estJudgeIn = Math.max(64, Math.ceil(judgePrompt.length / 3));
+          const releaseJudge = spendLedger.reserve(
+            computeUsd(args.strictJudge, estJudgeIn, 120) +
+              computeUsd(args.lenientJudge, estJudgeIn, 120),
+            `${armId}:${qaCase.id}:judge`,
+          );
+          let strictRaw;
+          let lenientRaw;
+          try {
+            [strictRaw, lenientRaw] = await Promise.all([
+              chatCallFn({ model: args.strictJudge, user: judgePrompt, maxTokens: 120 }),
+              chatCallFn({ model: args.lenientJudge, user: judgePrompt, maxTokens: 120 }),
+            ]);
+          } finally {
+            releaseJudge();
+          }
           const strictUsd = computeUsd(args.strictJudge, strictRaw.tokensIn, strictRaw.tokensOut);
           const lenientUsd = computeUsd(args.lenientJudge, lenientRaw.tokensIn, lenientRaw.tokensOut);
           spendLedger.addJudge(strictUsd + lenientUsd, `${armId}:${qaCase.id}:judge`);
@@ -764,14 +810,14 @@ export async function runStackedGraphRagAblation(argv = [], overrides = {}) {
             recallTimings: recalled.capture?.timings ?? null,
             strict: {
               judgeModel: args.strictJudge,
-              passed: Boolean(strictParsed.passed),
-              explanation: strictParsed.explanation ?? '',
+              passed: Boolean(strictParsed.correct),
+              explanation: String(strictRaw.text ?? '').trim(),
               usd: round6(strictUsd),
             },
             lenient: {
               judgeModel: args.lenientJudge,
-              passed: Boolean(lenientParsed.passed),
-              explanation: lenientParsed.explanation ?? '',
+              passed: Boolean(lenientParsed.correct),
+              explanation: String(lenientRaw.text ?? '').trim(),
               usd: round6(lenientUsd),
             },
           };

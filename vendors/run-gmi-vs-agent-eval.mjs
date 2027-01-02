@@ -129,11 +129,27 @@ export function createSpendLedger(maxUsd = DEFAULT_MAX_USD) {
   }
   let runtimeUsd = 0;
   let judgeUsd = 0;
+  let reservedUsd = 0;
   return {
+    reserve(estimatedUsd, label = 'reserve') {
+      const est = Math.max(0, Number(estimatedUsd) || 0);
+      const projected = runtimeUsd + judgeUsd + reservedUsd + est;
+      if (projected > maxUsd) {
+        throw new SpendCapExceededError(projected, maxUsd, label);
+      }
+      reservedUsd += est;
+      let released = false;
+      return () => {
+        if (!released) {
+          released = true;
+          reservedUsd = Math.max(0, reservedUsd - est);
+        }
+      };
+    },
     addRuntime(usd, label = 'arm-turn') {
       const delta = Math.max(0, Number(usd) || 0);
       runtimeUsd += delta;
-      const total = runtimeUsd + judgeUsd;
+      const total = runtimeUsd + judgeUsd + reservedUsd;
       if (total > maxUsd) {
         throw new SpendCapExceededError(total, maxUsd, label);
       }
@@ -141,13 +157,13 @@ export function createSpendLedger(maxUsd = DEFAULT_MAX_USD) {
     addJudge(usd, label = 'judge') {
       const delta = Math.max(0, Number(usd) || 0);
       judgeUsd += delta;
-      const total = runtimeUsd + judgeUsd;
+      const total = runtimeUsd + judgeUsd + reservedUsd;
       if (total > maxUsd) {
         throw new SpendCapExceededError(total, maxUsd, label);
       }
     },
     assertWithinCap(label = 'preflight') {
-      const total = runtimeUsd + judgeUsd;
+      const total = runtimeUsd + judgeUsd + reservedUsd;
       if (total > maxUsd) {
         throw new SpendCapExceededError(total, maxUsd, label);
       }
@@ -156,6 +172,7 @@ export function createSpendLedger(maxUsd = DEFAULT_MAX_USD) {
       return {
         runtimeUsd,
         judgeUsd,
+        reservedUsd,
         totalUsd: runtimeUsd + judgeUsd,
         maxUsd,
       };
@@ -213,6 +230,7 @@ export function parseGmiVsAgentArgs(argv) {
     return argv[i + 1];
   };
 
+  let includeConsolidation = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
@@ -248,9 +266,7 @@ export function parseGmiVsAgentArgs(argv) {
       args.arms = [...new Set(raw)];
       i += 1;
     } else if (arg === '--include-consolidation') {
-      if (!args.arms.includes('gmi_full_consolidation')) {
-        args.arms = [...args.arms, 'gmi_full_consolidation'];
-      }
+      includeConsolidation = true;
     } else if (arg === '--scenarios') {
       const ids = nextVal(i, arg)
         .split(',')
@@ -327,6 +343,10 @@ export function parseGmiVsAgentArgs(argv) {
     } else {
       throw new Error(`Unknown CLI argument: ${arg}`);
     }
+  }
+
+  if (includeConsolidation && !args.arms.includes('gmi_full_consolidation')) {
+    args.arms = [...args.arms, 'gmi_full_consolidation'];
   }
 
   return args;
@@ -744,7 +764,7 @@ export function sanitizeReplyForBlindJudge(rawReply) {
   text = text.replace(/<memory_recall>[\s\S]*?<\/memory_recall>/gi, '');
   text = text.replace(/<memory>[\s\S]*?<\/memory>/gi, '');
   text = text.replace(/\[Application note[^\]]*\][\s\S]*?(?=\n\n|$)/gi, '');
-  for (const armId of ARM_IDS) {
+  for (const armId of ALL_SUPPORTED_ARM_IDS) {
     const escaped = armId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     text = text.replace(new RegExp(escaped, 'gi'), '[REDACTED_ARM]');
   }
@@ -753,7 +773,7 @@ export function sanitizeReplyForBlindJudge(rawReply) {
 
 export function assertZeroArmLeakage(promptText, contextLabel = 'judge prompt') {
   const lower = String(promptText ?? '').toLowerCase();
-  for (const armId of ARM_IDS) {
+  for (const armId of ALL_SUPPORTED_ARM_IDS) {
     if (lower.includes(armId.toLowerCase())) {
       throw new Error(`Blind judge hygiene violation in ${contextLabel}: leaked arm ID '${armId}'`);
     }
