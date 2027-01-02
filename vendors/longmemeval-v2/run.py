@@ -40,7 +40,9 @@ ATTEMPTS = 5
 # at most between two calls, these are a quarter of an hour. Calls that fail slowly get little more.
 AWAY_ATTEMPTS = 20
 AWAY_SECONDS = 1200
-TIMEOUT_SECONDS = 600
+# The longest answer at six tokens a second. A shorter limit cuts a slow answer off and draws it again.
+READER_SECONDS = 3600
+JUDGE_SECONDS = 600
 UNITS = 1_000_000_000
 
 
@@ -135,7 +137,7 @@ class Retries:
     def wait(self, error):
         """Seconds to wait, or the error again after the last attempt, without what led to it."""
         self.since = self.since or monotonic()
-        # A call that timed out has taken ten minutes already.
+        # A call that timed out has had its whole limit already.
         away = isinstance(error, (APIConnectionError, APIStatusError)) and not isinstance(error, APITimeoutError)
         self.counts[away] += 1
         attempt = self.counts[away]
@@ -281,7 +283,7 @@ def brief_check(args, ids, params, haystacks):
     meter_judge(budget)
     judge = {"evaluator_model": JUDGE, "evaluator_base_url": None, "evaluator_api_key": os.environ.get("OPENAI_API_KEY"),
              "evaluator_reasoning_effort": "medium", "evaluator_max_completion_tokens": JUDGE_OUTPUT,
-             "evaluator_timeout_seconds": TIMEOUT_SECONDS}
+             "evaluator_timeout_seconds": JUDGE_SECONDS}
     for result in results:
         row = result.pop("row")
         result.update(id=row["id"], type=row["question_type"], question=row["question"], answer=row["answer"], right=False)
@@ -323,7 +325,7 @@ def meter_judge(budget):
         create = client.chat.completions.create
 
         def metered_create(**request):
-            request["timeout"] = TIMEOUT_SECONDS
+            request["timeout"] = JUDGE_SECONDS
             upper = budget.bound(request)
             retries = Retries()
             while True:
@@ -363,8 +365,8 @@ def answer(args, ids, params, haystacks):
 
     def timed_harness():
         # Keep run_args.json consistent with the timeout enforced at the judge client.
-        sys.argv.extend(["--evaluator-timeout-seconds", str(TIMEOUT_SECONDS),
-                         "--timeout-seconds", str(TIMEOUT_SECONDS)])
+        sys.argv.extend(["--evaluator-timeout-seconds", str(JUDGE_SECONDS),
+                         "--timeout-seconds", str(READER_SECONDS)])
         return harness_main()
 
     harness.main = timed_harness
@@ -414,6 +416,9 @@ def answer(args, ids, params, haystacks):
                 await asyncio.sleep(retries.wait(error))
         choices = getattr(response, "choices", None)
         message = getattr(choices[0], "message", None) if choices else None
+        # An answer that ends while still thinking is read from `reasoning`. Some hosts name it `reasoning_content`.
+        if getattr(message, "reasoning_content", None) and not getattr(message, "reasoning", None):
+            message.reasoning = message.reasoning_content
         text = harness.extract_text_from_response_message(message) if message else ""
         require(text != "", "Model returned empty text")
         usage = harness.extract_usage_dict(response)
