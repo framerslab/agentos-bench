@@ -24,7 +24,7 @@ const reading = `How to read the records
 `;
 
 const verdict = `3. Final line, one of these two:
-   - "Supported answer: <answer>" when the cited records establish the answer, in words or when they are put together as above. Give it in the form the question asks for: True or False for a claim, exact labels, a number, or the letter of one offered choice before its words. When a record contradicts what the question takes for granted, that is the answer: say what the site does not have and what it has instead, and do not answer as if it held. Write about the site and not about the records.
+   - "Supported answer: <answer>" when the cited records establish the answer, in words or when they are put together as above. Give it in the form the question asks for: True or False for a claim, exact labels, a number, or the letter of one offered choice before its words. When a record contradicts what the question takes for granted, that is the answer: say what the site does not have and what it has instead, and do not answer as if it held. Write about the site and not about the records. When the records point to one answer better than to any other and a gap remains, name the gap in the facts and add "(indirect evidence)" after the answer.
    - "Unresolved: <what the records show and what evidence is missing>" when no record shows the page or the step that the question is about, or when the records fit two answers equally well. Never fill such a gap from general knowledge.`;
 
 const instructions = ({ rounds, words = 220 }) => {

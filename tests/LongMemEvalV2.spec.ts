@@ -924,7 +924,7 @@ serverTest('lets the writer of a brief open pages and search, then puts what it 
     // It is a request of its own: the records asked for first, and nothing of the search.
     expect(requests[2].messages.map(({ role }: { role: string }) => role)).toEqual(['system', 'user']);
     expect(requests[2].messages[1].content[0].text).toMatch(/^Records, the ones looked up for the question first\n\n\[P2\] page record \(complete outline\)\n/);
-    expect(JSON.stringify(requests[2].messages)).not.toMatch(/the word ready|open_pages|indirect evidence/i);
+    expect(JSON.stringify(requests[2].messages)).not.toMatch(/the word ready|open_pages/i);
     expect(requests[0].messages[1].content[0].text).toMatch(/P1 \| Observatory .*\nP2 \| Harbour/);
     const answers = requests[1].messages.slice(3);
     expect(answers.map((message: { tool_call_id: string }) => message.tool_call_id)).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
