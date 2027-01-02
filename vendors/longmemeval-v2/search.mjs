@@ -82,19 +82,17 @@ function isPageRecordDoc(doc) {
   );
 }
 
-function applyPageRecordCompleteness(doc, rawComplete) {
-  const baseComplete =
-    rawComplete !== undefined
-      ? Boolean(rawComplete)
-      : doc.complete !== undefined
-        ? Boolean(doc.complete)
-        : doc.kind === PAGE_RECORD_CONTROLS_COMPLETE_KIND;
+// A long table alone leaves `controlsComplete` true and `complete` false in the record AgentOS returns.
+function applyPageRecordCompleteness(doc, { complete, controlsComplete } = doc) {
   const text = doc.text ?? '';
-  if (!baseComplete || NON_TABLE_ROW_OMISSION_RE.test(text)) {
+  const rowsOmitted = TABLE_ROW_OMISSION_RE.test(text);
+  const allControls =
+    controlsComplete ?? complete ?? doc.kind === PAGE_RECORD_CONTROLS_COMPLETE_KIND;
+  if (!allControls || NON_TABLE_ROW_OMISSION_RE.test(text) || (complete === false && !rowsOmitted)) {
     doc.kind = 'page record';
     doc.complete = false;
     doc.controlsComplete = false;
-  } else if (TABLE_ROW_OMISSION_RE.test(text)) {
+  } else if (rowsOmitted) {
     doc.kind = PAGE_RECORD_CONTROLS_COMPLETE_KIND;
     doc.complete = undefined;
     doc.controlsComplete = true;
@@ -424,9 +422,11 @@ export async function query(view, config, question, image, budget) {
       });
       const shortened = withinTokens(rendered.text, left);
       const combined = shortened + beside;
-      const rawComplete =
-        rendered.complete && shortened === rendered.text && beside === fullBeside;
-      return applyPageRecordCompleteness({ ...doc, text: combined }, rawComplete);
+      const whole = shortened === rendered.text && beside === fullBeside;
+      return applyPageRecordCompleteness(
+        { ...doc, text: combined },
+        whole ? rendered : { complete: false, controlsComplete: false },
+      );
     });
     docs = [...fitted, ...new Set([...others, ...first, ...seen].filter(doc => !cited.includes(doc)))];
   } else {
@@ -437,7 +437,7 @@ export async function query(view, config, question, image, budget) {
       if (!doc.page || pages++) return doc;
       const rendered = view.atlas.recordWithMeta(doc.page, { said: loaded.said });
       const combined = rendered.text + view.beside(doc.page, loaded);
-      return applyPageRecordCompleteness({ ...doc, text: combined }, rendered.complete);
+      return applyPageRecordCompleteness({ ...doc, text: combined }, rendered);
     });
     spent('rerank', since);
   }

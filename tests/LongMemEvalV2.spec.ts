@@ -542,9 +542,9 @@ serverTest('compares sibling pages and the states of one page, and keeps the hea
     add('a', 'member/ada', 'Ada', [...shared, mate, ...post('Rowing'), 'button "Retire member"']);
     add('b', 'member/bo', 'Bo', [...shared.map(line => line === 'button "Report"' ? line + ' (disabled)' : line), skipper, ...post('Chess')]);
     add('c', 'member/cy', 'Cy', [...shared, mate, ...post('Golf')], ['button "Retire member"']);
-    // One address, an empty form and a saved one.
-    add('d', 'invoice', 'Invoice', ['textbox "Payee" (empty, required)', 'textbox "Amount" (empty)', 'combobox "Currency" (= EUR, read only)', 'button "Submit"', 'button "Reset"']);
+    // One address, a saved form and an empty one. They tie, so the newest recording gives the outline.
     add('e', 'invoice', 'Invoice', ['textbox "Payee" (= Ada, read only)', 'button "Void"', 'button "Print"', 'button "Duplicate"', 'tab "History"']);
+    add('d', 'invoice', 'Invoice', ['textbox "Payee" (empty, required)', 'textbox "Amount" (empty)', 'combobox "Currency" (= EUR, read only)', 'button "Submit"', 'button "Reset"']);
     // One address, two things for sale.
     const sale = ['button "Order"', 'button "Keep"', 'combobox "Quantity"', 'heading "Price"'];
     add('f', 'item', 'Oars', [...sale, 'checkbox "Varnish" (not checked)', 'radio "1000 mm"']);
@@ -726,8 +726,9 @@ serverTest('keeps the matched lines of a cited record that is too long', () => {
       step: 0, url: 'https://example.test/status', accessibility_tree: `RootWebArea 'Status'\n  heading 'Status'\n` +
         offices.split(' ').map(office => `  button '${office} office gets ${'a copy of the receipt and '.repeat(4)}a stamp'\n`).join('') + `  StaticText '${text}'` }] });
     const rows = [
-      notice('noon', 'Payment pending since breakfast', 'Amber Basalt Cedar Delta Ember Fjord Glade Harbor'),
       notice('dusk', 'Payment failed because of frost', 'Inlet Jetty Kelp Lagoon Marsh North Ocean Pier'),
+      // The two tie, so the newest recording gives the outline.
+      notice('noon', 'Payment pending since breakfast', 'Amber Basalt Cedar Delta Ember Fjord Glade Harbor'),
     ];
     const input = join(dir, 'sessions.jsonl');
     const stub = join(dir, 'model.mjs');
@@ -984,7 +985,8 @@ serverTest('lets three readers conclude alone, and weighs their briefs only when
     expect(replies[3]).toContain('Supported answer: A, C');
     expect(replies[4]).toContain('Supported answer: Attachments are not supported');
     // The same records, each time in another order.
-    const records = (text: string) => text.match(/^\[[^\]]+\] (?=page|site|kind|steps|change|layout|notes)/gm)!;
+    const records = (text: string) => text.match(/^\[[^\]]+\] (?:\[Session #\d+ of \d+\] )?(?=page|site|kind|steps|change|layout|notes)/gm)!;
+    expect(records(sent[0]).some(record => record.includes('[Session #'))).toBe(true);
     expect(new Set(sent.slice(0, 3)).size).toBe(3);
     for (const text of sent.slice(1, 3)) expect(records(text).sort()).toEqual(records(sent[0]).sort());
     // The last reply sees the briefs, the open one too, and the records they cite.

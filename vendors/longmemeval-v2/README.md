@@ -2,7 +2,7 @@
 
 The [official harness](https://github.com/xiaowu0162/LongMemEval-V2/tree/2cc8c540bdb87fe6761629b585e727e1c4704520) inserts a per-question trajectory history, times `memory.query()` and passes the returned context items to a fixed reader (`Qwen/Qwen3.5-9B`). Each question sees only its inserted sessions. Insert rebuilds the view from compressed session artifacts; saving and loading a harness memory directory are unsupported.
 
-Retrieval, cross-session page merging, control-premise verification, grounded support analysis instructions, quote provenance verification, and BPE token-budgeted context packing come from `@framers/agentos/memory/page-atlas` (alongside `@framers/agentos/cognition/rag` `BM25Index`, `LocalCrossEncoderReranker`, and `@framers/agentos/memory` `reciprocalRankFusion`), installed into `vendors/agentos`.
+Retrieval, cross-session page merging, control-premise verification, grounded support analysis instructions, quote provenance verification, and BPE token-budgeted context packing come from `@framers/agentos/memory/page-atlas` (alongside `@framers/agentos/cognition/rag` `BM25Index`, `LocalCrossEncoderReranker`, and `@framers/agentos/memory` `reciprocalRankFusion`), installed into `vendors/agentos`. The workflow builds the commit in `AGENTOS_COMMIT`, which is the one of release [0.28.4](https://github.com/framerslab/agentos/releases/tag/v0.28.4).
 
 ## Run in Actions
 
