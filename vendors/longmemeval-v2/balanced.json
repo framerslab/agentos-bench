@@ -1,1 +1,1 @@
-{"setting": "balanced", "maxTokens": 9000, "candidates": 80, "brief": {"model": "gpt-6-luna", "effort": "low", "rounds": 0, "tokens": 80000, "limit": 6000}}
+{"setting": "balanced", "maxTokens": 9000, "candidates": 80, "brief": {"model": "gpt-6-luna", "effort": "low", "rounds": 0, "tokens": 80000, "limit": 6000, "again": true}}

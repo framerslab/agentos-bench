@@ -394,6 +394,13 @@ export async function query(view, config, question, image, budget) {
         search: queries => retrieve(view, loaded, queries, 8 * queries.length, budget),
         pages: ids => ids.flatMap(id => view.record(id, loaded) ?? []),
         record: id => view.record(id, loaded),
+        // The pages among these records that were shortened, with room for all of their lines.
+        whole: ids => ids.flatMap(id => {
+          const doc = view.record(id, loaded);
+          if (!doc?.page || doc.complete === true) return [];
+          const rendered = view.atlas.recordWithMeta(doc.page, { limit: 12000, room: 5000, said: loaded.said });
+          return [applyPageRecordCompleteness({ ...doc, text: rendered.text + view.beside(doc.page, loaded) }, rendered)];
+        }).slice(0, 4),
         session: (id, from, to) => view.span(id, from, to, loaded),
       },
       budget,

@@ -148,6 +148,7 @@ export const tally = {
   unweighed: 0,
   without: 0,
   unverifiedQuotes: 0,
+  again: 0,
 };
 
 function correspond({ model, limit, tier }, budget, trace) {
@@ -296,7 +297,22 @@ async function read(settings, question, shown, look, send, trace, order) {
     text = textOf(await send(messages, effort));
   }
   text = auditQuotes(text, seen, trace, look);
-  return { text, cited: citedIn(text, seen, look), seen, messages };
+  const cited = citedIn(text, seen, look);
+  if (!settings.again || rounds || !text || !isUnresolvedAnalysis(text)) return { text, cited, seen, messages };
+  // An open analysis says what is missing. The pages it cites are read in full and the records are searched for the rest.
+  // Then the same request is made with those records first. It does not ask for a decision, and the answer may stay open.
+  const missing = text.match(/unresolved[\s*_]*:([^]*)$/i)?.[1]?.trim().slice(0, 400);
+  const fuller = look.whole(cited.map(({ id }) => id));
+  const found = await look.search([missing || question]);
+  const better = new Map();
+  for (const doc of [...fuller, ...found, ...look.first]) if (!better.has(doc.id)) better.set(doc.id, doc);
+  trace.push({ name: 'again', missing, pages: fuller.map(({ id }) => id) });
+  tally.again++;
+  const known = new Map();
+  messages = ask('Records found for the question as it stands\n\n' + write(better.values(), known, tokens, { above: new Set(), order }), reminder);
+  const second = auditQuotes(textOf(await send(messages, effort)), known, trace, look);
+  if (!second) return { text, cited, seen, messages };
+  return { text: second, cited: citedIn(second, known, look), seen: known, messages };
 }
 
 const orders = [
