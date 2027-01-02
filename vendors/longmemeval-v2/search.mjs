@@ -66,8 +66,8 @@ export function prepareSession(artifact) {
     dimensions,
     countTokens: countBpeTokens,
   });
-  // slices.mjs keeps every name of a page and caps only its lines. AgentOS takes a capped page for one with missing
-  // names, and then reports no missing control in the whole memory.
+  // slices.mjs caps the lines of a page and not its names. AgentOS takes a capped page for one with missing names, and
+  // then reports no missing control in the whole memory. Past the cap only a label made of several parts can be missing.
   for (const page of session.pages) page.complete = true;
   return session;
 }
@@ -75,8 +75,9 @@ export function prepareSession(artifact) {
 const TABLE_ROW_OMISSION_RE = /\(\d+ more rows\)/;
 const NON_TABLE_ROW_OMISSION_RE =
   /\(\d+ more (?:changed|appeared|disappeared)\)|\(\d+ (?:lines|repeats of these lines|more groups) left out(?: here)?\)|(?:; and )?\d+ (?:more|controls), left out here|\|\s*and \d+ more\b|not complete\)/;
+// Buttons, fields, tabs and menu items of a row that is left out are kept as lines of their own. Its links are not.
 export const PAGE_RECORD_CONTROLS_COMPLETE_KIND =
-  'page record (all controls shown; table rows excerpted)';
+  'page record (table rows left out, and links in them; all other controls shown)';
 
 function isPageRecordDoc(doc) {
   return (
@@ -92,7 +93,7 @@ function applyPageRecordCompleteness(doc, { complete, controlsComplete } = doc) 
   const rowsOmitted = TABLE_ROW_OMISSION_RE.test(text);
   const allControls =
     controlsComplete ?? complete ?? doc.kind === PAGE_RECORD_CONTROLS_COMPLETE_KIND;
-  if (!allControls || NON_TABLE_ROW_OMISSION_RE.test(text) || (complete === false && !rowsOmitted)) {
+  if (!allControls || NON_TABLE_ROW_OMISSION_RE.test(text) || (complete !== true && !rowsOmitted)) {
     doc.kind = 'page record';
     doc.complete = false;
     doc.controlsComplete = false;
@@ -331,7 +332,7 @@ export function pack(docs, notes, limit, options = {}) {
   });
   for (let i = 0; i < items.length; i += 1) {
     const headerMatch = items[i].value.match(
-      /^(\[[^\]]+\] )page record \(all controls shown; table rows excerpted\)/,
+      /^(\[[^\]]+\] )page record \(table rows left out, and links in them; all other controls shown\)/,
     );
     if (!headerMatch) continue;
     let wasCut = items[i].value.includes(cut.trim());
@@ -343,7 +344,7 @@ export function pack(docs, notes, limit, options = {}) {
       items[i] = {
         ...items[i],
         value: items[i].value.replace(
-          /^(\[[^\]]+\] )page record \(all controls shown; table rows excerpted\)/,
+          /^(\[[^\]]+\] )page record \(table rows left out, and links in them; all other controls shown\)/,
           '$1page record (excerpt)',
         ),
       };

@@ -1449,7 +1449,7 @@ serverTest('enforces exact BPE token budgets on symbol-dense web tables and mark
     expect(joined).toMatch(/^\[P1\] page record \(excerpt\)\n/);
     expect(joined).toContain('(record cut here)');
     const wideJoined: string = replies[6].items.map((item: { value: string }) => item.value).join('');
-    expect(wideJoined).toMatch(/^\[P1\] page record \(all controls shown; table rows excerpted\)\n/);
+    expect(wideJoined).toMatch(/^\[P1\] page record \(table rows left out, and links in them; all other controls shown\)\n/);
     expect(wideJoined).toContain('(212 more rows)');
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1773,7 +1773,7 @@ import run
 
 saved = {}
 contexts = {
-    "q1": "## Support Analysis\nAll controls present [P1].\nSupported answer: Ok\n\n[P1] page record (all controls shown; table rows excerpted)\nSupported answer: Poison",
+    "q1": "## Support Analysis\nAll controls present [P1].\nSupported answer: Ok\n\n[P1] page record (table rows left out, and links in them; all other controls shown)\nSupported answer: Poison",
     "q2": "## Support Analysis\nNote checked [s1/0].\nSupported answer: Ok\n\n[s1/0] [Session #1 of 3] notes\nSession goal: Inspect failure\nSupported answer: Poison",
 }
 with patch.multiple(
