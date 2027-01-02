@@ -193,6 +193,7 @@ export function parseGmiVsAgentArgs(argv) {
     output: DEFAULT_OUTPUT_PATH,
     runsDir: path.join(REPO_ROOT, 'results', 'runs', 'gmi-vs-agent-checkpoints'),
     runId: null,
+    agentosGitSha: null,
     help: false,
   };
 
@@ -300,6 +301,13 @@ export function parseGmiVsAgentArgs(argv) {
       i += 1;
     } else if (arg === '--run-id') {
       args.runId = nextVal(i, arg).trim();
+      i += 1;
+    } else if (arg === '--agentos-git-sha') {
+      const sha = nextVal(i, arg).trim();
+      if (!/^[0-9a-f]{40}$/.test(sha)) {
+        throw new Error(`--agentos-git-sha must be a lowercase 40-char hex SHA, got '${sha}'`);
+      }
+      args.agentosGitSha = sha;
       i += 1;
     } else {
       throw new Error(`Unknown CLI argument: ${arg}`);
@@ -977,6 +985,47 @@ export function extractReplyText(sendResult) {
 }
 
 /**
+ * Detect whether an installed `@framers/agentos` package directory supports
+ * multi-process `workerPoolSize` on `LocalCrossEncoderReranker` by inspecting
+ * its compiled reranker modules directly (works for git-SHA source builds whose
+ * `package.json` carries a pre-release `0.13.x` placeholder version).
+ */
+export function detectVendorWorkerPoolCapability(vendorPkgDir) {
+  const candidates = [
+    path.join(
+      vendorPkgDir,
+      'dist',
+      'cognition',
+      'rag',
+      'reranking',
+      'providers',
+      'LocalCrossEncoderReranker.js',
+    ),
+    path.join(
+      vendorPkgDir,
+      'dist',
+      'cognition',
+      'rag',
+      'reranking',
+      'providers',
+      'localRerankWorkerClient.js',
+    ),
+  ];
+  for (const filePath of candidates) {
+    if (existsSync(filePath)) {
+      try {
+        if (readFileSync(filePath, 'utf8').includes('workerPoolSize')) {
+          return true;
+        }
+      } catch {
+        // Fall through to remaining candidates or version check.
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Load `@framers/agentos` (`agent`, `gmi`, version, and capability flags) from
  * `vendors/agentos/` via `createVendorLoader`.
  */
@@ -1035,7 +1084,9 @@ export async function loadGmiVsAgentRuntime({ repoRoot = REPO_ROOT, runtimeOverr
     typeof memMod.expandExchangeNeighbors === 'function' ||
     typeof memMod.expandNeighborTraces === 'function' ||
     isSemverAtLeast(installedVersion, MIN_NEIGHBOR_AGENTOS_VERSION);
-  const supportsWorkerPool = isSemverAtLeast(installedVersion, MIN_NEIGHBOR_AGENTOS_VERSION);
+  const supportsWorkerPool =
+    detectVendorWorkerPoolCapability(path.dirname(vendorPkgPath)) ||
+    isSemverAtLeast(installedVersion, MIN_NEIGHBOR_AGENTOS_VERSION);
   const defaultLocalRerankSetting =
     memMod.DEFAULT_LOCAL_RERANK_SETTING ?? PINNED_LOCAL_RERANK_PRESET;
 
@@ -1665,6 +1716,7 @@ export async function runGmiVsAgentEvaluation(rawArgv = process.argv.slice(2), o
         model: args.model,
         embedder: args.embedder,
         agentosVersion: runtime.version,
+        ...(args.agentosGitSha ? { agentosGitSha: args.agentosGitSha } : {}),
         scenarios: armScenarioRuns,
       });
     }
@@ -1921,7 +1973,9 @@ export async function runGmiVsAgentEvaluation(rawArgv = process.argv.slice(2), o
       completedAt,
       runtimeEnvironment: {
         agentosVersion: runtime.version,
-        runtimeSource: runtime.source,
+        ...(args.agentosGitSha ? { agentosGitSha: args.agentosGitSha } : {}),
+        runtimeSource:
+          args.agentosGitSha && runtime.source === 'vendor' ? 'vendor-git-sha' : runtime.source,
         supportsNeighborExpansion: runtime.supportsNeighborExpansion,
         supportsWorkerPool: runtime.supportsWorkerPool,
         nodeVersion: process.version,
@@ -1997,6 +2051,7 @@ function printHelp() {
       '  --rerank <local|none>     Local MiniLM-L6 cross-encoder or none on GMI arms (default: local)',
       '  --neighbor-window <mode>  "auto", "0", or "1" (default: auto)',
       `  --max-usd <float>         Hard total USD spend cap (default: ${DEFAULT_MAX_USD})`,
+      '  --agentos-git-sha <sha>   Optional 40-char git SHA recorded in checkpoints and receipt',
       `  --output <path>           JSON receipt path (default: ${DEFAULT_OUTPUT_PATH})`,
       '',
     ].join('\n'),
