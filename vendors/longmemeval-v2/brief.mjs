@@ -12,14 +12,31 @@ const {
   formatAtlasRecord,
 } = pageAtlas;
 
-const instructions = ({ rounds, words = 220 }) =>
-  buildSupportAnalysisInstructions({
-    rounds: Boolean(rounds),
-    maxWords: words,
-  });
+// How an answer follows from records that do not state it in words. AgentOS asks for cited ids, exact quotes and an
+// open status where evidence is absent; these rules say what counts as evidence.
+const reading = `How to read the records
+- Records seldom state an answer in words. Compare two moments, rule out options, connect a setting with what it affects, and tell from the controls on a page who is looking at it. What the cited records show when they are put together in this way is established.
+- People name a control by what it does, by its icon, or by the hint it shows. Match it by what it does before you say that it is missing.
+- A list, menu, form, or finished procedure that was recorded and lacks a thing shows that the thing is not there. In an "(excerpt)" this holds for the parts that are shown. A page or step that no record shows proves nothing either way.
+- Another name, message, or example value in the same procedure is not a contradiction. What the person reports seeing is a fact to explain, not to deny.
+- When something does not work, set the steps of a session where it worked beside those of one where it did not. The step that is missing there is the likely cause.
+
+`;
+
+const verdict = `3. Final line, one of these two:
+   - "Supported answer: <answer>" when the cited records establish the answer, in words or when they are put together as above. Give it in the form the question asks for: True or False for a claim, exact labels, a number, or the letter of one offered choice before its words. When a record contradicts what the question takes for granted, that is the answer: say what the site does not have and what it has instead, and do not answer as if it held. Write about the site and not about the records.
+   - "Unresolved: <what the records show and what evidence is missing>" when no record shows the page or the step that the question is about, or when the records fit two answers equally well. Never fill such a gap from general knowledge.`;
+
+const instructions = ({ rounds, words = 220 }) => {
+  const text = buildSupportAnalysisInstructions({ rounds: Boolean(rounds), maxWords: words });
+  const rules = text.indexOf('Verification rules\n');
+  const last = text.indexOf('3. Final line:');
+  requireValue(rules > 0 && last > rules, 'The instructions of AgentOS are not the ones these rules were written for');
+  return text.slice(0, rules) + reading + text.slice(rules, last) + verdict;
+};
 
 const reminder =
-  'Do not reply only in the target answer format of the question. Write ## Support Analysis: list the observed facts with [record_id] citations and exact verbatim double-quoted labels or values, state any concrete premise contradiction on complete recorded pages, and end with "Supported answer: <answer>" when established by the records or "Unresolved: <what is shown and what is missing>" when evidence is missing.';
+  'Do not reply only in the target answer format of the question. Write ## Support Analysis: list the observed facts with [record_id] citations and exact verbatim double-quoted labels or values, state any contradiction of what the question takes for granted, and end with "Supported answer: <answer>" when the records establish it, in words or put together, or with "Unresolved: <what is shown and what is missing>" when the evidence is absent.';
 
 const compare =
   'Several independent analyses of the records appear above. Group those reaching the same substantive verdict, check every claim against the cited records above, and discard any claim that a record contradicts or fails to establish. Do not reply only in the target answer format of the question. Write the final ## Support Analysis with [record_id] citations and exact verbatim double-quoted labels, ending with "Supported answer: <answer>" only when established by the records or "Unresolved: <what is shown and what is missing>" otherwise.';
