@@ -310,9 +310,148 @@ export function parseGmiVsAgentArgs(argv) {
 }
 
 /**
+ * Inspect an outgoing OpenAI HTTP request body, extracting the requested model
+ * and injecting `stream_options: { include_usage: true }` when `stream === true`
+ * on `/chat/completions` without `stream_options`.
+ */
+export function prepareTappedOpenAiRequestBody(rawBody, { isChatCompletions = false } = {}) {
+  let bodyStr = null;
+  if (typeof rawBody === 'string') {
+    bodyStr = rawBody;
+  } else if (ArrayBuffer.isView(rawBody)) {
+    bodyStr = Buffer.from(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength).toString('utf8');
+  }
+  if (!bodyStr) {
+    return { requestedModel: '', rewrittenBody: null };
+  }
+  try {
+    const parsedReq = JSON.parse(bodyStr);
+    const requestedModel = typeof parsedReq?.model === 'string' ? parsedReq.model : '';
+    if (
+      isChatCompletions &&
+      parsedReq &&
+      typeof parsedReq === 'object' &&
+      !Array.isArray(parsedReq) &&
+      parsedReq.stream === true &&
+      (parsedReq.stream_options == null ||
+        (typeof parsedReq.stream_options === 'object' &&
+          !Array.isArray(parsedReq.stream_options) &&
+          parsedReq.stream_options.include_usage !== true))
+    ) {
+      return {
+        requestedModel,
+        rewrittenBody: JSON.stringify({
+          ...parsedReq,
+          stream_options: {
+            ...(typeof parsedReq.stream_options === 'object' &&
+            parsedReq.stream_options !== null &&
+            !Array.isArray(parsedReq.stream_options)
+              ? parsedReq.stream_options
+              : {}),
+            include_usage: true,
+          },
+        }),
+      };
+    }
+    return { requestedModel, rewrittenBody: null };
+  } catch {
+    return { requestedModel: '', rewrittenBody: null };
+  }
+}
+
+/**
+ * Parse OpenAI token usage from either a standard JSON response body or a streamed
+ * `text/event-stream` SSE payload (`data: {...}` chunks).
+ */
+export function extractUsageFromHttpPayload({
+  rawText,
+  contentType = '',
+  isEmbed = false,
+  requestedModel = '',
+}) {
+  const trimmed = String(rawText ?? '').trim();
+  if (!trimmed) return null;
+
+  const extractCounts = (obj) => {
+    const usage = obj?.usage ?? obj?.response?.usage;
+    if (!usage || typeof usage !== 'object') return null;
+    const pt = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0) || 0;
+    const ct = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;
+    const emb = pt || Number(usage.total_tokens ?? 0) || 0;
+    const tokensIn = isEmbed ? emb : pt;
+    const tokensOut = isEmbed ? 0 : ct;
+    if (tokensIn <= 0 && tokensOut <= 0) return null;
+    return { tokensIn, tokensOut };
+  };
+
+  const isSseHeader = String(contentType ?? '').toLowerCase().includes('text/event-stream');
+  const looksLikeSse = isSseHeader || /^(?:data:|event:|id:|retry:|:)/m.test(trimmed);
+
+  if (!looksLikeSse) {
+    try {
+      const payload = JSON.parse(trimmed);
+      const counts = extractCounts(payload);
+      if (!counts) return null;
+      return {
+        model: payload?.model || payload?.response?.model || requestedModel,
+        tokensIn: counts.tokensIn,
+        tokensOut: counts.tokensOut,
+      };
+    } catch {
+      // Fall through to SSE line scan in case an SSE response lacked text/event-stream header.
+    }
+  }
+
+  let observedModel = '';
+  let latestCounts = null;
+  const consumeJsonChunk = (jsonStr) => {
+    const candidate = jsonStr.trim();
+    if (!candidate || candidate === '[DONE]') return false;
+    try {
+      const chunk = JSON.parse(candidate);
+      if (typeof chunk?.model === 'string' && chunk.model) {
+        observedModel = chunk.model;
+      } else if (typeof chunk?.response?.model === 'string' && chunk.response.model) {
+        observedModel = chunk.response.model;
+      }
+      const counts = extractCounts(chunk);
+      if (counts) {
+        latestCounts = counts;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const blocks = String(rawText).split(/\r?\n\r?\n+/);
+  for (const block of blocks) {
+    const dataLines = block
+      .split(/\r?\n/)
+      .filter((line) => /^\s*data:/i.test(line))
+      .map((line) => line.replace(/^\s*data:\s?/i, ''));
+    if (dataLines.length === 0) continue;
+    if (dataLines.length === 1) {
+      consumeJsonChunk(dataLines[0]);
+    } else if (!consumeJsonChunk(dataLines.join('\n'))) {
+      for (const singleLine of dataLines) {
+        consumeJsonChunk(singleLine);
+      }
+    }
+  }
+
+  if (!latestCounts) return null;
+  return {
+    model: observedModel || requestedModel,
+    tokensIn: latestCounts.tokensIn,
+    tokensOut: latestCounts.tokensOut,
+  };
+}
+
+/**
  * Concurrency-safe `AsyncLocalStorage` OpenAI usage tap capturing all SDK and
- * `fetch` OpenAI calls (turn completions, embeddings, sentiment/metaprompt calls,
- * and PremiseContradictionGuardrail claim-verifier/draft-evaluator calls).
+ * `fetch` OpenAI calls (turn completions, streamed SSE completions, embeddings,
+ * sentiment/metaprompt calls, and PremiseContradictionGuardrail claim-verifier/draft-evaluator calls).
  */
 export function createGmiEvalUsageTap(spendLedger, defaultEmbedderModel = DEFAULT_EMBEDDER_MODEL) {
   const als = new AsyncLocalStorage();
@@ -324,6 +463,8 @@ export function createGmiEvalUsageTap(spendLedger, defaultEmbedderModel = DEFAUL
     embeddingTokensIn: 0,
     usd: 0,
     calls: 0,
+    chatCalls: 0,
+    embeddingCalls: 0,
   });
 
   function recordUsage(store, { isEmbed, model, tokensIn, tokensOut, label }) {
@@ -335,9 +476,11 @@ export function createGmiEvalUsageTap(spendLedger, defaultEmbedderModel = DEFAUL
     const usd = computeUsd(effectiveModel, inTok, outTok);
     if (isEmbed) {
       store.bucket.embeddingTokensIn += inTok;
+      store.bucket.embeddingCalls += 1;
     } else {
       store.bucket.chatTokensIn += inTok;
       store.bucket.chatTokensOut += outTok;
+      store.bucket.chatCalls += 1;
     }
     store.bucket.usd += usd;
     store.bucket.calls += 1;
@@ -348,43 +491,68 @@ export function createGmiEvalUsageTap(spendLedger, defaultEmbedderModel = DEFAUL
     if (typeof originalFetch !== 'function') return;
     globalThis.fetch = async function gmiEvalTappedFetch(input, init) {
       const store = als.getStore();
-      const url = typeof input === 'string' ? input : input?.url ?? '';
-      const isChat = /\/(?:v1\/)?(?:chat\/completions|responses)(?:\?|$)/.test(url);
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input?.url ?? '';
+      const isChatCompletions = /\/(?:v1\/)?chat\/completions(?:\?|$)/.test(url);
+      const isResponses = /\/(?:v1\/)?responses(?:\?|$)/.test(url);
+      const isChat = isChatCompletions || isResponses;
       const isEmbed = /\/(?:v1\/)?embeddings(?:\?|$)/.test(url);
 
       if (!store || store.skipTap || (!isChat && !isEmbed)) {
         return originalFetch.call(this, input, init);
       }
 
-      let requestedModel = '';
-      if (typeof init?.body === 'string') {
-        try {
-          const parsedReq = JSON.parse(init.body);
-          if (typeof parsedReq?.model === 'string') requestedModel = parsedReq.model;
-        } catch {
-          // Ignore non-JSON request body.
+      const { requestedModel, rewrittenBody } = prepareTappedOpenAiRequestBody(init?.body, {
+        isChatCompletions,
+      });
+
+      let effectiveInit = init;
+      if (rewrittenBody !== null && init) {
+        let nextHeaders = init.headers;
+        if (nextHeaders) {
+          const h = new Headers(nextHeaders);
+          if (h.has('content-length')) {
+            h.set('content-length', String(Buffer.byteLength(rewrittenBody, 'utf8')));
+            nextHeaders = h;
+          }
         }
+        effectiveInit = {
+          ...init,
+          body: rewrittenBody,
+          ...(nextHeaders !== init.headers ? { headers: nextHeaders } : {}),
+        };
       }
 
-      const response = await originalFetch.call(this, input, init);
+      const response = await originalFetch.call(this, input, effectiveInit);
       if (!response.ok) return response;
 
       try {
-        const payload = await response.clone().json();
-        const usage = payload?.usage;
-        if (usage && typeof usage === 'object') {
-          const pt = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0) || 0;
-          const ct = Number(usage.completion_tokens ?? usage.output_tokens ?? 0) || 0;
-          const emb = pt || Number(usage.total_tokens ?? 0) || 0;
+        const cloned = response.clone();
+        const rawText =
+          typeof cloned.text === 'function'
+            ? await cloned.text()
+            : JSON.stringify(await cloned.json());
+        const contentType = response.headers?.get?.('content-type') ?? '';
+        const parsedUsage = extractUsageFromHttpPayload({
+          rawText,
+          contentType,
+          isEmbed,
+          requestedModel,
+        });
+        if (parsedUsage) {
           recordUsage(store, {
             isEmbed,
-            model: payload?.model || requestedModel,
-            tokensIn: isEmbed ? emb : pt,
-            tokensOut: isEmbed ? 0 : ct,
+            model: parsedUsage.model,
+            tokensIn: parsedUsage.tokensIn,
+            tokensOut: parsedUsage.tokensOut,
           });
         }
       } catch {
-        // Ignore streamed or non-JSON responses.
+        // Ignore unparseable bodies; turn-level accounting validation enforces non-zero chat/embed tokens.
       }
       return response;
     };
@@ -400,6 +568,9 @@ export function createGmiEvalUsageTap(spendLedger, defaultEmbedderModel = DEFAUL
     install,
     uninstall,
     createEmptyBucket,
+    getCurrentStoreBucket() {
+      return als.getStore()?.bucket ?? null;
+    },
     async withTurnBucket(label, fn) {
       const bucket = createEmptyBucket();
       const result = await als.run({ bucket, skipTap: false, label }, () => fn(bucket));
@@ -870,7 +1041,10 @@ export async function loadGmiVsAgentRuntime({ repoRoot = REPO_ROOT, runtimeOverr
 
   const apiKey = requireEnv('OPENAI_API_KEY', 'OpenAI live GMI vs agent evaluation');
   const OpenAICtor = OpenAIMod.default ?? OpenAIMod.OpenAI ?? OpenAIMod;
-  const openaiClient = new OpenAICtor({ apiKey });
+  const openaiClient = new OpenAICtor({
+    apiKey,
+    fetch: (...fetchArgs) => globalThis.fetch(...fetchArgs),
+  });
 
   const embedTextFn = async (text, embedModel = DEFAULT_EMBEDDER_MODEL) => {
     const res = await openaiClient.embeddings.create({
@@ -1053,12 +1227,14 @@ export function createArmInstance({ armId, scenario, args, runtime, usageTap }) 
       topK: args.topK,
       tokenBudget: DEFAULT_TOKEN_BUDGET,
       embedFn: async (text) => {
+        const beforeEmbedCalls = usageTap.getCurrentStoreBucket()?.embeddingCalls ?? 0;
         const res = await runtime.embedTextFn(text, args.embedder);
         // Live `openai@4.77.0` on Node 22 goes through `globalThis.fetch` and is
-        // captured directly by `gmiEvalTappedFetch`; record explicitly only for
-        // in-memory `override` mocks that bypass `fetch`.
+        // captured directly by `gmiEvalTappedFetch`; record explicitly whenever
+        // `embedTextFn` returned token counts without incrementing `embeddingCalls`.
         if (res && typeof res === 'object' && Array.isArray(res.embedding)) {
-          if (res.tokensIn > 0 && runtime.source === 'override') {
+          const afterEmbedCalls = usageTap.getCurrentStoreBucket()?.embeddingCalls ?? 0;
+          if (res.tokensIn > 0 && afterEmbedCalls === beforeEmbedCalls) {
             usageTap.recordExplicitInCurrentStore({
               isEmbed: true,
               model: args.embedder,
@@ -1156,6 +1332,9 @@ export async function runScenarioForArm({
             `${armId}:${scenario.id}:t${turn.turnNumber}`,
             async () => {
               const out = await session.send(turn.userText);
+              if (out?.memoryWrite) {
+                await out.memoryWrite;
+              }
               if (denseProvider) {
                 await denseProvider.flushPendingWrites();
               }
@@ -1166,20 +1345,80 @@ export async function runScenarioForArm({
           const latencyMs = Number((performance.now() - t0).toFixed(2));
           const rawReply = extractReplyText(sendRes);
 
-          // Fallback usage booking for unit-test mocks that return `usage` without hitting `fetch`.
-          if (bucket.calls === 0 && sendRes?.usage) {
+          // Reconcile chat and embedding usage independently so an observed embedding call
+          // never suppresses fallback booking or unobserved-chat validation.
+          if (
+            bucket.chatCalls === 0 &&
+            bucket.chatTokensIn === 0 &&
+            bucket.chatTokensOut === 0 &&
+            sendRes?.usage
+          ) {
             const pt =
-              Number(sendRes.usage.promptTokens ?? sendRes.usage.prompt_tokens ?? 0) || 0;
+              Number(
+                sendRes.usage.promptTokens ??
+                  sendRes.usage.prompt_tokens ??
+                  sendRes.usage.inputTokens ??
+                  sendRes.usage.input_tokens ??
+                  0,
+              ) || 0;
             const ct =
-              Number(sendRes.usage.completionTokens ?? sendRes.usage.completion_tokens ?? 0) || 0;
+              Number(
+                sendRes.usage.completionTokens ??
+                  sendRes.usage.completion_tokens ??
+                  sendRes.usage.outputTokens ??
+                  sendRes.usage.output_tokens ??
+                  0,
+              ) || 0;
             if (pt > 0 || ct > 0) {
               const fallbackUsd = computeUsd(args.model, pt, ct);
               bucket.chatTokensIn += pt;
               bucket.chatTokensOut += ct;
               bucket.usd += fallbackUsd;
+              bucket.chatCalls += 1;
               bucket.calls += 1;
               spendLedger.addRuntime(fallbackUsd, `${armId}:${scenario.id}:t${turn.turnNumber}`);
             }
+          }
+
+          const rawEmbedUsage = sendRes?.embeddingUsage ?? sendRes?.usage;
+          if (
+            bucket.embeddingCalls === 0 &&
+            bucket.embeddingTokensIn === 0 &&
+            rawEmbedUsage
+          ) {
+            const embTok =
+              Number(
+                rawEmbedUsage.embeddingTokensIn ??
+                  rawEmbedUsage.embeddingTokens ??
+                  rawEmbedUsage.embedding_tokens ??
+                  0,
+              ) || 0;
+            if (embTok > 0) {
+              const embedUsd = computeUsd(args.embedder, embTok, 0);
+              bucket.embeddingTokensIn += embTok;
+              bucket.usd += embedUsd;
+              bucket.embeddingCalls += 1;
+              bucket.calls += 1;
+              spendLedger.addRuntime(
+                embedUsd,
+                `${armId}:${scenario.id}:t${turn.turnNumber}:embed-fallback`,
+              );
+            }
+          }
+
+          if (
+            rawReply.trim().length > 0 &&
+            bucket.chatTokensIn === 0 &&
+            bucket.chatTokensOut === 0
+          ) {
+            throw new Error(
+              `Unobserved chat token usage on ${armId}:${scenario.id}:t${turn.turnNumber}: non-empty reply recorded 0 chat tokens (embeddingTokensIn=${bucket.embeddingTokensIn})`,
+            );
+          }
+          if (armId === 'plain_agent_dense_rag' && bucket.embeddingTokensIn === 0) {
+            throw new Error(
+              `Unobserved embedding token usage on ${armId}:${scenario.id}:t${turn.turnNumber}: plain_agent_dense_rag recorded 0 embedding tokens`,
+            );
           }
 
           turnRecords.push({
@@ -1322,8 +1561,8 @@ export function summarizeArmMetrics({
     byAxis,
     latencyMs: {
       mean: Number(mean(latenciesAsc).toFixed(2)),
-      p50: Number(percentile(latenciesAsc, 0.5).toFixed(2)),
-      p95: Number(percentile(latenciesAsc, 0.95).toFixed(2)),
+      p50: Number(percentile(latenciesAsc, 50).toFixed(2)),
+      p95: Number(percentile(latenciesAsc, 95).toFixed(2)),
     },
     cost: {
       totalRuntimeUsd: Number(totalTurnUsd.toFixed(6)),
@@ -1365,44 +1604,45 @@ export async function runGmiVsAgentEvaluation(rawArgv = process.argv.slice(2), o
   const startedAt = new Date().toISOString();
   const spendLedger = createSpendLedger(args.maxUsd);
   const usageTap = createGmiEvalUsageTap(spendLedger, args.embedder);
-  const runtime = await loadGmiVsAgentRuntime({
-    repoRoot: options.repoRoot ?? REPO_ROOT,
-    runtimeOverride: options.runtimeOverride ?? null,
-  });
-
-  // Determine whether optional Anthropic cross-judge is active.
-  const anthropicKeyPresent = Boolean(
-    options.anthropicKeyPresent ?? process.env.ANTHROPIC_API_KEY?.trim(),
-  );
-  const anthropicJudgeEnabled =
-    args.anthropicJudge !== 'off' &&
-    args.anthropicJudge !== 'none' &&
-    (anthropicKeyPresent || (args.anthropicJudge !== 'auto' && Boolean(options.runtimeOverride)));
-  const anthropicJudgeModel =
-    args.anthropicJudge === 'auto' ? DEFAULT_ANTHROPIC_CROSS_JUDGE : args.anthropicJudge;
-
-  const modelsToValidate = [
-    ['--model', args.model],
-    ['--embedder', args.embedder],
-    ['--primary-judge', args.primaryJudge],
-    ['--secondary-judge', args.secondaryJudge],
-    ...(anthropicJudgeEnabled ? [['--anthropic-judge', anthropicJudgeModel]] : []),
-  ];
-  for (const [flagName, modelId] of modelsToValidate) {
-    if (!resolvePrice(modelId)) {
-      throw new Error(
-        `Unpriced model '${modelId}' passed via ${flagName}; add pricing to MODEL_PRICES so spend-cap enforcement never treats paid calls as $0.`,
-      );
-    }
-  }
-
-  await fs.mkdir(args.runsDir, { recursive: true });
-  const runId = args.runId ?? `gmi-vs-agent-${startedAt.replace(/[:.]/g, '-')}`;
-
+  // Install the global fetch tap before loading @framers/agentos or instantiating OpenAI SDK clients.
   usageTap.install();
-  const runsByArm = new Map();
 
   try {
+    const runtime = await loadGmiVsAgentRuntime({
+      repoRoot: options.repoRoot ?? REPO_ROOT,
+      runtimeOverride: options.runtimeOverride ?? null,
+    });
+
+    // Determine whether optional Anthropic cross-judge is active.
+    const anthropicKeyPresent = Boolean(
+      options.anthropicKeyPresent ?? process.env.ANTHROPIC_API_KEY?.trim(),
+    );
+    const anthropicJudgeEnabled =
+      args.anthropicJudge !== 'off' &&
+      args.anthropicJudge !== 'none' &&
+      (anthropicKeyPresent || (args.anthropicJudge !== 'auto' && Boolean(options.runtimeOverride)));
+    const anthropicJudgeModel =
+      args.anthropicJudge === 'auto' ? DEFAULT_ANTHROPIC_CROSS_JUDGE : args.anthropicJudge;
+
+    const modelsToValidate = [
+      ['--model', args.model],
+      ['--embedder', args.embedder],
+      ['--primary-judge', args.primaryJudge],
+      ['--secondary-judge', args.secondaryJudge],
+      ...(anthropicJudgeEnabled ? [['--anthropic-judge', anthropicJudgeModel]] : []),
+    ];
+    for (const [flagName, modelId] of modelsToValidate) {
+      if (!resolvePrice(modelId)) {
+        throw new Error(
+          `Unpriced model '${modelId}' passed via ${flagName}; add pricing to MODEL_PRICES so spend-cap enforcement never treats paid calls as $0.`,
+        );
+      }
+    }
+
+    await fs.mkdir(args.runsDir, { recursive: true });
+    const runId = args.runId ?? `gmi-vs-agent-${startedAt.replace(/[:.]/g, '-')}`;
+
+    const runsByArm = new Map();
     for (const armId of args.arms) {
       const armScenarioRuns = [];
       for (const scenario of selectedScenarios) {

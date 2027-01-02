@@ -864,6 +864,7 @@ def assemble_run_output(
             "memoryMode": f"vendor-{VENDOR_ID}",
             "replayMode": "vendor-default",
             "readerPromptVersion": READER_PROMPT_VERSION,
+            "readerPromptRev": READER_PROMPT_VERSION,
             "rubric": "LongMemEval upstream (verbatim)",
             "rubricVersion": RUBRIC_VERSION,
             "bootstrapResamples": args.bootstrap_resamples,

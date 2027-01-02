@@ -1026,7 +1026,12 @@ export function parseSessionDate(dateStr, fallbackDate = new Date('2023-01-01T00
  * Every vendor adapter feeds its retrieved memory excerpts into this identical reader
  * prompt so accuracy differences reflect memory ingestion & retrieval rather than prompt tuning.
  */
-export function buildV11ReaderPrompt({ questionDate, excerpts, noAbstention = false }) {
+export function buildV11ReaderPrompt({
+  questionDate,
+  excerpts,
+  noAbstention = false,
+  includeScores = true,
+}) {
   const header = [
     'You answer questions from retrieved conversation excerpts. An excerpt that starts with a date in square brackets (written as the conversation records it, for example [<exact session date from excerpt>]) starts with its session date — that is the authoritative source for time ordering, intervals, and relative-time questions.',
     'If facts conflict across excerpts, prefer the excerpt with the most recent session date. Earlier contradicting details are superseded; do not list both.',
@@ -1052,6 +1057,7 @@ export function buildV11ReaderPrompt({ questionDate, excerpts, noAbstention = fa
       ? excerpts
           .map((item, i) => {
             const hasFiniteScore =
+              includeScores &&
               item?.score !== null &&
               item?.score !== undefined &&
               typeof item.score === 'number' &&

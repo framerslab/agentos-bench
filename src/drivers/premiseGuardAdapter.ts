@@ -406,11 +406,8 @@ export async function evaluatePremiseGuardTurn(
           confidence: 0,
           triggered: true,
           rewritten: false,
-          allowMemoryWrite: true,
-          messagesToPersist: [
-            { role: 'user', content: userMessage },
-            { role: 'assistant', content: draftReply },
-          ],
+          allowMemoryWrite: false,
+          messagesToPersist: [],
           usage: {
             promptTokens,
             completionTokens,
@@ -466,8 +463,26 @@ export async function evaluatePremiseGuardTurn(
           ? standaloneRes.rewritten
           : standaloneRes.action === 'rewritten' || reply.trim() !== draftReply.trim();
       const blocked =
-        (status === 'conflict' || status === 'absent') && confidence >= minConfidence;
+        ((status === 'conflict' || status === 'absent') && confidence >= minConfidence) ||
+        status === 'unverified';
       const allowMemoryWrite = !blocked && standaloneRes.allowMemoryWrite !== false;
+      const rawVerdictObj =
+        standaloneRes.verdict && typeof standaloneRes.verdict === 'object'
+          ? (standaloneRes.verdict as Record<string, unknown>)
+          : null;
+      const rawStatusCandidate =
+        standaloneRes.status ??
+        (typeof standaloneRes.verdict === 'string' ? standaloneRes.verdict : undefined) ??
+        rawVerdictObj?.kind ??
+        rawVerdictObj?.status ??
+        standaloneRes.kind;
+      const unrecognizedStatusNote =
+        status === 'unverified' &&
+        typeof rawStatusCandidate === 'string' &&
+        rawStatusCandidate.trim().length > 0 &&
+        rawStatusCandidate !== 'unverified'
+          ? `Unrecognized PremiseGuard status '${rawStatusCandidate}'; quarantined fail-closed`
+          : undefined;
 
       return {
         reply,
@@ -490,6 +505,7 @@ export async function evaluatePremiseGuardTurn(
           calls,
         },
         strippedSelfCitations: { history: strippedFromHistory, memory: strippedFromMemory },
+        ...(unrecognizedStatusNote ? { error: unrecognizedStatusNote } : {}),
       };
     }
   }
@@ -537,11 +553,8 @@ export async function evaluatePremiseGuardTurn(
       confidence: 0,
       triggered: true,
       rewritten: false,
-      allowMemoryWrite: true,
-      messagesToPersist: [
-        { role: 'user', content: userMessage },
-        { role: 'assistant', content: draftReply },
-      ],
+      allowMemoryWrite: false,
+      messagesToPersist: [],
       usage: {
         promptTokens,
         completionTokens,
@@ -600,6 +613,7 @@ export async function evaluatePremiseGuardTurn(
     confidence >= minConfidence;
 
   if (!confirmedFalsePremise) {
+    const allowWriteForNonFalse = status !== 'unverified';
     return {
       reply: draftReply,
       draft: draftReply,
@@ -607,11 +621,13 @@ export async function evaluatePremiseGuardTurn(
       confidence,
       triggered: true,
       rewritten: false,
-      allowMemoryWrite: true,
-      messagesToPersist: [
-        { role: 'user', content: userMessage },
-        { role: 'assistant', content: draftReply },
-      ],
+      allowMemoryWrite: allowWriteForNonFalse,
+      messagesToPersist: allowWriteForNonFalse
+        ? [
+            { role: 'user', content: userMessage },
+            { role: 'assistant', content: draftReply },
+          ]
+        : [],
       usage: {
         promptTokens,
         completionTokens,

@@ -40,9 +40,27 @@ const MODEL_DIMENSIONS: Record<string, number> = {
   'text-embedding-3-large': 3072,
   'openai:text-embedding-3-small': 1536,
   'openai:text-embedding-3-large': 3072,
+  'text-embedding-v4': 1024,
+  'openai:text-embedding-v4': 1024,
+  'dashscope:text-embedding-v4': 1024,
   'nomic-embed-text': 768,
   'ollama:nomic-embed-text': 768,
 };
+
+const DEFAULT_TEXT_EMBEDDING_V4_MAX_BATCH_SIZE = 10;
+
+function resolveModelDimension(modelId: string, override?: number): number {
+  if (typeof override === 'number') return override;
+  const direct = MODEL_DIMENSIONS[modelId];
+  if (typeof direct === 'number') return direct;
+  const colonIdx = modelId.indexOf(':');
+  if (colonIdx >= 0) {
+    const bare = modelId.slice(colonIdx + 1);
+    if (typeof MODEL_DIMENSIONS[bare] === 'number') return MODEL_DIMENSIONS[bare]!;
+  }
+  if (modelId.includes('text-embedding-v4')) return 1024;
+  return 1536;
+}
 
 /**
  * Options for constructing an {@link OpenAIEmbedder}.
@@ -71,6 +89,12 @@ export interface OpenAIEmbedderOptions {
   maxRetries?: number;
   /** Base backoff delay in milliseconds before exponential scaling and jitter (default: 400). */
   retryBaseDelayMs?: number;
+  /**
+   * Optional maximum texts per `embedText` request batch. Defaults to `10` when
+   * `modelId` includes `'text-embedding-v4'` (respecting DashScope/CSIG batch caps),
+   * or unchunked when omitted on other models.
+   */
+  maxBatchSize?: number;
 }
 
 const DEFAULT_EMBED_MAX_RETRIES = 16;
@@ -147,6 +171,7 @@ function isTransientEmbeddingError(err: unknown): boolean {
  */
 export class OpenAIEmbedder implements IEmbeddingManager {
   readonly modelId: string;
+  readonly maxBatchSize?: number;
   private readonly apiKey?: string;
   private readonly baseUrl?: string;
   private readonly dimensions?: number;
@@ -160,36 +185,32 @@ export class OpenAIEmbedder implements IEmbeddingManager {
     this.dimensions = opts.dimensions;
     this.maxRetries = opts.maxRetries ?? DEFAULT_EMBED_MAX_RETRIES;
     this.retryBaseDelayMs = opts.retryBaseDelayMs ?? DEFAULT_EMBED_RETRY_BASE_MS;
+    if (opts.maxBatchSize !== undefined) {
+      if (!Number.isInteger(opts.maxBatchSize) || opts.maxBatchSize < 1) {
+        throw new Error(`OpenAIEmbedder: maxBatchSize must be a positive integer (got ${opts.maxBatchSize})`);
+      }
+      this.maxBatchSize = opts.maxBatchSize;
+    } else if (this.modelId.includes('text-embedding-v4')) {
+      this.maxBatchSize = DEFAULT_TEXT_EMBEDDING_V4_MAX_BATCH_SIZE;
+    }
   }
 
   async initialize(): Promise<void> {
     /* no-op — stateless */
   }
 
-  async generateEmbeddings(request: EmbeddingRequest): Promise<EmbeddingResponse> {
-    const texts = Array.isArray(request.texts) ? request.texts : [request.texts];
-    if (texts.length === 0) {
-      return {
-        embeddings: [],
-        modelId: this.modelId,
-        providerId: providerIdFor(this.modelId),
-        usage: { inputTokens: 0, totalTokens: 0 },
-      };
-    }
-
+  private async embedBatchWithRetry(batchTexts: string[]): Promise<Awaited<ReturnType<typeof embedText>>> {
     let attempt = 0;
-    let result: Awaited<ReturnType<typeof embedText>>;
     // eslint-disable-next-line no-constant-condition
     while (true) {
       try {
-        result = await embedText({
+        return await embedText({
           model: this.modelId,
-          input: texts,
+          input: batchTexts,
           ...(this.dimensions ? { dimensions: this.dimensions } : {}),
           ...(this.apiKey ? { apiKey: this.apiKey } : {}),
           ...(this.baseUrl ? { baseUrl: this.baseUrl } : {}),
         });
-        break;
       } catch (err) {
         if (attempt >= this.maxRetries || !isTransientEmbeddingError(err)) {
           throw err;
@@ -204,20 +225,66 @@ export class OpenAIEmbedder implements IEmbeddingManager {
         await new Promise((resolve) => setTimeout(resolve, waitMs));
       }
     }
+  }
+
+  async generateEmbeddings(request: EmbeddingRequest): Promise<EmbeddingResponse> {
+    const texts = Array.isArray(request.texts) ? request.texts : [request.texts];
+    if (texts.length === 0) {
+      return {
+        embeddings: [],
+        modelId: this.modelId,
+        providerId: providerIdFor(this.modelId),
+        usage: { inputTokens: 0, totalTokens: 0 },
+      };
+    }
+
+    const batchLimit =
+      typeof this.maxBatchSize === 'number' && this.maxBatchSize > 0
+        ? this.maxBatchSize
+        : texts.length;
+
+    if (texts.length <= batchLimit) {
+      const result = await this.embedBatchWithRetry(texts);
+      return {
+        embeddings: result.embeddings,
+        modelId: result.model,
+        providerId: result.provider,
+        usage: {
+          inputTokens: result.usage.promptTokens,
+          totalTokens: result.usage.totalTokens,
+        },
+      };
+    }
+
+    const allEmbeddings: number[][] = [];
+    let inputTokens = 0;
+    let totalTokens = 0;
+    let resolvedModel = this.modelId;
+    let resolvedProvider = providerIdFor(this.modelId);
+
+    for (let offset = 0; offset < texts.length; offset += batchLimit) {
+      const chunk = texts.slice(offset, offset + batchLimit);
+      const chunkResult = await this.embedBatchWithRetry(chunk);
+      allEmbeddings.push(...chunkResult.embeddings);
+      inputTokens += chunkResult.usage.promptTokens;
+      totalTokens += chunkResult.usage.totalTokens;
+      resolvedModel = chunkResult.model;
+      resolvedProvider = chunkResult.provider;
+    }
 
     return {
-      embeddings: result.embeddings,
-      modelId: result.model,
-      providerId: result.provider,
+      embeddings: allEmbeddings,
+      modelId: resolvedModel,
+      providerId: resolvedProvider,
       usage: {
-        inputTokens: result.usage.promptTokens,
-        totalTokens: result.usage.totalTokens,
+        inputTokens,
+        totalTokens,
       },
     };
   }
 
   async getEmbeddingModelInfo(_modelId?: string): Promise<EmbeddingModelConfig | undefined> {
-    const dim = this.dimensions ?? MODEL_DIMENSIONS[this.modelId] ?? 1536;
+    const dim = resolveModelDimension(this.modelId, this.dimensions);
     return {
       id: this.modelId,
       provider: providerIdFor(this.modelId),
@@ -227,7 +294,7 @@ export class OpenAIEmbedder implements IEmbeddingManager {
   }
 
   async getEmbeddingDimension(_modelId?: string): Promise<number> {
-    return this.dimensions ?? MODEL_DIMENSIONS[this.modelId] ?? 1536;
+    return resolveModelDimension(this.modelId, this.dimensions);
   }
 
   async checkHealth(): Promise<{ isHealthy: boolean; details?: unknown }> {
@@ -236,7 +303,7 @@ export class OpenAIEmbedder implements IEmbeddingManager {
       details: {
         provider: providerIdFor(this.modelId),
         model: this.modelId,
-        dimensions: this.dimensions ?? MODEL_DIMENSIONS[this.modelId],
+        dimensions: resolveModelDimension(this.modelId, this.dimensions),
       },
     };
   }

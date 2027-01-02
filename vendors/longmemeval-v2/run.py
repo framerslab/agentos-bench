@@ -166,7 +166,10 @@ def trajectories(path, wanted):
     with open(path, encoding="utf-8") as source:
         for line in source:
             if line.strip():
-                row = json.loads(line)
+                try:
+                    row = json.loads(line)
+                except ValueError as err:
+                    raise RuntimeError(f"Invalid trajectory JSON in {Path(path).name}") from err
                 key = row["id"]
                 if key in wanted:
                     require(key not in result, f"Duplicate trajectory {key}")
@@ -265,7 +268,10 @@ def brief_check(args, ids, params, haystacks):
     for row, text, timing in ask(args, rows, params, haystacks):
         # A brief can start a paragraph with a record's id too. A record's own line ends after its kind.
         brief = re.split(
-            r"\n\n\[\S+\] (?:page record|kind of page|site record|page|change|steps|notes|layout)(?: on page \S+?)?(?: \([^)\n]*\))?(?:, \d+ characters)?\n",
+            r"\n\n\[\S+\](?: \[Session #\d+ of \d+\])? "
+            r"(?:page record|kind of page|site record|page|change|steps|notes|layout)"
+            r"(?: \([^)\n]*\))?(?: on page \S+?)?(?: \([^)\n]*\))?(?:, \d+ characters)?"
+            r"(?:\nSession goal: [^\n]*)?\n",
             text,
             maxsplit=1,
         )[0]
@@ -364,7 +370,10 @@ def answer(args, ids, params, haystacks):
     harness.main = timed_harness
     # Keep the address out of run_args.json.
     client = harness.create_async_client
-    routing = json.loads(os.environ.get("LME_READER_ROUTING") or "null")
+    try:
+        routing = json.loads(os.environ.get("LME_READER_ROUTING") or "null")
+    except ValueError:
+        raise RuntimeError("Invalid LME_READER_ROUTING JSON configuration") from None
 
     def reader_client(base_url, api_key_env, api_key_file):
         return client(os.environ["READER_BASE_URL"], api_key_env, api_key_file)
@@ -435,9 +444,12 @@ def answer(args, ids, params, haystacks):
 def report_final(args, ids, params):
     """Mark a complete final run, the only kind to build a package from. The settings were tuned on
     the development questions, so the others are the fairer figure."""
-    tuned = set(json.loads(subprocess.check_output(
-        ["node", HERE / "dev-split.mjs", "--questions", args.data_root / "questions.jsonl", "--domain", args.domain])))
-    rows = [json.loads(line) for line in (args.output_dir / "per_question.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    try:
+        tuned = set(json.loads(subprocess.check_output(
+            ["node", HERE / "dev-split.mjs", "--questions", args.data_root / "questions.jsonl", "--domain", args.domain])))
+        rows = [json.loads(line) for line in (args.output_dir / "per_question.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    except ValueError as err:
+        raise RuntimeError("Invalid JSON in final run records") from err
     parts = {"development": [r for r in rows if r["question_id"] in tuned],
              "held_out": [r for r in rows if r["question_id"] not in tuned]}
     require(sorted(r["question_id"] for r in rows) == sorted(ids), "The records do not cover every question")
@@ -512,12 +524,19 @@ def main():
     stage = {"search-check": search_check, "brief-check": brief_check, "answer": answer}[args.stage]
     try:
         stage(args, ids, params, haystacks)
+    except ValueError:
+        if args.stage != "answer":
+            raise
+        raise RuntimeError("Evaluator returned an unreadable judgement") from None
     except OpenAIError as exc:
         # Provider messages can echo the supplied key or endpoint.
         raise RuntimeError(f"{type(exc).__name__} during {args.stage}, "
                            f"HTTP status {getattr(exc, 'status_code', 'unknown')}, "
                            f"code {getattr(exc, 'code', None)}") from None
-    AgentOSMemory.shutdown()
+    finally:
+        shutdown = getattr(AgentOSMemory, "shutdown", None)
+        if callable(shutdown):
+            shutdown()
 
 
 if __name__ == "__main__":

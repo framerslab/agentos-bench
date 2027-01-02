@@ -57,6 +57,8 @@ export interface BeamAdapterOptions {
   maxAnswerTokens?: number;
   /** Optional embedder for full-cognitive ingest. */
   embedder?: IEmbeddingManager;
+  /** Explicit unit-test opt-in allowing CharHashEmbedder when `embedder` is omitted. */
+  allowCharHashFallback?: boolean;
   /** Optional session summarizer (Anthropic Sep 2024 contextual retrieval). */
   sessionSummarizer?: import('@framers/agentos/memory').SessionSummarizer;
   /** Optional summary store for hierarchical retrieval. */
@@ -169,6 +171,10 @@ export class Beam implements IBenchmark {
         this.opts.observerReflectorReplaceEnabled,
         this.opts.factGraphIngestEnabled,
         this.opts.graphActivationEnabled,
+        undefined,
+        undefined,
+        undefined,
+        this.opts.allowCharHashFallback,
       );
       system = out.prompt;
       runMeta.replayStats = out.replayStats;

@@ -157,4 +157,27 @@ describe('OpenAIEmbedder', () => {
     expect(e).toBeInstanceOf(OpenAIEmbedder);
     expect(e.modelId).toBe(DEFAULT_OPENAI_EMBED_MODEL);
   });
+
+  it('maps text-embedding-v4 to 1024 dimensions and chunks batches to maxBatchSize=10 by default', async () => {
+    const e = new OpenAIEmbedder({ modelId: 'openai:text-embedding-v4' });
+    expect(await e.getEmbeddingDimension()).toBe(1024);
+    expect(e.maxBatchSize).toBe(10);
+
+    const inputs = Array.from({ length: 23 }, (_, i) => `item-${i}`);
+    mockEmbedText.mockImplementation(async ({ input }: { input: string[] }) => ({
+      embeddings: input.map((_, idx) => [input.length, idx]),
+      model: 'text-embedding-v4',
+      provider: 'openai',
+      usage: { promptTokens: input.length * 2, totalTokens: input.length * 2 },
+    }));
+
+    const resp = await e.generateEmbeddings({ texts: inputs });
+    expect(mockEmbedText).toHaveBeenCalledTimes(3);
+    expect(mockEmbedText.mock.calls.map((c) => (c[0].input as string[]).length)).toEqual([10, 10, 3]);
+    expect(resp.embeddings).toHaveLength(23);
+    expect(resp.usage).toEqual({ inputTokens: 46, totalTokens: 46 });
+
+    // Failing input: non-positive maxBatchSize throws
+    expect(() => new OpenAIEmbedder({ maxBatchSize: 0 })).toThrow(/positive integer/i);
+  });
 });

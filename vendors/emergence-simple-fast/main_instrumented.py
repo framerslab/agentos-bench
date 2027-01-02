@@ -30,50 +30,100 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import textwrap
 import time
 from typing import Any, TypedDict
 
-import numpy as np
-import openai
-from sentence_transformers import SentenceTransformer, util
-from tqdm import tqdm
-
 
 # ---------------------------------------------------------------------------
-# OpenAI public pricing as of 2026-04-28. Update this dict if pricing changes
-# in a future bench-cycle; the computed costPerCorrect numbers are derived
-# from these constants. Values are USD per 1M tokens.
+# OpenAI public pricing matched to src/core/CostTracker.ts (USD per 1M tokens).
+# Update this dict if pricing changes in a future bench-cycle; the computed
+# costPerCorrect numbers are derived from these constants.
 # ---------------------------------------------------------------------------
 OPENAI_PRICING = {
     "gpt-4o-2024-08-06": {"input": 2.50, "output": 10.00},
     "gpt-4o": {"input": 2.50, "output": 10.00},
     "gpt-4o-mini-2024-07-18": {"input": 0.15, "output": 0.60},
     "gpt-4o-mini": {"input": 0.15, "output": 0.60},
-    "gpt-5-mini": {"input": 0.20, "output": 0.80},
+    "gpt-5": {"input": 1.25, "output": 10.00},
+    "gpt-5-mini": {"input": 0.25, "output": 2.00},
+    "gpt-5-nano": {"input": 0.05, "output": 0.40},
+    "gpt-6-luna": {"input": 0.10, "output": 0.50},
+    "gpt-6.2-sol": {"input": 2.00, "output": 10.00},
+    "gpt-6.2-astra": {"input": 8.00, "output": 40.00},
+    "gpt-6.3-astra": {"input": 8.00, "output": 40.00},
 }
+
+_LEADING_VERDICT_RE = re.compile(
+    r"""^\s*[*_`"'(]*(?:verdict\s*[:\-]\s*[*_`"'(]*)?(yes|no)\b""",
+    re.IGNORECASE,
+)
+
+
+def resolve_openai_pricing(model: str) -> dict[str, float]:
+    """Resolve USD-per-1M pricing for exact or dated-snapshot model IDs."""
+    direct = OPENAI_PRICING.get(model)
+    if direct is not None:
+        return direct
+    parts = (model or "").split("-")
+    for idx in range(len(parts) - 1, 1, -1):
+        candidate = "-".join(parts[:idx])
+        if candidate in OPENAI_PRICING:
+            return OPENAI_PRICING[candidate]
+    # Conservative fallback — match gpt-4o pricing if model unknown so we
+    # don't silently under-report cost for new models.
+    return OPENAI_PRICING["gpt-4o"]
 
 
 def cost_for_call(model: str, prompt_tokens: int, completion_tokens: int) -> float:
     """USD cost for a single OpenAI chat completion at current public pricing."""
-    pricing = OPENAI_PRICING.get(model)
-    if pricing is None:
-        # Conservative fallback — match gpt-4o pricing if model unknown so we
-        # don't silently under-report cost for new models.
-        pricing = OPENAI_PRICING["gpt-4o"]
+    pricing = resolve_openai_pricing(model)
     input_usd = (prompt_tokens / 1_000_000) * pricing["input"]
     output_usd = (completion_tokens / 1_000_000) * pricing["output"]
     return input_usd + output_usd
 
 
+def classify_judge_verdict(text: str) -> bool | None:
+    """Classify an anchored leading yes/no verdict, returning None when unmatched."""
+    match = _LEADING_VERDICT_RE.match(text or "")
+    if not match:
+        return None
+    return match.group(1).lower() == "yes"
+
+
+def parse_judge_verdict(text: str) -> bool:
+    """Parse an anchored leading yes/no verdict without matching interior substrings."""
+    return bool(classify_judge_verdict(text))
+
+
 # ---------------------------------------------------------------------------
 # Algorithm = unchanged EmergenceMem Simple Fast.
 # Instrumentation = wrapper around callgpt that returns usage so we can sum
-# per-case cost.
+# per-case cost. Lazily initialized so pure helpers remain importable in unit
+# tests without downloading SentenceTransformer weights or requiring API keys.
 # ---------------------------------------------------------------------------
 
-retrieval_model = SentenceTransformer("all-MiniLM-L6-v2")
-client = openai.OpenAI()
+_retrieval_model: Any = None
+_client: Any = None
+
+
+def _get_retrieval_model() -> Any:
+    global _retrieval_model
+    if _retrieval_model is None:
+        from sentence_transformers import SentenceTransformer
+
+        _retrieval_model = SentenceTransformer("all-MiniLM-L6-v2")
+    return _retrieval_model
+
+
+def _get_client() -> Any:
+    global _client
+    if _client is None:
+        import openai
+
+        _client = openai.OpenAI()
+    return _client
 
 
 class CallgptResult(TypedDict):
@@ -92,7 +142,7 @@ def callgpt(messages: list[dict], model: str, max_tokens: int) -> CallgptResult:
     matches upstream call sites. Only difference vs upstream is we return
     a TypedDict that includes usage, not a bare string.
     """
-    response = client.chat.completions.create(
+    response = _get_client().chat.completions.create(
         model=model,
         messages=messages,
         temperature=0.0,
@@ -118,7 +168,7 @@ def process_haystack(haystack_sessions: list[list[dict]], haystack_dates: list[s
         for turn in session:
             if "role" in turn and "content" in turn:
                 all_turns.append(f"[{date}] {turn['role']}: {turn['content']}")
-    corpus_embeddings = retrieval_model.encode(all_turns, convert_to_tensor=True)
+    corpus_embeddings = _get_retrieval_model().encode(all_turns, convert_to_tensor=True)
     return corpus_embeddings, all_turns
 
 
@@ -128,8 +178,10 @@ def process_question(memstruct, question: str, question_date: str, top_k: int = 
     Returns (answer_text, list_of_call_metadata) so the harness can sum
     per-case cost + token usage.
     """
+    from sentence_transformers import util
+
     corpus_embeddings, all_turns = memstruct
-    query_embedding = retrieval_model.encode(question, convert_to_tensor=True)
+    query_embedding = _get_retrieval_model().encode(question, convert_to_tensor=True)
     hits = util.semantic_search(query_embedding, corpus_embeddings, top_k=top_k)[0]
     retrieved_turns = [all_turns[hit["corpus_id"]] for hit in hits]
 
@@ -210,10 +262,29 @@ def judge_case(
     judge = callgpt(
         messages=[{"role": "user", "content": prompt}],
         model="gpt-4o-2024-08-06",
-        max_tokens=10,
+        max_tokens=32,
     )
-    label = "yes" in judge["text"].lower()
-    return label, judge
+    verdict = classify_judge_verdict(judge["text"])
+    if verdict is None:
+        retry = callgpt(
+            messages=[
+                {"role": "system", "content": "Respond with a single word only: yes or no."},
+                {"role": "user", "content": prompt},
+            ],
+            model="gpt-4o-2024-08-06",
+            max_tokens=32,
+        )
+        judge = {
+            "text": retry["text"],
+            "prompt_tokens": judge["prompt_tokens"] + retry["prompt_tokens"],
+            "completion_tokens": judge["completion_tokens"] + retry["completion_tokens"],
+            "model": retry["model"],
+            "cost_usd": judge["cost_usd"] + retry["cost_usd"],
+        }
+        verdict = classify_judge_verdict(judge["text"])
+        if verdict is None:
+            raise RuntimeError("Judge returned an unparseable verdict (expected leading yes or no)")
+    return verdict, judge
 
 
 # ---------------------------------------------------------------------------
@@ -264,6 +335,8 @@ def bootstrap_ci(values: list[float], resamples: int = 10000, seed: int = 42, ci
 # ---------------------------------------------------------------------------
 
 def main() -> None:
+    from tqdm import tqdm
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", required=True, help="Path to longmemeval_s.json")
     parser.add_argument("--top-k", type=int, default=42, help="Retrieved turns per question (upstream default 42; Simple Faster uses 20)")

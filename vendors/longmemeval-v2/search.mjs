@@ -16,7 +16,7 @@ export async function warm() {
     const candidate = new LocalCrossEncoderReranker({
       providerId: 'local',
       maxSequenceLength: 256,
-      batchSize: 8,
+      batchSize: 12,
       intraOpNumThreads: 3,
     });
     await candidate.initialize();
@@ -68,8 +68,43 @@ export function prepareSession(artifact) {
   });
 }
 
-const INDEX_OMISSION_RE =
-  /\(\d+ more (?:rows|changed|appeared|disappeared)\)|\(\d+ (?:lines|repeats of these lines|more groups) left out(?: here)?\)|(?:; and )?\d+ (?:more|controls), left out here|\|\s*and \d+ more\b|not complete\)/;
+const TABLE_ROW_OMISSION_RE = /\(\d+ more rows\)/;
+const NON_TABLE_ROW_OMISSION_RE =
+  /\(\d+ more (?:changed|appeared|disappeared)\)|\(\d+ (?:lines|repeats of these lines|more groups) left out(?: here)?\)|(?:; and )?\d+ (?:more|controls), left out here|\|\s*and \d+ more\b|not complete\)/;
+export const PAGE_RECORD_CONTROLS_COMPLETE_KIND =
+  'page record (all controls shown; table rows excerpted)';
+
+function isPageRecordDoc(doc) {
+  return (
+    typeof doc === 'object' &&
+    doc !== null &&
+    (doc.kind === 'page record' || doc.kind === PAGE_RECORD_CONTROLS_COMPLETE_KIND)
+  );
+}
+
+function applyPageRecordCompleteness(doc, rawComplete) {
+  const baseComplete =
+    rawComplete !== undefined
+      ? Boolean(rawComplete)
+      : doc.complete !== undefined
+        ? Boolean(doc.complete)
+        : doc.kind === PAGE_RECORD_CONTROLS_COMPLETE_KIND;
+  const text = doc.text ?? '';
+  if (!baseComplete || NON_TABLE_ROW_OMISSION_RE.test(text)) {
+    doc.kind = 'page record';
+    doc.complete = false;
+    doc.controlsComplete = false;
+  } else if (TABLE_ROW_OMISSION_RE.test(text)) {
+    doc.kind = PAGE_RECORD_CONTROLS_COMPLETE_KIND;
+    doc.complete = undefined;
+    doc.controlsComplete = true;
+  } else {
+    doc.kind = 'page record';
+    doc.complete = true;
+    doc.controlsComplete = true;
+  }
+  return doc;
+}
 
 export class View extends pageAtlas.PackedHybridView {
   constructor(options = {}) {
@@ -78,10 +113,18 @@ export class View extends pageAtlas.PackedHybridView {
 
   page(page, loaded) {
     const doc = super.page(page, loaded);
-    if (doc.complete && INDEX_OMISSION_RE.test(doc.text)) {
-      doc.complete = false;
+    return applyPageRecordCompleteness(doc);
+  }
+
+  notes(id, loaded = new pageAtlas.LoadedAtlasQueryState()) {
+    for (const { session } of this.sessions.values()) {
+      if (session.id === id) {
+        return session.kinds.flatMap((kind, position) =>
+          kind === 'notes' ? [this.moment(session, position, loaded)] : [],
+        );
+      }
     }
-    return doc;
+    return [];
   }
 }
 
@@ -160,6 +203,15 @@ async function retrieve(
     }
   }
   const lists = ranked.map(list => list.map(n => () => view.slice(n, loaded)));
+  for (const list of ranked) {
+    const noteSlices = list.filter(n => {
+      const { session, position } = view.locate(n);
+      return session.kinds[position] === 'notes';
+    });
+    if (noteSlices.length) {
+      lists.push(noteSlices.map(n => () => view.slice(n, loaded)));
+    }
+  }
   for (const found of view.atlas.named(queries.join('\n'))) {
     lists.push(found.map(page => () => view.page(page, loaded)));
   }
@@ -174,7 +226,7 @@ async function retrieve(
     }
     if (!session || told.size >= stories || told.has(session)) return [];
     told.add(session);
-    return view.steps(session, loaded);
+    return [...view.notes(session, loaded), ...view.steps(session, loaded)];
   };
   let pool = pageAtlas.takeTurns(lists, count, companions);
   if (!pool.length) {
@@ -207,7 +259,8 @@ function withinTokens(text, maxTokens) {
   return prefix.trimEnd() + cutNotice;
 }
 
-export function pack(docs, notes, limit) {
+export function pack(docs, notes, limit, options = {}) {
+  const countTokens = options.countTokens ?? countBpeTokens;
   const noteList = notes == null ? [] : Array.isArray(notes) ? notes : [notes];
   let budgetLeft = Math.max(
     0,
@@ -216,29 +269,37 @@ export function pack(docs, notes, limit) {
   for (const note of noteList) {
     const trimmed = note?.trim();
     if (!trimmed) continue;
+    if (budgetLeft <= 0) break;
     const chunks = Math.max(1, Math.ceil((trimmed.length + 2) / itemLimit));
-    budgetLeft -= countBpeTokens(trimmed + '\n\n') + chunks * perItemOverheadTokens;
+    budgetLeft -= countTokens(trimmed + '\n\n') + chunks * perItemOverheadTokens;
   }
   const adjustedDocs = [];
   for (const doc of docs) {
     if (!doc) continue;
-    const normalizedDoc =
-      typeof doc === 'object' &&
-      doc.kind === 'page record' &&
-      doc.complete === true &&
-      INDEX_OMISSION_RE.test(doc.text ?? '')
-        ? { ...doc, complete: false }
-        : doc;
-    if (
+    const normalizedDoc = isPageRecordDoc(doc) ? applyPageRecordCompleteness({ ...doc }) : doc;
+    const claimsCompleteness =
       typeof normalizedDoc === 'object' &&
-      normalizedDoc.kind === 'page record' &&
-      normalizedDoc.complete === true
-    ) {
+      (normalizedDoc.kind === PAGE_RECORD_CONTROLS_COMPLETE_KIND ||
+        (normalizedDoc.kind === 'page record' && normalizedDoc.complete === true));
+    if (budgetLeft <= 0) {
+      adjustedDocs.push(
+        claimsCompleteness
+          ? { ...normalizedDoc, kind: 'page record', complete: false, controlsComplete: false }
+          : normalizedDoc,
+      );
+      continue;
+    }
+    if (claimsCompleteness) {
       const candidate = pageAtlas.formatAtlasRecord(normalizedDoc).trim() + '\n\n';
       const chunks = Math.max(1, Math.ceil(candidate.length / itemLimit));
-      const needed = countBpeTokens(candidate) + chunks * perItemOverheadTokens;
+      const needed = countTokens(candidate) + chunks * perItemOverheadTokens;
       if (needed > budgetLeft) {
-        adjustedDocs.push({ ...normalizedDoc, complete: false });
+        adjustedDocs.push({
+          ...normalizedDoc,
+          kind: 'page record',
+          complete: false,
+          controlsComplete: false,
+        });
         budgetLeft = 0;
         continue;
       }
@@ -248,24 +309,44 @@ export function pack(docs, notes, limit) {
       if (typeof normalizedDoc === 'object') {
         const formatted = pageAtlas.formatAtlasRecord(normalizedDoc).trim() + '\n\n';
         const chunks = Math.max(1, Math.ceil(formatted.length / itemLimit));
-        budgetLeft -= countBpeTokens(formatted) + chunks * perItemOverheadTokens;
+        budgetLeft -= countTokens(formatted) + chunks * perItemOverheadTokens;
       } else if (typeof normalizedDoc === 'string' && normalizedDoc.trim()) {
         const formatted = normalizedDoc.trim() + '\n\n';
         const chunks = Math.max(1, Math.ceil(formatted.length / itemLimit));
-        budgetLeft -= countBpeTokens(formatted) + chunks * perItemOverheadTokens;
+        budgetLeft -= countTokens(formatted) + chunks * perItemOverheadTokens;
       }
       adjustedDocs.push(normalizedDoc);
     }
   }
 
   const items = pageAtlas.packMemoryItemsByTokens(adjustedDocs, notes, limit, {
-    countTokens: countBpeTokens,
+    countTokens,
     safetyFactor,
     templateOverheadTokens,
     perItemOverheadTokens,
     maxItemChars: itemLimit,
     cutMarker: cut,
   });
+  for (let i = 0; i < items.length; i += 1) {
+    const headerMatch = items[i].value.match(
+      /^(\[[^\]]+\] )page record \(all controls shown; table rows excerpted\)/,
+    );
+    if (!headerMatch) continue;
+    let wasCut = items[i].value.includes(cut.trim());
+    for (let j = i + 1; j < items.length && !wasCut; j += 1) {
+      if (/^\[[^\]]+\] /.test(items[j].value)) break;
+      if (items[j].value.includes(cut.trim())) wasCut = true;
+    }
+    if (wasCut) {
+      items[i] = {
+        ...items[i],
+        value: items[i].value.replace(
+          /^(\[[^\]]+\] )page record \(all controls shown; table rows excerpted\)/,
+          '$1page record (excerpt)',
+        ),
+      };
+    }
+  }
   requireValue(items.length, 'No text within the memory budget');
   return items;
 }
@@ -294,14 +375,18 @@ export async function query(view, config, question, image, budget) {
   let notes = [premise];
   let bare = false;
   if (config.brief) {
+    const briefSettings =
+      Boolean(image) && config.brief.rounds === 0 && (config.brief.readings ?? 1) === 1
+        ? { ...config.brief, rounds: 1, lookEffort: config.brief.lookEffort ?? 'none' }
+        : config.brief;
     const since = performance.now();
     const { text, cited, others, seen, failed } = await investigate(
-      config.brief,
+      briefSettings,
       question,
       image,
       {
         first,
-        listing: config.brief.rounds ? view.atlas.list() : '',
+        listing: briefSettings.rounds ? view.atlas.list() : '',
         hint: premise,
         search: queries => retrieve(view, loaded, queries, 8 * queries.length, budget),
         pages: ids => ids.flatMap(id => view.record(id, loaded) ?? []),
@@ -339,12 +424,9 @@ export async function query(view, config, question, image, budget) {
       });
       const shortened = withinTokens(rendered.text, left);
       const combined = shortened + beside;
-      const complete =
-        rendered.complete &&
-        shortened === rendered.text &&
-        beside === fullBeside &&
-        !INDEX_OMISSION_RE.test(combined);
-      return { ...doc, complete, text: combined };
+      const rawComplete =
+        rendered.complete && shortened === rendered.text && beside === fullBeside;
+      return applyPageRecordCompleteness({ ...doc, text: combined }, rawComplete);
     });
     docs = [...fitted, ...new Set([...others, ...first, ...seen].filter(doc => !cited.includes(doc)))];
   } else {
@@ -355,11 +437,7 @@ export async function query(view, config, question, image, budget) {
       if (!doc.page || pages++) return doc;
       const rendered = view.atlas.recordWithMeta(doc.page, { said: loaded.said });
       const combined = rendered.text + view.beside(doc.page, loaded);
-      return {
-        ...doc,
-        complete: rendered.complete && !INDEX_OMISSION_RE.test(combined),
-        text: combined,
-      };
+      return applyPageRecordCompleteness({ ...doc, text: combined }, rendered.complete);
     });
     spent('rerank', since);
   }

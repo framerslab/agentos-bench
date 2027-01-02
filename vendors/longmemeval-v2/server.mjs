@@ -41,6 +41,14 @@ async function open(view, config) {
     }
     for (const name of ['effort', 'lookEffort']) if (tuned.brief[name] === 'default') delete tuned.brief[name];
     if (tuned.brief.tier === 'standard') delete tuned.brief.tier;
+    if (
+      config.briefReadings !== undefined &&
+      config.briefReadings > 1 &&
+      config.briefRounds === undefined
+    ) {
+      tuned.brief.rounds = 0;
+      delete tuned.brief.lookEffort;
+    }
     const { model, rounds, tokens, lastTokens = tokens, limit, tier, words = 220, readings = 1 } = tuned.brief;
     requireValue(typeof model === 'string' && model && Number.isSafeInteger(rounds) && rounds >= 0 && [tokens, lastTokens, limit, words, readings].every(whole) && [undefined, 'fast'].includes(tier) &&
       // Each reading sends the whole prompt at once, and readings that search would share what they find.

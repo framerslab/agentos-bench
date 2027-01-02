@@ -106,7 +106,7 @@ describe('delivered evidence on the bench path', () => {
       () => ({ text: 'yes', tokensIn: 10, tokensOut: 1, model: 'gpt-4o', latencyMs: 0 }),
     );
     const runner = new BenchmarkRunner({ dataDir, resultsDir: path.join(tmp, 'results'), judge: new LongMemEvalJudge({ reader: judge }) });
-    const result = await runner.run(new LongMemEvalS({ reader, variant: 's' }), {
+    const result = await runner.run(new LongMemEvalS({ reader, variant: 's', allowCharHashFallback: true }), {
       reader: 'claude-sonnet-4-6',
       memoryMode: 'full-cognitive',
       replayMode: 'ingest',
@@ -184,7 +184,7 @@ describe('delivered evidence on the bench path', () => {
       () => ({ text: 'no', tokensIn: 10, tokensOut: 1, model: 'gpt-4o', latencyMs: 0 }),
     );
     const runner = new BenchmarkRunner({ dataDir, resultsDir: path.join(tmp, 'results'), judge: new LongMemEvalJudge({ reader: judge }) });
-    const result = await runner.run(new LongMemEvalS({ reader, variant: 's', factSupersessionEnabled: true }), {
+    const result = await runner.run(new LongMemEvalS({ reader, variant: 's', factSupersessionEnabled: true, allowCharHashFallback: true }), {
       reader: 'claude-sonnet-4-6',
       memoryMode: 'full-cognitive',
       replayMode: 'ingest',

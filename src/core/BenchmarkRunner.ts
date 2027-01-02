@@ -194,6 +194,7 @@ export function resolveRunConfig(cfg: RunConfig): BenchContext['config'] {
     omRetrieverMsKOverride: cfg.omRetrieverMsKOverride,
     omRetrieverMsBm25Weight: cfg.omRetrieverMsBm25Weight,
     omRetrieverMsOverFetchMultiplier: cfg.omRetrieverMsOverFetchMultiplier,
+    allowOracleCategoryRouting: cfg.allowOracleCategoryRouting,
     captureRetentionInputs: cfg.captureRetentionInputs,
     // Tier 3 policy router — per-query backend selection based on
     // classifier + routing table + optional budget envelope. Mutually
@@ -368,8 +369,11 @@ export function redactSecretsFromConfig(cfg: RunConfig): RunConfig {
  *        marks the readerTopK-helper extraction (no user-visible
  *        behavior change on the default path, but clean slate lets
  *        the K=10 baseline reflect post-revert code accurately).
+ *   v9 — Historical `at` timestamps on encode/retrieve, factual
+ *        scoring weights, pre-cutoff typedNetwork fusion, per-case
+ *        SessionSummaryStore isolation, and LoCoMo blip_caption text.
  */
-const CASE_RUN_SCHEMA_VERSION = 'v8';
+const CASE_RUN_SCHEMA_VERSION = 'v9';
 
 /**
  * Why a run's agent driver memory controls cannot act, or null: `--memory-framing` is the agent driver's, and
@@ -966,6 +970,11 @@ export function computeCaseRunKeyParts(
   // Step 19C: over-fetch multiplier for MS-classified cases.
   if (typeof config.omRetrieverMsOverFetchMultiplier === 'number') {
     const tag = `step-19c-ms-overfetch:${config.omRetrieverMsOverFetchMultiplier.toFixed(1)}`;
+    runKeyParts.push(tag);
+    resultKeyParts.push(tag);
+  }
+  if (config.allowOracleCategoryRouting === true) {
+    const tag = 'oracle-category-routing:diagnostic';
     runKeyParts.push(tag);
     resultKeyParts.push(tag);
   }

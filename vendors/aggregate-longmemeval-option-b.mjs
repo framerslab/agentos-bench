@@ -172,14 +172,68 @@ export function isAbstentionCaseId(caseId, caseType = '') {
   return String(caseId ?? '').endsWith('_abs') || caseType === 'abstention';
 }
 
+function normalizeEmbedderModelId(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/^openai:/i, '');
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeNonEmptyString(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function resolveOptionBRerankerAttribution(rerankMode, readerModel) {
+  if (rerankMode === 'local') {
+    return {
+      publicName: `cognitive-memory-hybrid + local MiniLM-L6 ONNX cross-encoder ($0) (${readerModel} single reader)`,
+      architecture:
+        'Single-reader retrieve-then-read pipeline over AgentOS Cognitive Memory (haystack ingest + BM25/dense hybrid recall + RRF fusion + cross-encoder rerank, zero per-category reader routing)',
+      reranker:
+        'local:cross-encoder/ms-marco-MiniLM-L6-v2@233902d25c440f23af6f7d6e94d2946bac0bee0a',
+      latencyScope:
+        'End-to-end per case: haystack ingest + hybrid recall + cross-encoder rerank + reader generation (prior to judge scoring)',
+    };
+  }
+  if (rerankMode === 'cohere') {
+    return {
+      publicName: `cognitive-memory-hybrid + Cohere rerank-v3.5 (${readerModel} single reader)`,
+      architecture:
+        'Single-reader retrieve-then-read pipeline over AgentOS Cognitive Memory (haystack ingest + BM25/dense hybrid recall + RRF fusion + cross-encoder rerank, zero per-category reader routing)',
+      reranker: 'cohere:rerank-v3.5',
+      latencyScope:
+        'End-to-end per case: haystack ingest + hybrid recall + cross-encoder rerank + reader generation (prior to judge scoring)',
+    };
+  }
+  if (rerankMode === 'none') {
+    return {
+      publicName: `cognitive-memory-hybrid + no cross-encoder rerank (${readerModel} single reader)`,
+      architecture:
+        'Single-reader retrieve-then-read pipeline over AgentOS Cognitive Memory (haystack ingest + BM25/dense hybrid recall + RRF fusion, no cross-encoder rerank, zero per-category reader routing)',
+      reranker: 'none',
+      latencyScope:
+        'End-to-end per case: haystack ingest + hybrid recall + reader generation (prior to judge scoring)',
+    };
+  }
+  throw new Error(
+    `Invalid Option B rerankMode '${rerankMode}'. Expected one of: 'none', 'local', 'cohere'.`,
+  );
+}
+
 /**
- * Merge shard `BenchResult` payloads, rejecting duplicate case IDs and enforcing
- * the full expected denominator (scoring any missing or errored case as `0`).
+ * Merge shard `BenchResult` payloads, rejecting duplicate case IDs, non-boolean
+ * verdicts, or mixed shard configurations, and enforcing the full expected denominator
+ * (scoring any missing or errored case as `0`).
  */
 export function mergeLongMemEvalShards({
   shardPayloads,
   expectedCaseCount,
   datasetCasesById = null,
+  expectedReaderModel = null,
+  expectedEmbedderModel = null,
+  expectedSuite = null,
+  expectedBenchmarkId = null,
 }) {
   if (!Array.isArray(shardPayloads) || shardPayloads.length === 0) {
     throw new Error('mergeLongMemEvalShards requires at least one shard payload');
@@ -189,11 +243,98 @@ export function mergeLongMemEvalShards({
   let shardTotalUsdSum = 0;
   const notRunCaseIds = [];
 
+  const canonicalExpectedReader = normalizeNonEmptyString(expectedReaderModel);
+  const canonicalExpectedEmbedder = normalizeEmbedderModelId(expectedEmbedderModel);
+  const canonicalExpectedSuite = normalizeNonEmptyString(expectedSuite);
+  const inferredExpectedBenchmarkId = canonicalExpectedSuite
+    ? canonicalExpectedSuite.startsWith('longmemeval-m')
+      ? 'longmemeval-m'
+      : canonicalExpectedSuite.startsWith('longmemeval-s')
+        ? 'longmemeval-s'
+        : null
+    : null;
+  const canonicalExpectedBenchmarkId =
+    normalizeNonEmptyString(expectedBenchmarkId) ?? inferredExpectedBenchmarkId;
+  const unseen20Set =
+    canonicalExpectedSuite === 'longmemeval-s-unseen' ? new Set(UNSEEN_20_CASE_IDS) : null;
+
+  let seenReader = undefined;
+  let seenEmbedder = undefined;
+  let seenSuite = undefined;
+  let seenBenchmarkId = undefined;
+
   for (let sIdx = 0; sIdx < shardPayloads.length; sIdx += 1) {
     const payload = shardPayloads[sIdx];
     if (!payload || !Array.isArray(payload.cases)) {
       throw new Error(`Shard payload #${sIdx + 1} is missing a 'cases' array`);
     }
+
+    const shardReader = normalizeNonEmptyString(
+      payload.readerModel ?? payload.config?.reader ?? null,
+    );
+    const shardEmbedder = normalizeEmbedderModelId(
+      payload.embedderModel ?? payload.config?.embedderModel ?? null,
+    );
+    const shardSuite = normalizeNonEmptyString(
+      payload.suite ?? payload.config?.suite ?? null,
+    );
+    const shardBenchmarkId = normalizeNonEmptyString(
+      payload.benchmarkId ?? payload.benchmark ?? payload.config?.benchmarkId ?? null,
+    );
+
+    if (sIdx === 0) {
+      seenReader = shardReader;
+      seenEmbedder = shardEmbedder;
+      seenSuite = shardSuite;
+      seenBenchmarkId = shardBenchmarkId;
+    } else {
+      if (shardReader !== seenReader) {
+        throw new Error(
+          `Shard #${sIdx + 1} readerModel mismatch ('${shardReader}' vs '${seenReader}' in shard #1)`,
+        );
+      }
+      if (shardEmbedder !== seenEmbedder) {
+        throw new Error(
+          `Shard #${sIdx + 1} embedderModel mismatch ('${shardEmbedder}' vs '${seenEmbedder}' in shard #1)`,
+        );
+      }
+      if (shardSuite !== seenSuite) {
+        throw new Error(
+          `Shard #${sIdx + 1} suite mismatch ('${shardSuite}' vs '${seenSuite}' in shard #1)`,
+        );
+      }
+      if (shardBenchmarkId !== seenBenchmarkId) {
+        throw new Error(
+          `Shard #${sIdx + 1} suite/benchmarkId mismatch ('${shardBenchmarkId}' vs '${seenBenchmarkId}' in shard #1)`,
+        );
+      }
+    }
+
+    if (canonicalExpectedReader && shardReader && shardReader !== canonicalExpectedReader) {
+      throw new Error(
+        `Shard #${sIdx + 1} readerModel '${shardReader}' does not match expected '${canonicalExpectedReader}'`,
+      );
+    }
+    if (canonicalExpectedEmbedder && shardEmbedder && shardEmbedder !== canonicalExpectedEmbedder) {
+      throw new Error(
+        `Shard #${sIdx + 1} embedderModel '${shardEmbedder}' does not match expected '${canonicalExpectedEmbedder}'`,
+      );
+    }
+    if (canonicalExpectedSuite && shardSuite && shardSuite !== canonicalExpectedSuite) {
+      throw new Error(
+        `Shard #${sIdx + 1} suite '${shardSuite}' does not match expected '${canonicalExpectedSuite}'`,
+      );
+    }
+    if (
+      canonicalExpectedBenchmarkId &&
+      shardBenchmarkId &&
+      shardBenchmarkId !== canonicalExpectedBenchmarkId
+    ) {
+      throw new Error(
+        `Shard #${sIdx + 1} benchmarkId '${shardBenchmarkId}' does not match expected '${canonicalExpectedBenchmarkId}'`,
+      );
+    }
+
     shardTotalUsdSum += Number(payload.totalUsd ?? 0) || 0;
     if (Array.isArray(payload.notRunCaseIds)) {
       notRunCaseIds.push(...payload.notRunCaseIds);
@@ -207,7 +348,36 @@ export function mergeLongMemEvalShards({
           `Duplicate caseId '${c.caseId}' encountered across shards (detected in shard #${sIdx + 1})`,
         );
       }
+      if (datasetCasesById && datasetCasesById.size > 0 && !datasetCasesById.has(c.caseId)) {
+        throw new Error(
+          `Case '${c.caseId}' in shard #${sIdx + 1} does not belong to target suite dataset`,
+        );
+      }
+      if (unseen20Set && !unseen20Set.has(c.caseId)) {
+        throw new Error(
+          `Case '${c.caseId}' in shard #${sIdx + 1} does not belong to expected suite '${canonicalExpectedSuite}'`,
+        );
+      }
       const isErrored = Boolean(c.error);
+      if (isErrored) {
+        if (c.passed !== undefined && c.passed !== null && typeof c.passed !== 'boolean') {
+          throw new Error(
+            `Shard payload #${sIdx + 1} case '${c.caseId}' has non-boolean 'passed' verdict (${JSON.stringify(c.passed)})`,
+          );
+        }
+      } else if (typeof c.passed !== 'boolean') {
+        throw new Error(
+          `Shard payload #${sIdx + 1} case '${c.caseId}' has non-boolean 'passed' verdict (${JSON.stringify(c.passed)})`,
+        );
+      }
+      const primaryPassed = isErrored ? false : c.passed === true;
+      const primaryScore = isErrored
+        ? 0
+        : typeof c.score === 'number' && Number.isFinite(c.score)
+          ? c.score
+          : primaryPassed
+            ? 1
+            : 0;
       shardReaderUsdSum += Number(c.usd ?? 0) || 0;
       const dsEntry = datasetCasesById?.get(c.caseId) ?? null;
       const caseType =
@@ -226,8 +396,8 @@ export function mergeLongMemEvalShards({
         question,
         expected,
         actualOutput: typeof c.actualOutput === 'string' ? c.actualOutput : '',
-        primaryPassed: isErrored ? false : Boolean(c.passed),
-        primaryScore: isErrored ? 0 : Number(c.score ?? (c.passed ? 1 : 0)),
+        primaryPassed,
+        primaryScore,
         latencyMs: Number(c.latencyMs ?? 0) || 0,
         tokensIn: Number(c.tokensIn ?? 0) || 0,
         tokensOut: Number(c.tokensOut ?? 0) || 0,
@@ -430,6 +600,16 @@ export async function aggregateOptionBRun({
     maxUsd,
     outputPath,
   });
+  const rerankerAttr = resolveOptionBRerankerAttribution(rerankMode, readerModel);
+
+  if (!Array.isArray(shardFiles) || shardFiles.length === 0) {
+    throw new Error('aggregateOptionBRun requires at least one shard file');
+  }
+  if (shards !== undefined && shards !== '' && shardFiles.length !== suiteCfg.shards) {
+    throw new Error(
+      `Expected ${suiteCfg.shards} shard files for suite '${suiteCfg.suite}', received ${shardFiles.length}`,
+    );
+  }
 
   const shardPayloads = [];
   for (const file of shardFiles) {
@@ -448,6 +628,10 @@ export async function aggregateOptionBRun({
     shardPayloads,
     expectedCaseCount: datasetLookup ? suiteCfg.expectedCases : undefined,
     datasetCasesById: datasetLookup,
+    expectedReaderModel: readerModel,
+    expectedEmbedderModel: embedderModel,
+    expectedSuite: suiteCfg.suite,
+    expectedBenchmarkId: suiteCfg.benchmarkId,
   });
 
   let cumulativeUsd = merged.shardTotalUsdSum;
@@ -722,8 +906,8 @@ export async function aggregateOptionBRun({
       agentosVersion,
       ...(agentosCommit ? { agentosCommit } : {}),
       ...(benchCommit ? { benchCommit } : {}),
-      shards: suiteCfg.shards,
-      embedderModel,
+      shards: shardFiles.length,
+      embedderModel: normalizeEmbedderModelId(embedderModel) ?? embedderModel,
       rerankMode,
       primaryJudgeModel,
       secondaryOpenAiJudgeModel: secondaryJudgeModel,
@@ -736,14 +920,10 @@ export async function aggregateOptionBRun({
     },
     configurations: {
       [configKey]: {
-        publicName: `cognitive-memory-hybrid + ${rerankMode === 'local' ? 'local MiniLM-L6 ONNX cross-encoder ($0)' : 'Cohere rerank-v3.5'} (${readerModel} single reader)`,
-        architecture:
-          'Single-reader retrieve-then-read pipeline over AgentOS Cognitive Memory (haystack ingest + BM25/dense hybrid recall + RRF fusion + cross-encoder rerank, zero per-category reader routing)',
+        publicName: rerankerAttr.publicName,
+        architecture: rerankerAttr.architecture,
         readerModel,
-        reranker:
-          rerankMode === 'local'
-            ? 'local:cross-encoder/ms-marco-MiniLM-L6-v2@233902d25c440f23af6f7d6e94d2946bac0bee0a'
-            : 'cohere:rerank-v3.5',
+        reranker: rerankerAttr.reranker,
         replayMode: 'ingest',
         totalCases,
         passedCases,
@@ -809,11 +989,10 @@ export async function aggregateOptionBRun({
           },
           auditUsd: Number(fprAuditUsd.toFixed(4)),
         },
-        p50LatencyMs: Math.round(percentile(latenciesAsc, 0.5)),
-        p95LatencyMs: Math.round(percentile(latenciesAsc, 0.95)),
+        p50LatencyMs: Math.round(percentile(latenciesAsc, 50)),
+        p95LatencyMs: Math.round(percentile(latenciesAsc, 95)),
         meanLatencyMs: Math.round(mean(latenciesAsc)),
-        latencyScope:
-          'End-to-end per case: haystack ingest + hybrid recall + cross-encoder rerank + reader generation (prior to judge scoring)',
+        latencyScope: rerankerAttr.latencyScope,
         totalUsd: primaryTotalUsd,
         allInAuditTotalUsd: allInTotalUsd,
         maxUsdCap: suiteCfg.maxUsd,
@@ -978,8 +1157,9 @@ if (isDirectCli) {
     if (!cli.shardsDir) {
       throw new Error('--shards-dir is required in aggregate mode');
     }
+    resolveOptionBRerankerAttribution(cli.rerank, cli.reader);
     const entries = (await fs.readdir(cli.shardsDir))
-      .filter((f) => f.endsWith('.json'))
+      .filter((f) => f.endsWith('.json') && !/^shard-ids-/i.test(f))
       .sort()
       .map((f) => path.join(cli.shardsDir, f));
     if (entries.length === 0) {

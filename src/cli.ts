@@ -75,6 +75,7 @@ import { parseMemoryFraming, type MemoryFraming } from './drivers/memoryFraming.
 import { parseStoreRecallMode, type StoreRecallMode } from './drivers/storeProvider.js';
 import { agentMemoryControlProblem, parseShardSpec } from './core/BenchmarkRunner.js';
 import { disposeSharedLocalRerankers } from './cognitive/createCognitiveManager.js';
+import { CharHashEmbedder } from './cognitive/charHashEmbedder.js';
 
 /** The recall options a souled agent's cognitive memory takes (`--souled-mode gmi-memory`), by attribute name. */
 const SOULED_RECALL_OPTIONS: ReadonlySet<string> = new Set([
@@ -1850,11 +1851,9 @@ export function buildCli(): Command {
         }
       }
 
-      // Optional real embedder for the full-cognitive path. When the
-      // flag is absent the adapter falls back to CharHashEmbedder,
-      // which is fine for smoke tests but not for publishable numbers.
-      // A persistent on-disk embedding cache wraps the real embedder
-      // so re-runs reuse previously-embedded chunks at zero cost.
+      // Real embedder for the full-cognitive path. Scored runs require
+      // `--embedder-model`; only `--dry-run` explicitly substitutes the
+      // deterministic 128-dim CharHashEmbedder stub.
       let embedder: IEmbeddingManager | undefined;
       if (opts.embedderModel && !opts.dryRun) {
         const inner = createOpenAIEmbedderFromEnv(opts.embedderModel as string);
@@ -1862,6 +1861,8 @@ export function buildCli(): Command {
           cacheDir: path.join(resolveDataDir(opts.dataDir), '.embedding-cache'),
           modelId: opts.embedderModel as string,
         });
+      } else if (opts.dryRun) {
+        embedder = new CharHashEmbedder();
       }
 
       // Optional session-level contextual-retrieval summarizer

@@ -1,13 +1,48 @@
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { encode, decode } from 'gpt-tokenizer';
 import { requireValue, dimensions, embeddingModel, fake } from './api.mjs';
-import { controlOf, identity, outline, readable, stateIn, stateOf, withoutValue } from './outline.mjs';
+
+const vendorPackage = new URL('../agentos/package.json', import.meta.url);
+const runtimeResolver = createRequire(
+  existsSync(fileURLToPath(vendorPackage)) ? vendorPackage : import.meta.url,
+);
+let hasVendorPageAtlas = false;
+try {
+  runtimeResolver.resolve('@framers/agentos/memory/page-atlas');
+  hasVendorPageAtlas = true;
+} catch {
+  hasVendorPageAtlas = false;
+}
+
+const outlineHelpers =
+  hasVendorPageAtlas ||
+  process.env.LME_REQUIRE_VENDOR === '1' ||
+  process.env.AGENTOS_STANDALONE_BUNDLE === '1'
+    ? (await import('./runtime.mjs')).pageAtlas
+    : await import('./outline.mjs');
+
+export const {
+  controlOf,
+  identity,
+  outline,
+  readable,
+  stateIn,
+  stateOf,
+  withoutValue,
+} = outlineHelpers;
+export const outlineAccessibilityTree = outlineHelpers.outlineAccessibilityTree ?? outline;
+export const readableAction = outlineHelpers.readableAction ?? readable;
+export const unnumbered = outlineHelpers.unnumbered;
+export const place = outlineHelpers.place;
 
 export function keyFor(trajectory, model) {
   const { id } = trajectory;
   requireValue(typeof id === 'string' && /^[\w.-]+$/.test(id), 'Invalid trajectory id');
   const digest = createHash('sha256')
-    .update(JSON.stringify([11, model, embeddingModel, dimensions, fake, trajectory])).digest('hex');
+    .update(JSON.stringify([12, model, embeddingModel, dimensions, fake, trajectory])).digest('hex');
   return id + '-' + digest;
 }
 
@@ -171,13 +206,13 @@ export function sliceSession(trajectory) {
     const step = state.step ?? state.state_index;
     const rawUrl = state.url || startUrl || '(unknown URL)';
     const url = address(rawUrl);
-    const { title: heading, lines, held, names, elements } = outline(state.accessibility_tree ?? '');
+    const { title: heading, lines, held, names, elements } = outline(state.accessibility_tree ?? state.text ?? '');
     const title = heading || url;
     const location = title + ' (' + url + ')';
     const pageKey = JSON.stringify([heading, rawUrl]);
     const action = state.action ? readable(state.action, previous?.elements, elements) : '(start)';
     // The recorded reasoning also mentions element ids, which name nothing outside that page.
-    const thought = (state.thought || '').replace(/\s*\(?\bbid\b\s*[=:]?\s*['"]?[\w.-]+['"]?\)?/gi, '');
+    const thought = (state.thought || state.thoughts || '').replace(/\s*\(?\bbid\b\s*[=:]?\s*['"]?[\w.-]+['"]?\)?/gi, '');
     const kind = kindOf(title, rawUrl);
     if (!pages.has(pageKey)) pages.set(pageKey, { title, url, kind, names: new Set(), shown: new Map(), lines: new Map(), beyond: new Set() });
     const page = pages.get(pageKey);

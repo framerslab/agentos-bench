@@ -56,9 +56,10 @@ export interface LocomoAdapterOptions {
   maxAnswerTokens?: number;
   /**
    * Optional {@link IEmbeddingManager} used in the full-cognitive path.
-   * Defaults to the CharHashEmbedder stub when omitted.
    */
   embedder?: IEmbeddingManager;
+  /** Explicit unit-test opt-in allowing CharHashEmbedder when `embedder` is omitted. */
+  allowCharHashFallback?: boolean;
   /**
    * Optional session-level contextual-retrieval summarizer
    * (`@framers/agentos/memory`). Threaded through to
@@ -217,6 +218,10 @@ export class Locomo implements IBenchmark {
         this.opts.observerReflectorReplaceEnabled,
         this.opts.factGraphIngestEnabled,
         this.opts.graphActivationEnabled,
+        undefined,
+        undefined,
+        undefined,
+        this.opts.allowCharHashFallback,
       );
       system = out.prompt;
       runMeta.replayStats = out.replayStats;

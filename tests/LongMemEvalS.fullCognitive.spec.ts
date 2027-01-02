@@ -101,7 +101,7 @@ describe('LongMemEvalS full-cognitive path', () => {
       judge: new LongMemEvalJudge({ reader: judgeMock }),
     });
 
-    const result = await runner.run(new LongMemEvalS({ reader: readerMock, variant: 's' }), {
+    const result = await runner.run(new LongMemEvalS({ reader: readerMock, variant: 's', allowCharHashFallback: true }), {
       reader: 'claude-sonnet-4-6',
       memoryMode: 'full-cognitive',
       replayMode: 'observe',
@@ -154,12 +154,12 @@ describe('LongMemEvalS full-cognitive path', () => {
       judge: new LongMemEvalJudge({ reader: judgeMock }),
     });
 
-    const cognitive = await runner.run(new LongMemEvalS({ reader: readerMock, variant: 's' }), {
+    const cognitive = await runner.run(new LongMemEvalS({ reader: readerMock, variant: 's', allowCharHashFallback: true }), {
       reader: 'claude-sonnet-4-6',
       memoryMode: 'full-cognitive',
       replayMode: 'observe',
     });
-    const base = await runner.run(new LongMemEvalS({ reader: readerMock, variant: 's' }), {
+    const base = await runner.run(new LongMemEvalS({ reader: readerMock, variant: 's', allowCharHashFallback: true }), {
       reader: 'claude-sonnet-4-6',
       memoryMode: 'base-memory',
       replayMode: 'ingest',
@@ -207,7 +207,7 @@ describe('LongMemEvalS full-cognitive path', () => {
       scratchRoot,
     });
 
-    await runner.run(new LongMemEvalS({ reader: readerMock, variant: 's' }), {
+    await runner.run(new LongMemEvalS({ reader: readerMock, variant: 's', allowCharHashFallback: true }), {
       reader: 'claude-sonnet-4-6',
       memoryMode: 'full-cognitive',
       replayMode: 'observe',

@@ -2,6 +2,7 @@
   "schemaVersion": "agentos-bench-receipt/2026-12.2",
   "benchmark": "longmemeval-s",
   "suite": "longmemeval-s-n500",
+  "latencyPercentileAuditNote": "Historical commit 843a91aa passed p = 0.5 and p = 0.95 to percentile(sortedAsc, p) (which divides p / 100), so p50LatencyMs (3510) and p95LatencyMs (3549) in this receipt reflect the 0.5th and 0.95th percentiles prior to the 50 / 95 scale fix. meanLatencyMs (4,801 ms across n=500) and all accuracy, dual-judge, FPR, and USD fields are unaffected; use meanLatencyMs (4,801 ms) as the verified wall-clock summary until re-aggregated from per-case shards.",
   "dataset": {
     "name": "LongMemEval-S",
     "citation": "Wu et al., ICLR 2025 (https://arxiv.org/abs/2410.10813)",
@@ -100,6 +101,7 @@
       "p95LatencyMs": 3549,
       "meanLatencyMs": 4801,
       "latencyScope": "End-to-end per case: haystack ingest + hybrid recall + cross-encoder rerank + reader generation (prior to judge scoring)",
+      "latencyPercentileAuditNote": "Historical commit 843a91aa computed p50LatencyMs and p95LatencyMs with p = 0.5 / 0.95 instead of 50 / 95 (0.5th and 0.95th percentiles); meanLatencyMs (4,801 ms on n=500) is the verified wall-clock summary until re-aggregated from per-case shards.",
       "totalUsd": 7.007,
       "allInAuditTotalUsd": 7.2486,
       "maxUsdCap": 20,

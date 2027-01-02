@@ -20,6 +20,7 @@ describe('bench retrieval policy alignment', () => {
     const bench = new LongMemEvalS({
       reader: new MockReader('gpt-4o'),
       variant: 's',
+      allowCharHashFallback: true,
     });
 
     const testCase: BenchCase = {

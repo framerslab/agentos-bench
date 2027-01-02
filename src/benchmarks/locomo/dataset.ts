@@ -240,9 +240,16 @@ export function extractSessions(sample: RawLocomoSample): Session[] {
         typeof parsed.data.dia_id === 'string' && parsed.data.dia_id.trim().length > 0
           ? parsed.data.dia_id.trim()
           : undefined;
+      const blipCaption =
+        typeof parsed.data.blip_caption === 'string' && parsed.data.blip_caption.trim().length > 0
+          ? parsed.data.blip_caption.trim()
+          : '';
+      const turnText = blipCaption
+        ? `${parsed.data.text} [Shared image: ${blipCaption}]`
+        : parsed.data.text;
       turns.push({
         role: parsed.data.speaker.toLowerCase().includes('assistant') ? 'assistant' : 'user',
-        content: `${parsed.data.speaker}: ${parsed.data.text}`,
+        content: `${parsed.data.speaker}: ${turnText}`,
         ...(diaId !== undefined ? { diaId } : {}),
       });
     }
