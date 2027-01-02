@@ -149,6 +149,7 @@ export const tally = {
   without: 0,
   unverifiedQuotes: 0,
   again: 0,
+  settled: 0,
 };
 
 function correspond({ model, limit, tier }, budget, trace) {
@@ -298,21 +299,61 @@ async function read(settings, question, shown, look, send, trace, order) {
   }
   text = auditQuotes(text, seen, trace, look);
   const cited = citedIn(text, seen, look);
-  if (!settings.again || rounds || !text || !isUnresolvedAnalysis(text)) return { text, cited, seen, messages };
-  // An open analysis says what is missing. The pages it cites are read in full and the records are searched for the rest.
-  // Then the same request is made with those records first. It does not ask for a decision, and the answer may stay open.
-  const missing = text.match(/unresolved[\s*_]*:([^]*)$/i)?.[1]?.trim().slice(0, 400);
-  const fuller = look.whole(cited.map(({ id }) => id));
-  const found = await look.search([missing || question]);
-  const better = new Map();
-  for (const doc of [...fuller, ...found, ...look.first]) if (!better.has(doc.id)) better.set(doc.id, doc);
-  trace.push({ name: 'again', missing, pages: fuller.map(({ id }) => id) });
-  tally.again++;
+  const first = { text, cited, seen, messages };
+  if (!settings.again || rounds || !text || !isUnresolvedAnalysis(text)) return first;
+  try {
+    return (await lookAgain(settings, question, first, look, ask, send, trace, order)) ?? first;
+  } catch (error) {
+    if (!missed(error)) throw error;
+    return first;
+  }
+}
+
+const linesOf = doc => doc.text.split('\n').map(line => line.trim()).filter(Boolean);
+const plain = words => words.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+const whole = doc => doc.complete === true || doc.controlsComplete === true;
+
+// An open analysis says what is missing. The records are searched for that, and the shortened pages it cites are read
+// with more room. Only records with lines that the first request did not hold count as found, and without any the
+// analysis stays open. The same request is then made with the cited records as they were, the found ones and the rest.
+// Its answer counts only when it rests on a found record: it quotes a new line of one, or cites a page that is complete
+// now and was not before. So a second request never stands for a second draw on the same evidence.
+async function lookAgain({ tokens, effort }, question, first, look, ask, send, trace, order) {
+  const gap = first.text.slice(first.text.toLowerCase().lastIndexOf('unresolved:') + 11).replace(/\s+/g, ' ').trim();
+  const held = new Map([...first.seen.values()].map(doc => [doc.id, doc]));
+  const old = new Set([...held.values()].flatMap(linesOf));
+  const candidates = [...look.whole(first.cited.map(({ id }) => id)), ...(await look.search([gap.slice(-600) || question]))];
+  const found = new Map();
+  for (const doc of candidates) {
+    const fresh = linesOf(doc).filter(line => !old.has(line));
+    const nowWhole = Boolean(doc.page) && whole(doc) && !(held.has(doc.id) && whole(held.get(doc.id)));
+    if ((fresh.length || nowWhole) && !found.has(doc.id)) found.set(doc.id, { doc, fresh: plain(fresh.join('\n')), nowWhole });
+  }
+  trace.push({ name: 'again', gap, found: [...found.keys()] });
+  if (!found.size) return undefined;
+  const records = new Map();
+  const add = doc => records.has(doc.id) || records.set(doc.id, doc);
+  for (const doc of first.cited) add(found.get(doc.id)?.doc ?? doc);
+  for (const { doc } of found.values()) add(doc);
+  for (const doc of look.first) add(doc);
   const known = new Map();
-  messages = ask('Records found for the question as it stands\n\n' + write(better.values(), known, tokens, { above: new Set(), order }), reminder);
-  const second = auditQuotes(textOf(await send(messages, effort)), known, trace, look);
-  if (!second) return { text, cited, seen, messages };
-  return { text: second, cited: citedIn(second, known, look), seen: known, messages };
+  const shown = write(records.values(), known, tokens, { above: new Set(), order });
+  // What the first analysis cited has to be in front of the second one too.
+  if (first.cited.some(({ id }) => !known.has(id))) return undefined;
+  tally.again++;
+  const messages = ask('Records found for the question as it stands\n\n' + shown, reminder);
+  const text = auditQuotes(textOf(await send(messages, effort)), known, trace, look);
+  if (!text || isUnresolvedAnalysis(text)) return undefined;
+  const cited = citedIn(text, known, look);
+  const quotes = [...text.matchAll(/["“]([^"“”\n]{3,})["”]/g)].map(([, words]) => plain(words));
+  const rests = cited.some(({ id }) => {
+    const hit = found.get(id);
+    return hit && (hit.nowWhole || quotes.some(words => hit.fresh.includes(words)));
+  });
+  trace.push({ name: 'again_rests_on_found', rests });
+  if (!rests) return undefined;
+  tally.settled++;
+  return { text, cited, seen: known, messages };
 }
 
 const orders = [
