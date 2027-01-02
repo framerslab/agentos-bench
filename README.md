@@ -294,7 +294,10 @@ node vendors/run-gmi-vs-agent-eval.mjs \
   --model gpt-4o-mini-2024-07-18 \
   --embedder text-embedding-3-small \
   --primary-judge gpt-6.2-sol --secondary-judge gpt-4o-2024-08-06 \
-  --rerank local --max-usd 5.0 --output results/2026-12/gmi-vs-agent-eval.json
+  --rerank local --max-usd 5.0 --output results/2027-01/gmi-vs-agent-eval.json
+
+# Regenerate or verify zero drift across Markdown summaries and light/dark 4-arm SVGs
+node scripts/sync-gmi-vs-agent-results.mjs --check
 ```
 
 ---

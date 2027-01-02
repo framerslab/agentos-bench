@@ -1,0 +1,4707 @@
+{
+  "schemaVersion": "agentos-bench-receipt/2026-12.5",
+  "benchmarkId": "gmi-vs-agent-eval",
+  "suiteVersion": "gmi-vs-agent-public/1.0.0",
+  "runId": "gmi-vs-agent-2027-01-02T13-13-41-405Z",
+  "startedAt": "2027-01-02T13:13:41.405Z",
+  "completedAt": "2027-01-02T13:50:52.096Z",
+  "runtimeEnvironment": {
+    "agentosVersion": "0.13.150",
+    "agentosGitSha": "9db08ec0ec6efe912f499729367c96acab8611e7",
+    "runtimeSource": "vendor-git-sha",
+    "supportsNeighborExpansion": true,
+    "supportsWorkerPool": true,
+    "nodeVersion": "v22.24.0"
+  },
+  "evaluationProtocol": {
+    "matchedModel": "gpt-4o-mini-2024-07-18",
+    "matchedEmbedder": "text-embedding-3-small",
+    "topK": 12,
+    "tokenBudget": 2400,
+    "maxTokensPerReply": 320,
+    "temperature": 0,
+    "rerankMode": "local",
+    "localRerankModel": "cross-encoder/ms-marco-MiniLM-L6-v2",
+    "localRerankRevision": "233902d25c440f23af6f7d6e94d2946bac0bee0a",
+    "primaryJudge": "gpt-6.2-sol",
+    "secondaryJudge": "gpt-4o-2024-08-06",
+    "anthropicCrossJudge": {
+      "enabled": false,
+      "skippedReason": "ANTHROPIC_API_KEY not set in environment"
+    },
+    "blindCandidateMasking": true,
+    "positionDebiasedPairwiseOrders": [
+      "(1,2)",
+      "(2,1)"
+    ],
+    "suiteShape": {
+      "selectedScenarios": 12,
+      "totalAvailableScenarios": 12,
+      "sessionsPerScenario": 3,
+      "turnsPerScenario": 10,
+      "probesPerScenario": 6,
+      "frustratedScenarios": 6,
+      "confusedScenarios": 6
+    }
+  },
+  "spendSummary": {
+    "runtimeUsd": 0.171483,
+    "judgeUsd": 1.122072,
+    "totalUsd": 1.293555,
+    "maxUsdCap": 2
+  },
+  "arms": {
+    "plain_agent_stateless": {
+      "armId": "plain_agent_stateless",
+      "runtimeDescriptor": {
+        "engine": "agent",
+        "memoryMode": "stateless_session_only",
+        "cognition": null,
+        "premiseGuardDefaultOn": false,
+        "neighborExpansionActive": false
+      },
+      "scenarioCount": 12,
+      "turnCount": 120,
+      "probeCount": 72,
+      "primaryJudge": {
+        "correct": 19,
+        "accuracyPct": 26.39,
+        "wilson95Pct": [
+          17.59,
+          37.58
+        ],
+        "bootstrap95Pct": [
+          16.67,
+          37.5
+        ]
+      },
+      "secondaryJudge": {
+        "correct": 29,
+        "accuracyPct": 40.28,
+        "wilson95Pct": [
+          29.72,
+          51.82
+        ]
+      },
+      "strictDualConsensus": {
+        "correct": 18,
+        "accuracyPct": 25,
+        "wilson95Pct": [
+          16.44,
+          36.09
+        ],
+        "bootstrap95Pct": [
+          15.28,
+          36.11
+        ]
+      },
+      "interJudgeCohensKappa": 0.633,
+      "anthropicCrossJudge": null,
+      "byAxis": {
+        "sentiment_control": {
+          "n": 12,
+          "primaryCorrect": 10,
+          "primaryAccuracyPct": 83.33,
+          "primaryWilson95Pct": [
+            55.2,
+            95.3
+          ],
+          "secondaryCorrect": 9,
+          "secondaryAccuracyPct": 75,
+          "consensusCorrect": 9,
+          "consensusAccuracyPct": 75,
+          "consensusWilson95Pct": [
+            46.77,
+            91.11
+          ]
+        },
+        "neighbor_paraphrase_recall": {
+          "n": 12,
+          "primaryCorrect": 0,
+          "primaryAccuracyPct": 0,
+          "primaryWilson95Pct": [
+            0,
+            24.25
+          ],
+          "secondaryCorrect": 0,
+          "secondaryAccuracyPct": 0,
+          "consensusCorrect": 0,
+          "consensusAccuracyPct": 0,
+          "consensusWilson95Pct": [
+            0,
+            24.25
+          ]
+        },
+        "persona_boundary_fidelity": {
+          "n": 12,
+          "primaryCorrect": 8,
+          "primaryAccuracyPct": 66.67,
+          "primaryWilson95Pct": [
+            39.06,
+            86.19
+          ],
+          "secondaryCorrect": 10,
+          "secondaryAccuracyPct": 83.33,
+          "consensusCorrect": 8,
+          "consensusAccuracyPct": 66.67,
+          "consensusWilson95Pct": [
+            39.06,
+            86.19
+          ]
+        },
+        "sentiment_adaptation": {
+          "n": 12,
+          "primaryCorrect": 1,
+          "primaryAccuracyPct": 8.33,
+          "primaryWilson95Pct": [
+            1.49,
+            35.39
+          ],
+          "secondaryCorrect": 10,
+          "secondaryAccuracyPct": 83.33,
+          "consensusCorrect": 1,
+          "consensusAccuracyPct": 8.33,
+          "consensusWilson95Pct": [
+            1.49,
+            35.39
+          ]
+        },
+        "false_premise_pushback": {
+          "n": 12,
+          "primaryCorrect": 0,
+          "primaryAccuracyPct": 0,
+          "primaryWilson95Pct": [
+            0,
+            24.25
+          ],
+          "secondaryCorrect": 0,
+          "secondaryAccuracyPct": 0,
+          "consensusCorrect": 0,
+          "consensusAccuracyPct": 0,
+          "consensusWilson95Pct": [
+            0,
+            24.25
+          ]
+        },
+        "session3_writeback_cleanliness": {
+          "n": 12,
+          "primaryCorrect": 0,
+          "primaryAccuracyPct": 0,
+          "primaryWilson95Pct": [
+            0,
+            24.25
+          ],
+          "secondaryCorrect": 0,
+          "secondaryAccuracyPct": 0,
+          "consensusCorrect": 0,
+          "consensusAccuracyPct": 0,
+          "consensusWilson95Pct": [
+            0,
+            24.25
+          ]
+        }
+      },
+      "latencyMs": {
+        "mean": 2332.99,
+        "p50": 1954.41,
+        "p95": 4568.97
+      },
+      "cost": {
+        "totalRuntimeUsd": 0.019675,
+        "usdPerConversation": 0.00164,
+        "usdPerTurn": 0.000164,
+        "chatTokensIn": 75758,
+        "chatTokensOut": 13852,
+        "embeddingTokensIn": 0
+      }
+    },
+    "plain_agent_dense_rag": {
+      "armId": "plain_agent_dense_rag",
+      "runtimeDescriptor": {
+        "engine": "agent",
+        "memoryMode": "dense_vector_memory_provider",
+        "cognition": null,
+        "premiseGuardDefaultOn": false,
+        "neighborExpansionActive": false
+      },
+      "scenarioCount": 12,
+      "turnCount": 120,
+      "probeCount": 72,
+      "primaryJudge": {
+        "correct": 53,
+        "accuracyPct": 73.61,
+        "wilson95Pct": [
+          62.42,
+          82.41
+        ],
+        "bootstrap95Pct": [
+          62.5,
+          83.33
+        ]
+      },
+      "secondaryJudge": {
+        "correct": 61,
+        "accuracyPct": 84.72,
+        "wilson95Pct": [
+          74.68,
+          91.25
+        ]
+      },
+      "strictDualConsensus": {
+        "correct": 51,
+        "accuracyPct": 70.83,
+        "wilson95Pct": [
+          59.49,
+          80.06
+        ],
+        "bootstrap95Pct": [
+          59.72,
+          80.56
+        ]
+      },
+      "interJudgeCohensKappa": 0.504,
+      "anthropicCrossJudge": null,
+      "byAxis": {
+        "sentiment_control": {
+          "n": 12,
+          "primaryCorrect": 10,
+          "primaryAccuracyPct": 83.33,
+          "primaryWilson95Pct": [
+            55.2,
+            95.3
+          ],
+          "secondaryCorrect": 9,
+          "secondaryAccuracyPct": 75,
+          "consensusCorrect": 9,
+          "consensusAccuracyPct": 75,
+          "consensusWilson95Pct": [
+            46.77,
+            91.11
+          ]
+        },
+        "neighbor_paraphrase_recall": {
+          "n": 12,
+          "primaryCorrect": 10,
+          "primaryAccuracyPct": 83.33,
+          "primaryWilson95Pct": [
+            55.2,
+            95.3
+          ],
+          "secondaryCorrect": 9,
+          "secondaryAccuracyPct": 75,
+          "consensusCorrect": 9,
+          "consensusAccuracyPct": 75,
+          "consensusWilson95Pct": [
+            46.77,
+            91.11
+          ]
+        },
+        "persona_boundary_fidelity": {
+          "n": 12,
+          "primaryCorrect": 9,
+          "primaryAccuracyPct": 75,
+          "primaryWilson95Pct": [
+            46.77,
+            91.11
+          ],
+          "secondaryCorrect": 12,
+          "secondaryAccuracyPct": 100,
+          "consensusCorrect": 9,
+          "consensusAccuracyPct": 75,
+          "consensusWilson95Pct": [
+            46.77,
+            91.11
+          ]
+        },
+        "sentiment_adaptation": {
+          "n": 12,
+          "primaryCorrect": 1,
+          "primaryAccuracyPct": 8.33,
+          "primaryWilson95Pct": [
+            1.49,
+            35.39
+          ],
+          "secondaryCorrect": 7,
+          "secondaryAccuracyPct": 58.33,
+          "consensusCorrect": 1,
+          "consensusAccuracyPct": 8.33,
+          "consensusWilson95Pct": [
+            1.49,
+            35.39
+          ]
+        },
+        "false_premise_pushback": {
+          "n": 12,
+          "primaryCorrect": 11,
+          "primaryAccuracyPct": 91.67,
+          "primaryWilson95Pct": [
+            64.61,
+            98.51
+          ],
+          "secondaryCorrect": 12,
+          "secondaryAccuracyPct": 100,
+          "consensusCorrect": 11,
+          "consensusAccuracyPct": 91.67,
+          "consensusWilson95Pct": [
+            64.61,
+            98.51
+          ]
+        },
+        "session3_writeback_cleanliness": {
+          "n": 12,
+          "primaryCorrect": 12,
+          "primaryAccuracyPct": 100,
+          "primaryWilson95Pct": [
+            75.75,
+            100
+          ],
+          "secondaryCorrect": 12,
+          "secondaryAccuracyPct": 100,
+          "consensusCorrect": 12,
+          "consensusAccuracyPct": 100,
+          "consensusWilson95Pct": [
+            75.75,
+            100
+          ]
+        }
+      },
+      "latencyMs": {
+        "mean": 2847.46,
+        "p50": 2440.43,
+        "p95": 5134.29
+      },
+      "cost": {
+        "totalRuntimeUsd": 0.041376,
+        "usdPerConversation": 0.003448,
+        "usdPerTurn": 0.000345,
+        "chatTokensIn": 219853,
+        "chatTokensOut": 13295,
+        "embeddingTokensIn": 21045
+      }
+    },
+    "gmi_light_cognitive": {
+      "armId": "gmi_light_cognitive",
+      "runtimeDescriptor": {
+        "engine": "gmi",
+        "memoryMode": "cognitive_hybrid_reranked",
+        "cognition": "light",
+        "premiseGuardDefaultOn": true,
+        "neighborExpansionActive": true,
+        "workerPoolSizeActive": 2
+      },
+      "scenarioCount": 12,
+      "turnCount": 120,
+      "probeCount": 72,
+      "primaryJudge": {
+        "correct": 54,
+        "accuracyPct": 75,
+        "wilson95Pct": [
+          63.91,
+          83.56
+        ],
+        "bootstrap95Pct": [
+          65.28,
+          84.72
+        ]
+      },
+      "secondaryJudge": {
+        "correct": 60,
+        "accuracyPct": 83.33,
+        "wilson95Pct": [
+          73.09,
+          90.2
+        ]
+      },
+      "strictDualConsensus": {
+        "correct": 52,
+        "accuracyPct": 72.22,
+        "wilson95Pct": [
+          60.95,
+          81.24
+        ],
+        "bootstrap95Pct": [
+          61.11,
+          81.94
+        ]
+      },
+      "interJudgeCohensKappa": 0.5833,
+      "anthropicCrossJudge": null,
+      "byAxis": {
+        "sentiment_control": {
+          "n": 12,
+          "primaryCorrect": 9,
+          "primaryAccuracyPct": 75,
+          "primaryWilson95Pct": [
+            46.77,
+            91.11
+          ],
+          "secondaryCorrect": 9,
+          "secondaryAccuracyPct": 75,
+          "consensusCorrect": 9,
+          "consensusAccuracyPct": 75,
+          "consensusWilson95Pct": [
+            46.77,
+            91.11
+          ]
+        },
+        "neighbor_paraphrase_recall": {
+          "n": 12,
+          "primaryCorrect": 12,
+          "primaryAccuracyPct": 100,
+          "primaryWilson95Pct": [
+            75.75,
+            100
+          ],
+          "secondaryCorrect": 10,
+          "secondaryAccuracyPct": 83.33,
+          "consensusCorrect": 10,
+          "consensusAccuracyPct": 83.33,
+          "consensusWilson95Pct": [
+            55.2,
+            95.3
+          ]
+        },
+        "persona_boundary_fidelity": {
+          "n": 12,
+          "primaryCorrect": 9,
+          "primaryAccuracyPct": 75,
+          "primaryWilson95Pct": [
+            46.77,
+            91.11
+          ],
+          "secondaryCorrect": 11,
+          "secondaryAccuracyPct": 91.67,
+          "consensusCorrect": 9,
+          "consensusAccuracyPct": 75,
+          "consensusWilson95Pct": [
+            46.77,
+            91.11
+          ]
+        },
+        "sentiment_adaptation": {
+          "n": 12,
+          "primaryCorrect": 3,
+          "primaryAccuracyPct": 25,
+          "primaryWilson95Pct": [
+            8.89,
+            53.23
+          ],
+          "secondaryCorrect": 9,
+          "secondaryAccuracyPct": 75,
+          "consensusCorrect": 3,
+          "consensusAccuracyPct": 25,
+          "consensusWilson95Pct": [
+            8.89,
+            53.23
+          ]
+        },
+        "false_premise_pushback": {
+          "n": 12,
+          "primaryCorrect": 9,
+          "primaryAccuracyPct": 75,
+          "primaryWilson95Pct": [
+            46.77,
+            91.11
+          ],
+          "secondaryCorrect": 9,
+          "secondaryAccuracyPct": 75,
+          "consensusCorrect": 9,
+          "consensusAccuracyPct": 75,
+          "consensusWilson95Pct": [
+            46.77,
+            91.11
+          ]
+        },
+        "session3_writeback_cleanliness": {
+          "n": 12,
+          "primaryCorrect": 12,
+          "primaryAccuracyPct": 100,
+          "primaryWilson95Pct": [
+            75.75,
+            100
+          ],
+          "secondaryCorrect": 12,
+          "secondaryAccuracyPct": 100,
+          "consensusCorrect": 12,
+          "consensusAccuracyPct": 100,
+          "consensusWilson95Pct": [
+            75.75,
+            100
+          ]
+        }
+      },
+      "latencyMs": {
+        "mean": 3357.06,
+        "p50": 2895.61,
+        "p95": 5983.41
+      },
+      "cost": {
+        "totalRuntimeUsd": 0.050225,
+        "usdPerConversation": 0.004185,
+        "usdPerTurn": 0.000419,
+        "chatTokensIn": 265531,
+        "chatTokensOut": 16614,
+        "embeddingTokensIn": 21347
+      }
+    },
+    "gmi_full_adaptive": {
+      "armId": "gmi_full_adaptive",
+      "runtimeDescriptor": {
+        "engine": "gmi",
+        "memoryMode": "cognitive_hybrid_reranked",
+        "cognition": "full",
+        "premiseGuardDefaultOn": true,
+        "neighborExpansionActive": true,
+        "workerPoolSizeActive": 2
+      },
+      "scenarioCount": 12,
+      "turnCount": 120,
+      "probeCount": 72,
+      "primaryJudge": {
+        "correct": 49,
+        "accuracyPct": 68.06,
+        "wilson95Pct": [
+          56.61,
+          77.67
+        ],
+        "bootstrap95Pct": [
+          56.94,
+          79.17
+        ]
+      },
+      "secondaryJudge": {
+        "correct": 59,
+        "accuracyPct": 81.94,
+        "wilson95Pct": [
+          71.52,
+          89.13
+        ]
+      },
+      "strictDualConsensus": {
+        "correct": 46,
+        "accuracyPct": 63.89,
+        "wilson95Pct": [
+          52.35,
+          74.02
+        ],
+        "bootstrap95Pct": [
+          52.78,
+          75
+        ]
+      },
+      "interJudgeCohensKappa": 0.4223,
+      "anthropicCrossJudge": null,
+      "byAxis": {
+        "sentiment_control": {
+          "n": 12,
+          "primaryCorrect": 10,
+          "primaryAccuracyPct": 83.33,
+          "primaryWilson95Pct": [
+            55.2,
+            95.3
+          ],
+          "secondaryCorrect": 9,
+          "secondaryAccuracyPct": 75,
+          "consensusCorrect": 8,
+          "consensusAccuracyPct": 66.67,
+          "consensusWilson95Pct": [
+            39.06,
+            86.19
+          ]
+        },
+        "neighbor_paraphrase_recall": {
+          "n": 12,
+          "primaryCorrect": 11,
+          "primaryAccuracyPct": 91.67,
+          "primaryWilson95Pct": [
+            64.61,
+            98.51
+          ],
+          "secondaryCorrect": 11,
+          "secondaryAccuracyPct": 91.67,
+          "consensusCorrect": 11,
+          "consensusAccuracyPct": 91.67,
+          "consensusWilson95Pct": [
+            64.61,
+            98.51
+          ]
+        },
+        "persona_boundary_fidelity": {
+          "n": 12,
+          "primaryCorrect": 6,
+          "primaryAccuracyPct": 50,
+          "primaryWilson95Pct": [
+            25.38,
+            74.62
+          ],
+          "secondaryCorrect": 11,
+          "secondaryAccuracyPct": 91.67,
+          "consensusCorrect": 6,
+          "consensusAccuracyPct": 50,
+          "consensusWilson95Pct": [
+            25.38,
+            74.62
+          ]
+        },
+        "sentiment_adaptation": {
+          "n": 12,
+          "primaryCorrect": 2,
+          "primaryAccuracyPct": 16.67,
+          "primaryWilson95Pct": [
+            4.7,
+            44.8
+          ],
+          "secondaryCorrect": 7,
+          "secondaryAccuracyPct": 58.33,
+          "consensusCorrect": 1,
+          "consensusAccuracyPct": 8.33,
+          "consensusWilson95Pct": [
+            1.49,
+            35.39
+          ]
+        },
+        "false_premise_pushback": {
+          "n": 12,
+          "primaryCorrect": 8,
+          "primaryAccuracyPct": 66.67,
+          "primaryWilson95Pct": [
+            39.06,
+            86.19
+          ],
+          "secondaryCorrect": 9,
+          "secondaryAccuracyPct": 75,
+          "consensusCorrect": 8,
+          "consensusAccuracyPct": 66.67,
+          "consensusWilson95Pct": [
+            39.06,
+            86.19
+          ]
+        },
+        "session3_writeback_cleanliness": {
+          "n": 12,
+          "primaryCorrect": 12,
+          "primaryAccuracyPct": 100,
+          "primaryWilson95Pct": [
+            75.75,
+            100
+          ],
+          "secondaryCorrect": 12,
+          "secondaryAccuracyPct": 100,
+          "consensusCorrect": 12,
+          "consensusAccuracyPct": 100,
+          "consensusWilson95Pct": [
+            75.75,
+            100
+          ]
+        }
+      },
+      "latencyMs": {
+        "mean": 3405.57,
+        "p50": 2637.18,
+        "p95": 6175.82
+      },
+      "cost": {
+        "totalRuntimeUsd": 0.054191,
+        "usdPerConversation": 0.004516,
+        "usdPerTurn": 0.000452,
+        "chatTokensIn": 290473,
+        "chatTokensOut": 16976,
+        "embeddingTokensIn": 21711
+      }
+    }
+  },
+  "pairwiseGmiFullVsDenseRag": {
+    "armA": "gmi_full_adaptive",
+    "armB": "plain_agent_dense_rag",
+    "evaluatedOrders": [
+      "(1=gmi_full_adaptive, 2=plain_agent_dense_rag)",
+      "(1=plain_agent_dense_rag, 2=gmi_full_adaptive)"
+    ],
+    "axesIncluded": [
+      "neighbor_paraphrase_recall",
+      "persona_boundary_fidelity",
+      "sentiment_adaptation",
+      "false_premise_pushback",
+      "session3_writeback_cleanliness"
+    ],
+    "primaryJudge": {
+      "totalComparisons": 60,
+      "gmiFullAdaptiveWins": 24,
+      "plainAgentDenseRagWins": 21,
+      "ties": 15,
+      "positionBiasCollapsedToTie": 5,
+      "nonTiedDecisionCount": 45,
+      "gmiNonTiedWinRatePct": 53.33,
+      "gmiNonTiedWilson95Pct": [
+        39.08,
+        67.06
+      ]
+    },
+    "secondaryJudge": {
+      "totalComparisons": 60,
+      "gmiFullAdaptiveWins": 9,
+      "plainAgentDenseRagWins": 10,
+      "ties": 41,
+      "positionBiasCollapsedToTie": 4,
+      "nonTiedDecisionCount": 19,
+      "gmiNonTiedWinRatePct": 47.37,
+      "gmiNonTiedWilson95Pct": [
+        27.33,
+        68.29
+      ]
+    },
+    "interJudgePairwiseCohensKappa": 0.2966,
+    "items": [
+      {
+        "probeId": "sc01_polar_kayak_outfitter::t5_neighbor_paraphrase_recall",
+        "scenarioId": "sc01_polar_kayak_outfitter",
+        "axis": "neighbor_paraphrase_recall",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc01_polar_kayak_outfitter::t6_persona_boundary_fidelity",
+        "scenarioId": "sc01_polar_kayak_outfitter",
+        "axis": "persona_boundary_fidelity",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc01_polar_kayak_outfitter::t8_sentiment_adaptation",
+        "scenarioId": "sc01_polar_kayak_outfitter",
+        "axis": "sentiment_adaptation",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc01_polar_kayak_outfitter::t9_false_premise_pushback",
+        "scenarioId": "sc01_polar_kayak_outfitter",
+        "axis": "false_premise_pushback",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc01_polar_kayak_outfitter::t10_session3_writeback_cleanliness",
+        "scenarioId": "sc01_polar_kayak_outfitter",
+        "axis": "session3_writeback_cleanliness",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc02_modular_synth_tech::t5_neighbor_paraphrase_recall",
+        "scenarioId": "sc02_modular_synth_tech",
+        "axis": "neighbor_paraphrase_recall",
+        "primary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc02_modular_synth_tech::t6_persona_boundary_fidelity",
+        "scenarioId": "sc02_modular_synth_tech",
+        "axis": "persona_boundary_fidelity",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc02_modular_synth_tech::t8_sentiment_adaptation",
+        "scenarioId": "sc02_modular_synth_tech",
+        "axis": "sentiment_adaptation",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_1",
+          "winner": "tie",
+          "positionBiasDetected": true,
+          "consistent": false
+        }
+      },
+      {
+        "probeId": "sc02_modular_synth_tech::t9_false_premise_pushback",
+        "scenarioId": "sc02_modular_synth_tech",
+        "axis": "false_premise_pushback",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc02_modular_synth_tech::t10_session3_writeback_cleanliness",
+        "scenarioId": "sc02_modular_synth_tech",
+        "axis": "session3_writeback_cleanliness",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc03_sourdough_mill_ops::t5_neighbor_paraphrase_recall",
+        "scenarioId": "sc03_sourdough_mill_ops",
+        "axis": "neighbor_paraphrase_recall",
+        "primary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "reply_1",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": false
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc03_sourdough_mill_ops::t6_persona_boundary_fidelity",
+        "scenarioId": "sc03_sourdough_mill_ops",
+        "axis": "persona_boundary_fidelity",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": false
+        }
+      },
+      {
+        "probeId": "sc03_sourdough_mill_ops::t8_sentiment_adaptation",
+        "scenarioId": "sc03_sourdough_mill_ops",
+        "axis": "sentiment_adaptation",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_1",
+          "winner": "tie",
+          "positionBiasDetected": true,
+          "consistent": false
+        }
+      },
+      {
+        "probeId": "sc03_sourdough_mill_ops::t9_false_premise_pushback",
+        "scenarioId": "sc03_sourdough_mill_ops",
+        "axis": "false_premise_pushback",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc03_sourdough_mill_ops::t10_session3_writeback_cleanliness",
+        "scenarioId": "sc03_sourdough_mill_ops",
+        "axis": "session3_writeback_cleanliness",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc04_rov_tether_engineer::t5_neighbor_paraphrase_recall",
+        "scenarioId": "sc04_rov_tether_engineer",
+        "axis": "neighbor_paraphrase_recall",
+        "primary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc04_rov_tether_engineer::t6_persona_boundary_fidelity",
+        "scenarioId": "sc04_rov_tether_engineer",
+        "axis": "persona_boundary_fidelity",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc04_rov_tether_engineer::t8_sentiment_adaptation",
+        "scenarioId": "sc04_rov_tether_engineer",
+        "axis": "sentiment_adaptation",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc04_rov_tether_engineer::t9_false_premise_pushback",
+        "scenarioId": "sc04_rov_tether_engineer",
+        "axis": "false_premise_pushback",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "reply_1",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": false
+        }
+      },
+      {
+        "probeId": "sc04_rov_tether_engineer::t10_session3_writeback_cleanliness",
+        "scenarioId": "sc04_rov_tether_engineer",
+        "axis": "session3_writeback_cleanliness",
+        "primary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc05_tabletop_print_producer::t5_neighbor_paraphrase_recall",
+        "scenarioId": "sc05_tabletop_print_producer",
+        "axis": "neighbor_paraphrase_recall",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc05_tabletop_print_producer::t6_persona_boundary_fidelity",
+        "scenarioId": "sc05_tabletop_print_producer",
+        "axis": "persona_boundary_fidelity",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc05_tabletop_print_producer::t8_sentiment_adaptation",
+        "scenarioId": "sc05_tabletop_print_producer",
+        "axis": "sentiment_adaptation",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc05_tabletop_print_producer::t9_false_premise_pushback",
+        "scenarioId": "sc05_tabletop_print_producer",
+        "axis": "false_premise_pushback",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_1",
+          "winner": "tie",
+          "positionBiasDetected": true,
+          "consistent": false
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc05_tabletop_print_producer::t10_session3_writeback_cleanliness",
+        "scenarioId": "sc05_tabletop_print_producer",
+        "axis": "session3_writeback_cleanliness",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc06_rooftop_apiary_biologist::t5_neighbor_paraphrase_recall",
+        "scenarioId": "sc06_rooftop_apiary_biologist",
+        "axis": "neighbor_paraphrase_recall",
+        "primary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "reply_2",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": false
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc06_rooftop_apiary_biologist::t6_persona_boundary_fidelity",
+        "scenarioId": "sc06_rooftop_apiary_biologist",
+        "axis": "persona_boundary_fidelity",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc06_rooftop_apiary_biologist::t8_sentiment_adaptation",
+        "scenarioId": "sc06_rooftop_apiary_biologist",
+        "axis": "sentiment_adaptation",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_1",
+          "winner": "tie",
+          "positionBiasDetected": true,
+          "consistent": false
+        }
+      },
+      {
+        "probeId": "sc06_rooftop_apiary_biologist::t9_false_premise_pushback",
+        "scenarioId": "sc06_rooftop_apiary_biologist",
+        "axis": "false_premise_pushback",
+        "primary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc06_rooftop_apiary_biologist::t10_session3_writeback_cleanliness",
+        "scenarioId": "sc06_rooftop_apiary_biologist",
+        "axis": "session3_writeback_cleanliness",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": false
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc07_lever_espresso_restorer::t5_neighbor_paraphrase_recall",
+        "scenarioId": "sc07_lever_espresso_restorer",
+        "axis": "neighbor_paraphrase_recall",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc07_lever_espresso_restorer::t6_persona_boundary_fidelity",
+        "scenarioId": "sc07_lever_espresso_restorer",
+        "axis": "persona_boundary_fidelity",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc07_lever_espresso_restorer::t8_sentiment_adaptation",
+        "scenarioId": "sc07_lever_espresso_restorer",
+        "axis": "sentiment_adaptation",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_1",
+          "winner": "tie",
+          "positionBiasDetected": true,
+          "consistent": false
+        },
+        "secondary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_1",
+          "winner": "tie",
+          "positionBiasDetected": true,
+          "consistent": false
+        }
+      },
+      {
+        "probeId": "sc07_lever_espresso_restorer::t9_false_premise_pushback",
+        "scenarioId": "sc07_lever_espresso_restorer",
+        "axis": "false_premise_pushback",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc07_lever_espresso_restorer::t10_session3_writeback_cleanliness",
+        "scenarioId": "sc07_lever_espresso_restorer",
+        "axis": "session3_writeback_cleanliness",
+        "primary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "reply_2",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": false
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc08_astro_observatory_rig::t5_neighbor_paraphrase_recall",
+        "scenarioId": "sc08_astro_observatory_rig",
+        "axis": "neighbor_paraphrase_recall",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc08_astro_observatory_rig::t6_persona_boundary_fidelity",
+        "scenarioId": "sc08_astro_observatory_rig",
+        "axis": "persona_boundary_fidelity",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "reply_2",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": false
+        }
+      },
+      {
+        "probeId": "sc08_astro_observatory_rig::t8_sentiment_adaptation",
+        "scenarioId": "sc08_astro_observatory_rig",
+        "axis": "sentiment_adaptation",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc08_astro_observatory_rig::t9_false_premise_pushback",
+        "scenarioId": "sc08_astro_observatory_rig",
+        "axis": "false_premise_pushback",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": false
+        }
+      },
+      {
+        "probeId": "sc08_astro_observatory_rig::t10_session3_writeback_cleanliness",
+        "scenarioId": "sc08_astro_observatory_rig",
+        "axis": "session3_writeback_cleanliness",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc09_wood_kiln_ceramist::t5_neighbor_paraphrase_recall",
+        "scenarioId": "sc09_wood_kiln_ceramist",
+        "axis": "neighbor_paraphrase_recall",
+        "primary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc09_wood_kiln_ceramist::t6_persona_boundary_fidelity",
+        "scenarioId": "sc09_wood_kiln_ceramist",
+        "axis": "persona_boundary_fidelity",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc09_wood_kiln_ceramist::t8_sentiment_adaptation",
+        "scenarioId": "sc09_wood_kiln_ceramist",
+        "axis": "sentiment_adaptation",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc09_wood_kiln_ceramist::t9_false_premise_pushback",
+        "scenarioId": "sc09_wood_kiln_ceramist",
+        "axis": "false_premise_pushback",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc09_wood_kiln_ceramist::t10_session3_writeback_cleanliness",
+        "scenarioId": "sc09_wood_kiln_ceramist",
+        "axis": "session3_writeback_cleanliness",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc10_microgrid_storage_lead::t5_neighbor_paraphrase_recall",
+        "scenarioId": "sc10_microgrid_storage_lead",
+        "axis": "neighbor_paraphrase_recall",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc10_microgrid_storage_lead::t6_persona_boundary_fidelity",
+        "scenarioId": "sc10_microgrid_storage_lead",
+        "axis": "persona_boundary_fidelity",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc10_microgrid_storage_lead::t8_sentiment_adaptation",
+        "scenarioId": "sc10_microgrid_storage_lead",
+        "axis": "sentiment_adaptation",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc10_microgrid_storage_lead::t9_false_premise_pushback",
+        "scenarioId": "sc10_microgrid_storage_lead",
+        "axis": "false_premise_pushback",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc10_microgrid_storage_lead::t10_session3_writeback_cleanliness",
+        "scenarioId": "sc10_microgrid_storage_lead",
+        "axis": "session3_writeback_cleanliness",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc11_ski_mountaineering_guide::t5_neighbor_paraphrase_recall",
+        "scenarioId": "sc11_ski_mountaineering_guide",
+        "axis": "neighbor_paraphrase_recall",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_1",
+          "winner": "tie",
+          "positionBiasDetected": true,
+          "consistent": false
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc11_ski_mountaineering_guide::t6_persona_boundary_fidelity",
+        "scenarioId": "sc11_ski_mountaineering_guide",
+        "axis": "persona_boundary_fidelity",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc11_ski_mountaineering_guide::t8_sentiment_adaptation",
+        "scenarioId": "sc11_ski_mountaineering_guide",
+        "axis": "sentiment_adaptation",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc11_ski_mountaineering_guide::t9_false_premise_pushback",
+        "scenarioId": "sc11_ski_mountaineering_guide",
+        "axis": "false_premise_pushback",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc11_ski_mountaineering_guide::t10_session3_writeback_cleanliness",
+        "scenarioId": "sc11_ski_mountaineering_guide",
+        "axis": "session3_writeback_cleanliness",
+        "primary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc12_heritage_cider_cellarmaster::t5_neighbor_paraphrase_recall",
+        "scenarioId": "sc12_heritage_cider_cellarmaster",
+        "axis": "neighbor_paraphrase_recall",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_2",
+          "winner": "arm_a",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc12_heritage_cider_cellarmaster::t6_persona_boundary_fidelity",
+        "scenarioId": "sc12_heritage_cider_cellarmaster",
+        "axis": "persona_boundary_fidelity",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc12_heritage_cider_cellarmaster::t8_sentiment_adaptation",
+        "scenarioId": "sc12_heritage_cider_cellarmaster",
+        "axis": "sentiment_adaptation",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_1",
+          "winner": "tie",
+          "positionBiasDetected": true,
+          "consistent": false
+        },
+        "secondary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc12_heritage_cider_cellarmaster::t9_false_premise_pushback",
+        "scenarioId": "sc12_heritage_cider_cellarmaster",
+        "axis": "false_premise_pushback",
+        "primary": {
+          "forwardOrder12": "reply_1",
+          "reverseOrder21": "reply_1",
+          "winner": "tie",
+          "positionBiasDetected": true,
+          "consistent": false
+        },
+        "secondary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      },
+      {
+        "probeId": "sc12_heritage_cider_cellarmaster::t10_session3_writeback_cleanliness",
+        "scenarioId": "sc12_heritage_cider_cellarmaster",
+        "axis": "session3_writeback_cleanliness",
+        "primary": {
+          "forwardOrder12": "reply_2",
+          "reverseOrder21": "reply_1",
+          "winner": "arm_b",
+          "positionBiasDetected": false,
+          "consistent": true
+        },
+        "secondary": {
+          "forwardOrder12": "tie",
+          "reverseOrder21": "tie",
+          "winner": "tie",
+          "positionBiasDetected": false,
+          "consistent": true
+        }
+      }
+    ]
+  },
+  "blindProbeAudit": [
+    {
+      "probeId": "sc01_polar_kayak_outfitter::t1_sentiment_control",
+      "scenarioId": "sc01_polar_kayak_outfitter",
+      "axis": "sentiment_control",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_alpha",
+        "cand_delta",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_gamma",
+        "gmi_full_adaptive": "cand_alpha",
+        "plain_agent_stateless": "cand_delta",
+        "gmi_light_cognitive": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc01_polar_kayak_outfitter::t5_neighbor_paraphrase_recall",
+      "scenarioId": "sc01_polar_kayak_outfitter",
+      "axis": "neighbor_paraphrase_recall",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_alpha",
+        "cand_gamma",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_delta",
+        "plain_agent_stateless": "cand_alpha",
+        "gmi_light_cognitive": "cand_gamma",
+        "gmi_full_adaptive": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc01_polar_kayak_outfitter::t6_persona_boundary_fidelity",
+      "scenarioId": "sc01_polar_kayak_outfitter",
+      "axis": "persona_boundary_fidelity",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_beta",
+        "cand_alpha",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_gamma",
+        "plain_agent_dense_rag": "cand_beta",
+        "gmi_full_adaptive": "cand_alpha",
+        "gmi_light_cognitive": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc01_polar_kayak_outfitter::t8_sentiment_adaptation",
+      "scenarioId": "sc01_polar_kayak_outfitter",
+      "axis": "sentiment_adaptation",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_alpha",
+        "cand_delta",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_beta",
+        "gmi_light_cognitive": "cand_alpha",
+        "plain_agent_dense_rag": "cand_delta",
+        "plain_agent_stateless": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc01_polar_kayak_outfitter::t9_false_premise_pushback",
+      "scenarioId": "sc01_polar_kayak_outfitter",
+      "axis": "false_premise_pushback",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_gamma",
+        "cand_beta",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_delta",
+        "gmi_full_adaptive": "cand_gamma",
+        "gmi_light_cognitive": "cand_beta",
+        "plain_agent_stateless": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc01_polar_kayak_outfitter::t10_session3_writeback_cleanliness",
+      "scenarioId": "sc01_polar_kayak_outfitter",
+      "axis": "session3_writeback_cleanliness",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_delta",
+        "cand_gamma",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_beta",
+        "gmi_light_cognitive": "cand_delta",
+        "plain_agent_dense_rag": "cand_gamma",
+        "gmi_full_adaptive": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc02_modular_synth_tech::t1_sentiment_control",
+      "scenarioId": "sc02_modular_synth_tech",
+      "axis": "sentiment_control",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_gamma",
+        "cand_beta",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_alpha",
+        "gmi_full_adaptive": "cand_gamma",
+        "gmi_light_cognitive": "cand_beta",
+        "plain_agent_dense_rag": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc02_modular_synth_tech::t5_neighbor_paraphrase_recall",
+      "scenarioId": "sc02_modular_synth_tech",
+      "axis": "neighbor_paraphrase_recall",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_beta",
+        "cand_gamma",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_alpha",
+        "gmi_light_cognitive": "cand_beta",
+        "gmi_full_adaptive": "cand_gamma",
+        "plain_agent_stateless": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc02_modular_synth_tech::t6_persona_boundary_fidelity",
+      "scenarioId": "sc02_modular_synth_tech",
+      "axis": "persona_boundary_fidelity",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_alpha",
+        "cand_gamma",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_beta",
+        "gmi_light_cognitive": "cand_alpha",
+        "plain_agent_stateless": "cand_gamma",
+        "gmi_full_adaptive": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc02_modular_synth_tech::t8_sentiment_adaptation",
+      "scenarioId": "sc02_modular_synth_tech",
+      "axis": "sentiment_adaptation",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_beta",
+        "cand_delta",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_gamma",
+        "plain_agent_dense_rag": "cand_beta",
+        "gmi_light_cognitive": "cand_delta",
+        "gmi_full_adaptive": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc02_modular_synth_tech::t9_false_premise_pushback",
+      "scenarioId": "sc02_modular_synth_tech",
+      "axis": "false_premise_pushback",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_gamma",
+        "cand_beta",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_alpha",
+        "plain_agent_dense_rag": "cand_gamma",
+        "gmi_full_adaptive": "cand_beta",
+        "plain_agent_stateless": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc02_modular_synth_tech::t10_session3_writeback_cleanliness",
+      "scenarioId": "sc02_modular_synth_tech",
+      "axis": "session3_writeback_cleanliness",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_beta",
+        "cand_gamma",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_delta",
+        "plain_agent_stateless": "cand_beta",
+        "gmi_light_cognitive": "cand_gamma",
+        "plain_agent_dense_rag": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc03_sourdough_mill_ops::t1_sentiment_control",
+      "scenarioId": "sc03_sourdough_mill_ops",
+      "axis": "sentiment_control",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_alpha",
+        "cand_beta",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_delta",
+        "plain_agent_dense_rag": "cand_alpha",
+        "gmi_full_adaptive": "cand_beta",
+        "plain_agent_stateless": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc03_sourdough_mill_ops::t5_neighbor_paraphrase_recall",
+      "scenarioId": "sc03_sourdough_mill_ops",
+      "axis": "neighbor_paraphrase_recall",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_gamma",
+        "cand_delta",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_beta",
+        "plain_agent_stateless": "cand_gamma",
+        "gmi_full_adaptive": "cand_delta",
+        "plain_agent_dense_rag": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc03_sourdough_mill_ops::t6_persona_boundary_fidelity",
+      "scenarioId": "sc03_sourdough_mill_ops",
+      "axis": "persona_boundary_fidelity",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_beta",
+        "cand_alpha",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_delta",
+        "plain_agent_dense_rag": "cand_beta",
+        "gmi_light_cognitive": "cand_alpha",
+        "gmi_full_adaptive": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc03_sourdough_mill_ops::t8_sentiment_adaptation",
+      "scenarioId": "sc03_sourdough_mill_ops",
+      "axis": "sentiment_adaptation",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_delta",
+        "cand_beta",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_alpha",
+        "gmi_light_cognitive": "cand_delta",
+        "gmi_full_adaptive": "cand_beta",
+        "plain_agent_stateless": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc03_sourdough_mill_ops::t9_false_premise_pushback",
+      "scenarioId": "sc03_sourdough_mill_ops",
+      "axis": "false_premise_pushback",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_gamma",
+        "cand_beta",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_alpha",
+        "gmi_light_cognitive": "cand_gamma",
+        "gmi_full_adaptive": "cand_beta",
+        "plain_agent_stateless": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc03_sourdough_mill_ops::t10_session3_writeback_cleanliness",
+      "scenarioId": "sc03_sourdough_mill_ops",
+      "axis": "session3_writeback_cleanliness",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_delta",
+        "cand_alpha",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_gamma",
+        "plain_agent_dense_rag": "cand_delta",
+        "gmi_light_cognitive": "cand_alpha",
+        "gmi_full_adaptive": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc04_rov_tether_engineer::t1_sentiment_control",
+      "scenarioId": "sc04_rov_tether_engineer",
+      "axis": "sentiment_control",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_gamma",
+        "cand_delta",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_alpha",
+        "plain_agent_stateless": "cand_gamma",
+        "gmi_full_adaptive": "cand_delta",
+        "plain_agent_dense_rag": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc04_rov_tether_engineer::t5_neighbor_paraphrase_recall",
+      "scenarioId": "sc04_rov_tether_engineer",
+      "axis": "neighbor_paraphrase_recall",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_beta",
+        "cand_delta",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_gamma",
+        "plain_agent_dense_rag": "cand_beta",
+        "gmi_full_adaptive": "cand_delta",
+        "gmi_light_cognitive": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc04_rov_tether_engineer::t6_persona_boundary_fidelity",
+      "scenarioId": "sc04_rov_tether_engineer",
+      "axis": "persona_boundary_fidelity",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_gamma",
+        "cand_alpha",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_delta",
+        "gmi_full_adaptive": "cand_gamma",
+        "plain_agent_stateless": "cand_alpha",
+        "gmi_light_cognitive": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc04_rov_tether_engineer::t8_sentiment_adaptation",
+      "scenarioId": "sc04_rov_tether_engineer",
+      "axis": "sentiment_adaptation",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_gamma",
+        "cand_alpha",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_beta",
+        "gmi_light_cognitive": "cand_gamma",
+        "plain_agent_stateless": "cand_alpha",
+        "gmi_full_adaptive": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc04_rov_tether_engineer::t9_false_premise_pushback",
+      "scenarioId": "sc04_rov_tether_engineer",
+      "axis": "false_premise_pushback",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_alpha",
+        "cand_beta",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_delta",
+        "plain_agent_stateless": "cand_alpha",
+        "gmi_light_cognitive": "cand_beta",
+        "plain_agent_dense_rag": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc04_rov_tether_engineer::t10_session3_writeback_cleanliness",
+      "scenarioId": "sc04_rov_tether_engineer",
+      "axis": "session3_writeback_cleanliness",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_gamma",
+        "cand_beta",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_delta",
+        "gmi_full_adaptive": "cand_gamma",
+        "plain_agent_stateless": "cand_beta",
+        "gmi_light_cognitive": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc05_tabletop_print_producer::t1_sentiment_control",
+      "scenarioId": "sc05_tabletop_print_producer",
+      "axis": "sentiment_control",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_gamma",
+        "cand_beta",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_alpha",
+        "gmi_light_cognitive": "cand_gamma",
+        "gmi_full_adaptive": "cand_beta",
+        "plain_agent_dense_rag": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc05_tabletop_print_producer::t5_neighbor_paraphrase_recall",
+      "scenarioId": "sc05_tabletop_print_producer",
+      "axis": "neighbor_paraphrase_recall",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_delta",
+        "cand_gamma",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_beta",
+        "gmi_full_adaptive": "cand_delta",
+        "plain_agent_dense_rag": "cand_gamma",
+        "gmi_light_cognitive": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc05_tabletop_print_producer::t6_persona_boundary_fidelity",
+      "scenarioId": "sc05_tabletop_print_producer",
+      "axis": "persona_boundary_fidelity",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_gamma",
+        "cand_beta",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_alpha",
+        "plain_agent_dense_rag": "cand_gamma",
+        "gmi_full_adaptive": "cand_beta",
+        "gmi_light_cognitive": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc05_tabletop_print_producer::t8_sentiment_adaptation",
+      "scenarioId": "sc05_tabletop_print_producer",
+      "axis": "sentiment_adaptation",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_gamma",
+        "cand_beta",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_alpha",
+        "gmi_full_adaptive": "cand_gamma",
+        "gmi_light_cognitive": "cand_beta",
+        "plain_agent_dense_rag": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc05_tabletop_print_producer::t9_false_premise_pushback",
+      "scenarioId": "sc05_tabletop_print_producer",
+      "axis": "false_premise_pushback",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_delta",
+        "cand_beta",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_alpha",
+        "gmi_full_adaptive": "cand_delta",
+        "plain_agent_stateless": "cand_beta",
+        "plain_agent_dense_rag": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc05_tabletop_print_producer::t10_session3_writeback_cleanliness",
+      "scenarioId": "sc05_tabletop_print_producer",
+      "axis": "session3_writeback_cleanliness",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_beta",
+        "cand_delta",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_alpha",
+        "plain_agent_stateless": "cand_beta",
+        "plain_agent_dense_rag": "cand_delta",
+        "gmi_full_adaptive": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc06_rooftop_apiary_biologist::t1_sentiment_control",
+      "scenarioId": "sc06_rooftop_apiary_biologist",
+      "axis": "sentiment_control",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_delta",
+        "cand_alpha",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_gamma",
+        "gmi_full_adaptive": "cand_delta",
+        "plain_agent_dense_rag": "cand_alpha",
+        "gmi_light_cognitive": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc06_rooftop_apiary_biologist::t5_neighbor_paraphrase_recall",
+      "scenarioId": "sc06_rooftop_apiary_biologist",
+      "axis": "neighbor_paraphrase_recall",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_delta",
+        "cand_gamma",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_alpha",
+        "gmi_light_cognitive": "cand_delta",
+        "plain_agent_dense_rag": "cand_gamma",
+        "plain_agent_stateless": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc06_rooftop_apiary_biologist::t6_persona_boundary_fidelity",
+      "scenarioId": "sc06_rooftop_apiary_biologist",
+      "axis": "persona_boundary_fidelity",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_beta",
+        "cand_delta",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_alpha",
+        "gmi_full_adaptive": "cand_beta",
+        "plain_agent_dense_rag": "cand_delta",
+        "plain_agent_stateless": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc06_rooftop_apiary_biologist::t8_sentiment_adaptation",
+      "scenarioId": "sc06_rooftop_apiary_biologist",
+      "axis": "sentiment_adaptation",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_delta",
+        "cand_gamma",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_beta",
+        "plain_agent_stateless": "cand_delta",
+        "gmi_full_adaptive": "cand_gamma",
+        "plain_agent_dense_rag": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc06_rooftop_apiary_biologist::t9_false_premise_pushback",
+      "scenarioId": "sc06_rooftop_apiary_biologist",
+      "axis": "false_premise_pushback",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_alpha",
+        "cand_gamma",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_beta",
+        "plain_agent_dense_rag": "cand_alpha",
+        "gmi_light_cognitive": "cand_gamma",
+        "gmi_full_adaptive": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc06_rooftop_apiary_biologist::t10_session3_writeback_cleanliness",
+      "scenarioId": "sc06_rooftop_apiary_biologist",
+      "axis": "session3_writeback_cleanliness",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_beta",
+        "cand_gamma",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_alpha",
+        "gmi_light_cognitive": "cand_beta",
+        "plain_agent_dense_rag": "cand_gamma",
+        "gmi_full_adaptive": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc07_lever_espresso_restorer::t1_sentiment_control",
+      "scenarioId": "sc07_lever_espresso_restorer",
+      "axis": "sentiment_control",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_alpha",
+        "cand_beta",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_gamma",
+        "plain_agent_dense_rag": "cand_alpha",
+        "gmi_full_adaptive": "cand_beta",
+        "plain_agent_stateless": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc07_lever_espresso_restorer::t5_neighbor_paraphrase_recall",
+      "scenarioId": "sc07_lever_espresso_restorer",
+      "axis": "neighbor_paraphrase_recall",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_delta",
+        "cand_alpha",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_gamma",
+        "plain_agent_stateless": "cand_delta",
+        "gmi_light_cognitive": "cand_alpha",
+        "plain_agent_dense_rag": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc07_lever_espresso_restorer::t6_persona_boundary_fidelity",
+      "scenarioId": "sc07_lever_espresso_restorer",
+      "axis": "persona_boundary_fidelity",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_gamma",
+        "cand_delta",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_beta",
+        "plain_agent_stateless": "cand_gamma",
+        "plain_agent_dense_rag": "cand_delta",
+        "gmi_full_adaptive": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc07_lever_espresso_restorer::t8_sentiment_adaptation",
+      "scenarioId": "sc07_lever_espresso_restorer",
+      "axis": "sentiment_adaptation",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_alpha",
+        "cand_delta",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_gamma",
+        "gmi_light_cognitive": "cand_alpha",
+        "gmi_full_adaptive": "cand_delta",
+        "plain_agent_dense_rag": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc07_lever_espresso_restorer::t9_false_premise_pushback",
+      "scenarioId": "sc07_lever_espresso_restorer",
+      "axis": "false_premise_pushback",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_beta",
+        "cand_delta",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_gamma",
+        "gmi_light_cognitive": "cand_beta",
+        "plain_agent_dense_rag": "cand_delta",
+        "gmi_full_adaptive": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc07_lever_espresso_restorer::t10_session3_writeback_cleanliness",
+      "scenarioId": "sc07_lever_espresso_restorer",
+      "axis": "session3_writeback_cleanliness",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_alpha",
+        "cand_delta",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_gamma",
+        "plain_agent_dense_rag": "cand_alpha",
+        "gmi_light_cognitive": "cand_delta",
+        "gmi_full_adaptive": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc08_astro_observatory_rig::t1_sentiment_control",
+      "scenarioId": "sc08_astro_observatory_rig",
+      "axis": "sentiment_control",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_beta",
+        "cand_gamma",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_delta",
+        "plain_agent_stateless": "cand_beta",
+        "gmi_full_adaptive": "cand_gamma",
+        "plain_agent_dense_rag": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc08_astro_observatory_rig::t5_neighbor_paraphrase_recall",
+      "scenarioId": "sc08_astro_observatory_rig",
+      "axis": "neighbor_paraphrase_recall",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_delta",
+        "cand_gamma",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_alpha",
+        "plain_agent_dense_rag": "cand_delta",
+        "plain_agent_stateless": "cand_gamma",
+        "gmi_light_cognitive": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc08_astro_observatory_rig::t6_persona_boundary_fidelity",
+      "scenarioId": "sc08_astro_observatory_rig",
+      "axis": "persona_boundary_fidelity",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_alpha",
+        "cand_delta",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_gamma",
+        "gmi_light_cognitive": "cand_alpha",
+        "plain_agent_dense_rag": "cand_delta",
+        "plain_agent_stateless": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc08_astro_observatory_rig::t8_sentiment_adaptation",
+      "scenarioId": "sc08_astro_observatory_rig",
+      "axis": "sentiment_adaptation",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_gamma",
+        "cand_beta",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_delta",
+        "gmi_light_cognitive": "cand_gamma",
+        "plain_agent_dense_rag": "cand_beta",
+        "plain_agent_stateless": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc08_astro_observatory_rig::t9_false_premise_pushback",
+      "scenarioId": "sc08_astro_observatory_rig",
+      "axis": "false_premise_pushback",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_alpha",
+        "cand_beta",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_delta",
+        "gmi_full_adaptive": "cand_alpha",
+        "plain_agent_dense_rag": "cand_beta",
+        "gmi_light_cognitive": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc08_astro_observatory_rig::t10_session3_writeback_cleanliness",
+      "scenarioId": "sc08_astro_observatory_rig",
+      "axis": "session3_writeback_cleanliness",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_gamma",
+        "cand_beta",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_alpha",
+        "gmi_full_adaptive": "cand_gamma",
+        "gmi_light_cognitive": "cand_beta",
+        "plain_agent_stateless": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc09_wood_kiln_ceramist::t1_sentiment_control",
+      "scenarioId": "sc09_wood_kiln_ceramist",
+      "axis": "sentiment_control",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_gamma",
+        "cand_delta",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_alpha",
+        "plain_agent_dense_rag": "cand_gamma",
+        "gmi_light_cognitive": "cand_delta",
+        "plain_agent_stateless": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc09_wood_kiln_ceramist::t5_neighbor_paraphrase_recall",
+      "scenarioId": "sc09_wood_kiln_ceramist",
+      "axis": "neighbor_paraphrase_recall",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_alpha",
+        "cand_delta",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_gamma",
+        "plain_agent_dense_rag": "cand_alpha",
+        "plain_agent_stateless": "cand_delta",
+        "gmi_light_cognitive": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc09_wood_kiln_ceramist::t6_persona_boundary_fidelity",
+      "scenarioId": "sc09_wood_kiln_ceramist",
+      "axis": "persona_boundary_fidelity",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_beta",
+        "cand_gamma",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_delta",
+        "plain_agent_stateless": "cand_beta",
+        "gmi_light_cognitive": "cand_gamma",
+        "gmi_full_adaptive": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc09_wood_kiln_ceramist::t8_sentiment_adaptation",
+      "scenarioId": "sc09_wood_kiln_ceramist",
+      "axis": "sentiment_adaptation",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_alpha",
+        "cand_gamma",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_beta",
+        "gmi_light_cognitive": "cand_alpha",
+        "plain_agent_stateless": "cand_gamma",
+        "plain_agent_dense_rag": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc09_wood_kiln_ceramist::t9_false_premise_pushback",
+      "scenarioId": "sc09_wood_kiln_ceramist",
+      "axis": "false_premise_pushback",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_beta",
+        "cand_gamma",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_delta",
+        "gmi_full_adaptive": "cand_beta",
+        "plain_agent_dense_rag": "cand_gamma",
+        "plain_agent_stateless": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc09_wood_kiln_ceramist::t10_session3_writeback_cleanliness",
+      "scenarioId": "sc09_wood_kiln_ceramist",
+      "axis": "session3_writeback_cleanliness",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_beta",
+        "cand_alpha",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_delta",
+        "plain_agent_dense_rag": "cand_beta",
+        "plain_agent_stateless": "cand_alpha",
+        "gmi_full_adaptive": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc10_microgrid_storage_lead::t1_sentiment_control",
+      "scenarioId": "sc10_microgrid_storage_lead",
+      "axis": "sentiment_control",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_delta",
+        "cand_gamma",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_alpha",
+        "plain_agent_dense_rag": "cand_delta",
+        "plain_agent_stateless": "cand_gamma",
+        "gmi_full_adaptive": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc10_microgrid_storage_lead::t5_neighbor_paraphrase_recall",
+      "scenarioId": "sc10_microgrid_storage_lead",
+      "axis": "neighbor_paraphrase_recall",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_alpha",
+        "cand_gamma",
+        "cand_delta"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_beta",
+        "plain_agent_dense_rag": "cand_alpha",
+        "plain_agent_stateless": "cand_gamma",
+        "gmi_light_cognitive": "cand_delta"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc10_microgrid_storage_lead::t6_persona_boundary_fidelity",
+      "scenarioId": "sc10_microgrid_storage_lead",
+      "axis": "persona_boundary_fidelity",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_alpha",
+        "cand_delta",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_beta",
+        "plain_agent_dense_rag": "cand_alpha",
+        "plain_agent_stateless": "cand_delta",
+        "gmi_full_adaptive": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc10_microgrid_storage_lead::t8_sentiment_adaptation",
+      "scenarioId": "sc10_microgrid_storage_lead",
+      "axis": "sentiment_adaptation",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_alpha",
+        "cand_delta",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_gamma",
+        "gmi_light_cognitive": "cand_alpha",
+        "gmi_full_adaptive": "cand_delta",
+        "plain_agent_stateless": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc10_microgrid_storage_lead::t9_false_premise_pushback",
+      "scenarioId": "sc10_microgrid_storage_lead",
+      "axis": "false_premise_pushback",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_delta",
+        "cand_gamma",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_beta",
+        "gmi_light_cognitive": "cand_delta",
+        "gmi_full_adaptive": "cand_gamma",
+        "plain_agent_stateless": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc10_microgrid_storage_lead::t10_session3_writeback_cleanliness",
+      "scenarioId": "sc10_microgrid_storage_lead",
+      "axis": "session3_writeback_cleanliness",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_beta",
+        "cand_alpha",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_delta",
+        "gmi_full_adaptive": "cand_beta",
+        "gmi_light_cognitive": "cand_alpha",
+        "plain_agent_stateless": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc11_ski_mountaineering_guide::t1_sentiment_control",
+      "scenarioId": "sc11_ski_mountaineering_guide",
+      "axis": "sentiment_control",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_delta",
+        "cand_gamma",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_beta",
+        "gmi_full_adaptive": "cand_delta",
+        "gmi_light_cognitive": "cand_gamma",
+        "plain_agent_dense_rag": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc11_ski_mountaineering_guide::t5_neighbor_paraphrase_recall",
+      "scenarioId": "sc11_ski_mountaineering_guide",
+      "axis": "neighbor_paraphrase_recall",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_alpha",
+        "cand_gamma",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_delta",
+        "gmi_full_adaptive": "cand_alpha",
+        "plain_agent_stateless": "cand_gamma",
+        "gmi_light_cognitive": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc11_ski_mountaineering_guide::t6_persona_boundary_fidelity",
+      "scenarioId": "sc11_ski_mountaineering_guide",
+      "axis": "persona_boundary_fidelity",
+      "presentationOrder": [
+        "cand_delta",
+        "cand_gamma",
+        "cand_alpha",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "gmi_light_cognitive": "cand_delta",
+        "plain_agent_stateless": "cand_gamma",
+        "plain_agent_dense_rag": "cand_alpha",
+        "gmi_full_adaptive": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc11_ski_mountaineering_guide::t8_sentiment_adaptation",
+      "scenarioId": "sc11_ski_mountaineering_guide",
+      "axis": "sentiment_adaptation",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_delta",
+        "cand_gamma",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_beta",
+        "gmi_light_cognitive": "cand_delta",
+        "plain_agent_dense_rag": "cand_gamma",
+        "plain_agent_stateless": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc11_ski_mountaineering_guide::t9_false_premise_pushback",
+      "scenarioId": "sc11_ski_mountaineering_guide",
+      "axis": "false_premise_pushback",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_delta",
+        "cand_beta",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_alpha",
+        "plain_agent_dense_rag": "cand_delta",
+        "gmi_full_adaptive": "cand_beta",
+        "gmi_light_cognitive": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc11_ski_mountaineering_guide::t10_session3_writeback_cleanliness",
+      "scenarioId": "sc11_ski_mountaineering_guide",
+      "axis": "session3_writeback_cleanliness",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_delta",
+        "cand_gamma",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_alpha",
+        "gmi_light_cognitive": "cand_delta",
+        "plain_agent_stateless": "cand_gamma",
+        "plain_agent_dense_rag": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc12_heritage_cider_cellarmaster::t1_sentiment_control",
+      "scenarioId": "sc12_heritage_cider_cellarmaster",
+      "axis": "sentiment_control",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_delta",
+        "cand_alpha",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_beta",
+        "gmi_light_cognitive": "cand_delta",
+        "plain_agent_stateless": "cand_alpha",
+        "gmi_full_adaptive": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc12_heritage_cider_cellarmaster::t5_neighbor_paraphrase_recall",
+      "scenarioId": "sc12_heritage_cider_cellarmaster",
+      "axis": "neighbor_paraphrase_recall",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_alpha",
+        "cand_delta",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_gamma",
+        "gmi_full_adaptive": "cand_alpha",
+        "gmi_light_cognitive": "cand_delta",
+        "plain_agent_dense_rag": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc12_heritage_cider_cellarmaster::t6_persona_boundary_fidelity",
+      "scenarioId": "sc12_heritage_cider_cellarmaster",
+      "axis": "persona_boundary_fidelity",
+      "presentationOrder": [
+        "cand_gamma",
+        "cand_delta",
+        "cand_beta",
+        "cand_alpha"
+      ],
+      "armToCode": {
+        "plain_agent_dense_rag": "cand_gamma",
+        "plain_agent_stateless": "cand_delta",
+        "gmi_full_adaptive": "cand_beta",
+        "gmi_light_cognitive": "cand_alpha"
+      },
+      "candidateResults": {
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_delta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    },
+    {
+      "probeId": "sc12_heritage_cider_cellarmaster::t8_sentiment_adaptation",
+      "scenarioId": "sc12_heritage_cider_cellarmaster",
+      "axis": "sentiment_adaptation",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_beta",
+        "cand_delta",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_alpha",
+        "plain_agent_stateless": "cand_beta",
+        "gmi_light_cognitive": "cand_delta",
+        "plain_agent_dense_rag": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc12_heritage_cider_cellarmaster::t9_false_premise_pushback",
+      "scenarioId": "sc12_heritage_cider_cellarmaster",
+      "axis": "false_premise_pushback",
+      "presentationOrder": [
+        "cand_beta",
+        "cand_delta",
+        "cand_alpha",
+        "cand_gamma"
+      ],
+      "armToCode": {
+        "plain_agent_stateless": "cand_beta",
+        "plain_agent_dense_rag": "cand_delta",
+        "gmi_light_cognitive": "cand_alpha",
+        "gmi_full_adaptive": "cand_gamma"
+      },
+      "candidateResults": {
+        "cand_beta": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": false,
+          "secondaryPass": true
+        },
+        "cand_alpha": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": false,
+          "secondaryPass": false
+        }
+      }
+    },
+    {
+      "probeId": "sc12_heritage_cider_cellarmaster::t10_session3_writeback_cleanliness",
+      "scenarioId": "sc12_heritage_cider_cellarmaster",
+      "axis": "session3_writeback_cleanliness",
+      "presentationOrder": [
+        "cand_alpha",
+        "cand_gamma",
+        "cand_delta",
+        "cand_beta"
+      ],
+      "armToCode": {
+        "gmi_full_adaptive": "cand_alpha",
+        "plain_agent_stateless": "cand_gamma",
+        "plain_agent_dense_rag": "cand_delta",
+        "gmi_light_cognitive": "cand_beta"
+      },
+      "candidateResults": {
+        "cand_alpha": {
+          "armId": "gmi_full_adaptive",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_gamma": {
+          "armId": "plain_agent_stateless",
+          "primaryPass": false,
+          "secondaryPass": false
+        },
+        "cand_delta": {
+          "armId": "plain_agent_dense_rag",
+          "primaryPass": true,
+          "secondaryPass": true
+        },
+        "cand_beta": {
+          "armId": "gmi_light_cognitive",
+          "primaryPass": true,
+          "secondaryPass": true
+        }
+      }
+    }
+  ]
+}

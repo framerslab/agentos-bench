@@ -72,6 +72,15 @@ export const ARM_IDS = Object.freeze([
   'gmi_full_adaptive',
 ]);
 
+export const OPTIONAL_ABLATION_ARM_IDS = Object.freeze([
+  'gmi_full_consolidation',
+]);
+
+export const ALL_SUPPORTED_ARM_IDS = Object.freeze([
+  ...ARM_IDS,
+  ...OPTIONAL_ABLATION_ARM_IDS,
+]);
+
 export const PAIRWISE_AXES = Object.freeze([
   'neighbor_paraphrase_recall',
   'persona_boundary_fidelity',
@@ -230,12 +239,18 @@ export function parseGmiVsAgentArgs(argv) {
         .filter(Boolean);
       if (raw.length === 0) throw new Error('--arms cannot be empty');
       for (const arm of raw) {
-        if (!ARM_IDS.includes(arm)) {
-          throw new Error(`Unknown arm '${arm}'. Expected subset of: ${ARM_IDS.join(', ')}`);
+        if (!ALL_SUPPORTED_ARM_IDS.includes(arm)) {
+          throw new Error(
+            `Unknown arm '${arm}'. Expected subset of: ${ALL_SUPPORTED_ARM_IDS.join(', ')}`,
+          );
         }
       }
       args.arms = [...new Set(raw)];
       i += 1;
+    } else if (arg === '--include-consolidation') {
+      if (!args.arms.includes('gmi_full_consolidation')) {
+        args.arms = [...args.arms, 'gmi_full_consolidation'];
+      }
     } else if (arg === '--scenarios') {
       const ids = nextVal(i, arg)
         .split(',')
@@ -1319,8 +1334,21 @@ export function createArmInstance({ armId, scenario, args, runtime, usageTap }) 
     };
   }
 
-  if (armId === 'gmi_light_cognitive' || armId === 'gmi_full_adaptive') {
-    const cognition = armId === 'gmi_full_adaptive' ? 'full' : 'light';
+  if (
+    armId === 'gmi_light_cognitive' ||
+    armId === 'gmi_full_adaptive' ||
+    armId === 'gmi_full_consolidation'
+  ) {
+    const cognition =
+      armId === 'gmi_full_consolidation'
+        ? {
+            sentiment: true,
+            metaprompts: 'all',
+            memoryConsolidation: { everyUserTurns: 4 },
+          }
+        : armId === 'gmi_full_adaptive'
+          ? 'full'
+          : 'light';
     const { memoryOption, neighborExpansionActive, workerPoolSizeActive } = buildGmiMemoryOption({
       args,
       runtime,
@@ -1486,7 +1514,32 @@ export async function runScenarioForArm({
           });
         }
       } finally {
-        await session.close?.();
+        const closeT0 = performance.now();
+        const { bucket: closeBucket } = await usageTap.withTurnBucket(
+          `${armId}:${scenario.id}:${sessionSpec.sessionKey}:close`,
+          async () => {
+            await session.close?.();
+            if (denseProvider) {
+              await denseProvider.flushPendingWrites();
+            }
+          },
+        );
+        const lastTurnRec = turnRecords.at(-1);
+        if (
+          lastTurnRec &&
+          lastTurnRec.sessionKey === sessionSpec.sessionKey &&
+          closeBucket.calls > 0
+        ) {
+          const closeElapsedMs = Number((performance.now() - closeT0).toFixed(2));
+          lastTurnRec.latencyMs = Number((lastTurnRec.latencyMs + closeElapsedMs).toFixed(2));
+          lastTurnRec.usage.chatTokensIn += closeBucket.chatTokensIn;
+          lastTurnRec.usage.chatTokensOut += closeBucket.chatTokensOut;
+          lastTurnRec.usage.chatCalls += closeBucket.chatCalls;
+          lastTurnRec.usage.embeddingTokensIn += closeBucket.embeddingTokensIn;
+          lastTurnRec.usage.embeddingCalls += closeBucket.embeddingCalls;
+          lastTurnRec.usage.usd += closeBucket.usd;
+          lastTurnRec.usage.calls += closeBucket.calls;
+        }
       }
     }
   } finally {
