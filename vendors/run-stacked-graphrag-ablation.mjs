@@ -38,7 +38,7 @@ import {
 import {
   LOCOMO_CATEGORY_SLUGS,
   bootstrapAccuracyCI,
-  mcnemarExactTwoSided,
+  exactBinomialTwoSidedP,
   parseLocomoConversations,
   selectStratifiedLocomoSlice,
   wilsonInterval95,
@@ -823,7 +823,7 @@ export async function runStackedGraphRagAblation(argv = [], overrides = {}) {
       armAOnlyPass: aOnly,
       armBOnlyPass: bOnly,
       neitherPass: neither,
-      mcnemarExactTwoSidedP: round6(mcnemarExactTwoSided(aOnly, bOnly)),
+      mcnemarExactTwoSidedP: round6(exactBinomialTwoSidedP(aOnly, bOnly)),
     };
   };
 
