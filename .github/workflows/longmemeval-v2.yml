@@ -311,19 +311,21 @@ jobs:
         with:
           path: /mnt/lme/index
           key: ${{ steps.cache.outputs.cache-primary-key }}
-      # The reader sleeps between runs. Loading the model takes a few minutes, so wake it first.
-      - name: Wake the reader
+      # A reader that sleeps between runs starts with the first answer. The memory queries of all questions come
+      # before that, so waking it here would pay for a start and an idle minute that no answer uses.
+      - name: Check the address and key of the reader
         if: inputs.stage == 'answer'
         env:
           READER_API_KEY: ${{ secrets.READER_API_KEY }}
           READER_BASE_URL: ${{ secrets.READER_BASE_URL }}
         run: |
-          for attempt in $(seq 1 120); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' -m 60 -H "Authorization: Bearer $READER_API_KEY" "$READER_BASE_URL/models" || true)
+          if [[ "$READER_BASE_URL" == *.modal.run/* ]]; then echo "The reader starts with the first answer"; exit 0; fi
+          for attempt in $(seq 1 12); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -m 30 -H "Authorization: Bearer $READER_API_KEY" "$READER_BASE_URL/models" || true)
             if [[ "$code" == 200 ]]; then echo "The reader answered on attempt $attempt"; exit 0; fi
             sleep 10
           done
-          echo "The reader did not answer within its start-up time" >&2
+          echo "The reader did not answer: HTTP $code" >&2
           exit 1
       - name: Run the selected domain
         if: inputs.stage != 'index'

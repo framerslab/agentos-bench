@@ -1127,7 +1127,7 @@ def scoring(row, config):
     return bool(label), "", False
 
 harness = Box(BadRequestError=Status, score_prediction=scoring, build_reader_request=request, create_async_client=lambda *args: client(read),
-              extract_text_from_response_message=lambda message: message.content.strip(),
+              extract_text_from_response_message=lambda message: (message.content or getattr(message, "reasoning", None) or "").strip(),
               extract_usage_dict=lambda response: vars(response.usage))
 boxed = lambda text: text.split("\\boxed{")[-1].split("}")[0].strip()
 metrics = Box(_create_openai_client=lambda: client(judge), extract_boxed_answer=boxed)
@@ -1202,7 +1202,7 @@ harness.score_prediction = scoring
 calls = []
 async def read(**req):
     assert req["extra_body"] == {"top_k": 20, "provider": {"require_parameters": True}}
-    assert req["timeout"] == 600
+    assert req["timeout"] == 4800
     calls.append(req)
     result = responses.pop(0)
     if isinstance(result, Exception):
@@ -1220,13 +1220,28 @@ def judge(**req):
 async def exercise():
     reader = harness.create_async_client(None, None, None)
     async def ask():
-        return await harness.call_reader_model_async(reader, Box(timeout_seconds=600), [])
+        return await harness.call_reader_model_async(reader, Box(timeout_seconds=4800), [])
     with patch.object(asyncio, "sleep") as wait:
         responses.extend([Limited(429), Status(500), reply()])
         assert (await ask())[0] == "ok"
         assert wait.await_args_list[0].args == (65,)
         upper = len(json.dumps(calls[-1])) + 128 + 20000
         assert int(path.read_text()) == (upper + 6) * 1000
+        # An answer that never left the thinking is read from either name of that field.
+        for field in ("reasoning", "reasoning_content"):
+            unfinished = reply(None)
+            setattr(unfinished.choices[0].message, field, "still thinking")
+            responses.append(unfinished)
+            assert (await ask())[0] == "still thinking"
+            assert list(vars(unfinished.choices[0].message)) == ["content", field]
+        # Two waits for the whole limit end the run. Three more would outlast the job.
+        responses.extend([Slow(), Slow(), reply("should-not-be-called")])
+        try:
+            await ask()
+            assert False
+        except Slow:
+            assert len(responses) == 1
+        responses.clear()
         # Empty reader text fails immediately on the first response without resampling.
         responses.extend([reply("  "), reply("should-not-be-called")])
         try:
@@ -1270,7 +1285,7 @@ async def exercise():
         judgements.extend([Status(503)] * 15 + [Slow(), Status(503), reply('{"label": 1}')])
         assert harness.score_prediction({}, {})[0] is True and not judgements
     kept = [json.loads(line) for line in (path.parent / "reader_replies.jsonl").read_text().splitlines()]
-    assert [row["text"] for row in kept] == ["ok", "ok"] and kept[0]["usage"]["completion_tokens"] == 2
+    assert [row["text"] for row in kept] == ["ok", "still thinking", "still thinking", "ok"] and kept[0]["usage"]["completion_tokens"] == 2
 
     # Seven large requests fit together. Let one settle before the eighth polls again.
     waiting, resume = asyncio.Event(), asyncio.Event()
@@ -1286,7 +1301,7 @@ async def exercise():
         waiting.set()
         await resume.wait()
     async def large(n):
-        return await harness.call_reader_model_async(client(delayed), Box(timeout_seconds=600), [n, "x" * 105000])
+        return await harness.call_reader_model_async(client(delayed), Box(timeout_seconds=4800), [n, "x" * 105000])
     before = int(path.read_text())
     with patch.object(asyncio, "sleep", poll):
         tasks = [asyncio.create_task(large(n)) for n in range(8)]
@@ -1315,7 +1330,7 @@ with tempfile.TemporaryDirectory() as root:
     responses = []
     launcher.main = main
     def harness_main():
-        assert sys.argv[-2:] == ["--timeout-seconds", "600"]
+        assert sys.argv[-4:] == ["--evaluator-timeout-seconds", "600", "--timeout-seconds", "4800"]
         asyncio.run(exercise())
     harness.main = harness_main
     final = ["run.py", "--stage", "answer", "--method", "agentos_fast", "--domain", "web", "--data-root", root, "--index", root,

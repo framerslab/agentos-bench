@@ -38,7 +38,8 @@ weights = modal.Volume.from_name("lme-v2-reader-weights", create_if_missing=True
     # two halve the time at the same cost. Two at most, so a mistake cannot multiply the compute used.
     max_containers=2,
     scaledown_window=60,
-    timeout=60 * 60,
+    # As long as run.py waits for one answer.
+    timeout=80 * 60,
     volumes={"/root/.cache/huggingface": weights},
     secrets=[modal.Secret.from_name("lme-v2-reader-key")],
 )
