@@ -17,8 +17,8 @@ const {
 const reading = `How to read the records
 - Compare recorded moments, rule out alternatives, and connect settings with their observed effects. Explain how the cited facts support an inference.
 - People may name a control by its function, icon, or hint. Check these before concluding it is missing.
-- Infer absence only from a complete record of the relevant list, form, menu, or procedure, within the recorded state. A record says at the place where lines were left out. A list, tab row, form, or menu that stands whole, with no such note inside, is complete, also in an "(excerpt)".
-- When such a complete list does not have what the question takes for granted, that is an established finding. Say so, and name what the list has.
+- Infer absence only from a complete record of the relevant list, tab row, form, menu, or procedure, within the recorded state. In an "(excerpt)", both boundaries must be clear and no omission notice may affect it.
+- If that complete record contradicts an assumption, say what is absent and what is present instead. If completeness is uncertain, leave absence unresolved.
 - Check whether differences in names, messages, or example values matter. Distinguish what someone reports from what the records confirm.
 - Compare successful and failed sessions. Treat differing steps as possible explanations unless the records establish a cause.
 
