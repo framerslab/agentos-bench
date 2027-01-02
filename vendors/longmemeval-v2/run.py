@@ -40,8 +40,10 @@ ATTEMPTS = 5
 # at most between two calls, these are a quarter of an hour. Calls that fail slowly get little more.
 AWAY_ATTEMPTS = 20
 AWAY_SECONDS = 1200
-# The longest answer at six tokens a second. A shorter limit cuts a slow answer off and draws it again.
-READER_SECONDS = 3600
+# The start of a sleeping reader and the longest answer at six tokens a second. A shorter limit cuts a slow answer
+# off and draws it again. Two such waits still fit into the run, five would not.
+READER_SECONDS = 4800
+READER_SLOW_ATTEMPTS = 2
 JUDGE_SECONDS = 600
 UNITS = 1_000_000_000
 
@@ -130,7 +132,8 @@ class AnswerBudget:
 class Retries:
     """How often one call is made when a network error or transient HTTP error interrupts transport."""
 
-    def __init__(self):
+    def __init__(self, slow=ATTEMPTS):
+        self.slow = slow
         self.counts = Counter()
         self.since = None
 
@@ -141,7 +144,7 @@ class Retries:
         away = isinstance(error, (APIConnectionError, APIStatusError)) and not isinstance(error, APITimeoutError)
         self.counts[away] += 1
         attempt = self.counts[away]
-        ceiling = AWAY_ATTEMPTS if away and monotonic() - self.since < AWAY_SECONDS else ATTEMPTS
+        ceiling = AWAY_ATTEMPTS if away and monotonic() - self.since < AWAY_SECONDS else self.slow
         if attempt >= ceiling or (isinstance(error, APIStatusError) and
                                   error.status_code < 500 and error.status_code not in (408, 409, 429)):
             raise error from None
@@ -389,7 +392,7 @@ def answer(args, ids, params, haystacks):
         if routing:
             request["extra_body"] = {**(request.get("extra_body") or {}), "provider": routing}
         upper = budget.bound(request)
-        retries = Retries()
+        retries = Retries(slow=READER_SLOW_ATTEMPTS)
         while True:
             # No await between the last check and reserve. All readers share one event loop.
             while budget.in_flight and budget.total + upper > budget.limit:
@@ -416,10 +419,11 @@ def answer(args, ids, params, haystacks):
                 await asyncio.sleep(retries.wait(error))
         choices = getattr(response, "choices", None)
         message = getattr(choices[0], "message", None) if choices else None
-        # An answer that ends while still thinking is read from `reasoning`. Some hosts name it `reasoning_content`.
-        if getattr(message, "reasoning_content", None) and not getattr(message, "reasoning", None):
-            message.reasoning = message.reasoning_content
         text = harness.extract_text_from_response_message(message) if message else ""
+        if not text:
+            # The harness reads the thinking from `reasoning` when an answer ends inside it. Some hosts call that field `reasoning_content`.
+            thinking = getattr(message, "reasoning_content", None)
+            text = thinking.strip() if isinstance(thinking, str) else ""
         require(text != "", "Model returned empty text")
         usage = harness.extract_usage_dict(response)
         # The harness writes its records at the very end. Until then this is the only copy.

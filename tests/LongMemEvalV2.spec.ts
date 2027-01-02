@@ -1171,7 +1171,7 @@ harness.score_prediction = scoring
 calls = []
 async def read(**req):
     assert req["extra_body"] == {"top_k": 20, "provider": {"require_parameters": True}}
-    assert req["timeout"] == 3600
+    assert req["timeout"] == 4800
     calls.append(req)
     result = responses.pop(0)
     if isinstance(result, Exception):
@@ -1189,7 +1189,7 @@ def judge(**req):
 async def exercise():
     reader = harness.create_async_client(None, None, None)
     async def ask():
-        return await harness.call_reader_model_async(reader, Box(timeout_seconds=3600), [])
+        return await harness.call_reader_model_async(reader, Box(timeout_seconds=4800), [])
     with patch.object(asyncio, "sleep") as wait:
         responses.extend([Limited(429), Status(500), reply()])
         assert (await ask())[0] == "ok"
@@ -1202,6 +1202,15 @@ async def exercise():
             setattr(unfinished.choices[0].message, field, "still thinking")
             responses.append(unfinished)
             assert (await ask())[0] == "still thinking"
+            assert list(vars(unfinished.choices[0].message)) == ["content", field]
+        # Two waits for the whole limit end the run. Three more would outlast the job.
+        responses.extend([Slow(), Slow(), reply("should-not-be-called")])
+        try:
+            await ask()
+            assert False
+        except Slow:
+            assert len(responses) == 1
+        responses.clear()
         # Empty reader text fails immediately on the first response without resampling.
         responses.extend([reply("  "), reply("should-not-be-called")])
         try:
@@ -1261,7 +1270,7 @@ async def exercise():
         waiting.set()
         await resume.wait()
     async def large(n):
-        return await harness.call_reader_model_async(client(delayed), Box(timeout_seconds=3600), [n, "x" * 105000])
+        return await harness.call_reader_model_async(client(delayed), Box(timeout_seconds=4800), [n, "x" * 105000])
     before = int(path.read_text())
     with patch.object(asyncio, "sleep", poll):
         tasks = [asyncio.create_task(large(n)) for n in range(8)]
@@ -1290,7 +1299,7 @@ with tempfile.TemporaryDirectory() as root:
     responses = []
     launcher.main = main
     def harness_main():
-        assert sys.argv[-4:] == ["--evaluator-timeout-seconds", "600", "--timeout-seconds", "3600"]
+        assert sys.argv[-4:] == ["--evaluator-timeout-seconds", "600", "--timeout-seconds", "4800"]
         asyncio.run(exercise())
     harness.main = harness_main
     final = ["run.py", "--stage", "answer", "--method", "agentos_fast", "--domain", "web", "--data-root", root, "--index", root,
